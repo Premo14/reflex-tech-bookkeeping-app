@@ -42,16 +42,6 @@ func (h *EventHub) Unsubscribe(ch chan []byte) {
 	}
 }
 
-// CloseAll closes and removes all currently subscribed client channels cleanly.
-func (h *EventHub) CloseAll() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for ch := range h.clients {
-		delete(h.clients, ch)
-		close(ch)
-	}
-}
-
 func (h *EventHub) Broadcast(eventType string, payload interface{}) {
 	msg := EventMessage{
 		Type:    eventType,
@@ -63,17 +53,24 @@ func (h *EventHub) Broadcast(eventType string, payload interface{}) {
 		return
 	}
 
-	// Hold RLock while doing non-blocking sends so Unsubscribe/CloseAll cannot close
-	// any channel concurrently with a channel send.
+	// Snapshot client keys under read lock to avoid map-concurrency issues.
+	// Unsubscribe acquires the full lock and may close+delete channels while we iterate.
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-
+	keys := make([]chan []byte, 0, len(h.clients))
 	for ch := range h.clients {
-		select {
-		case ch <- data:
-		default:
-			// client channel is full; drop to avoid blocking broadcast loop
-		}
+		keys = append(keys, ch)
+	}
+	h.mu.RUnlock()
+
+	for _, ch := range keys {
+		func() {
+			defer func() { recover() }() // safeguard against stale/closed channel
+			select {
+			case ch <- data:
+			default:
+				// client channel is full; drop to avoid blocking broadcast loop
+			}
+		}()
 	}
 }
 
@@ -82,47 +79,13 @@ func Broadcast(eventType string, payload interface{}) {
 	Hub.Broadcast(eventType, payload)
 }
 
-var (
-	sseConfigMu       sync.RWMutex
-	sseTickerDuration = 20 * time.Second
-	ssePanicTrigger   func()
-	activeSSEStreams  sync.WaitGroup
-)
+// SSETickerDuration controls the SSE keep-alive ping interval.
+// The default is 20 seconds. Set to a shorter duration in tests.
+var SSETickerDuration = 20 * time.Second
 
-// SetSSETickerDuration safely sets the SSE keep-alive ping interval and returns the previous value.
-func SetSSETickerDuration(d time.Duration) time.Duration {
-	sseConfigMu.Lock()
-	defer sseConfigMu.Unlock()
-	prev := sseTickerDuration
-	sseTickerDuration = d
-	return prev
-}
-
-func getSSETickerDuration() time.Duration {
-	sseConfigMu.RLock()
-	defer sseConfigMu.RUnlock()
-	return sseTickerDuration
-}
-
-// SetSSEPanicTrigger safely sets an optional hook invoked before streaming starts and returns the previous hook.
-func SetSSEPanicTrigger(fn func()) func() {
-	sseConfigMu.Lock()
-	defer sseConfigMu.Unlock()
-	prev := ssePanicTrigger
-	ssePanicTrigger = fn
-	return prev
-}
-
-func getSSEPanicTrigger() func() {
-	sseConfigMu.RLock()
-	defer sseConfigMu.RUnlock()
-	return ssePanicTrigger
-}
-
-// WaitSSEStreams blocks until all active SSE stream writers have exited.
-func WaitSSEStreams() {
-	activeSSEStreams.Wait()
-}
+// SSEPanicTrigger is called before the main select loop for testing purposes.
+// Set to a non-nil function in tests to inject a panic and verify defer recover.
+var SSEPanicTrigger func()
 
 // HandleSSEStream streams server-sent events to connected browser clients.
 func HandleSSEStream(c fiber.Ctx) error {
@@ -137,9 +100,6 @@ func HandleSSEStream(c fiber.Ctx) error {
 }
 
 func streamSSEWriter(w *bufio.Writer) {
-	activeSSEStreams.Add(1)
-	defer activeSSEStreams.Done()
-
 	defer func() {
 		if r := recover(); r != nil {
 			// Prevent a single subscriber panic from taking down the whole broadcast loop
@@ -160,12 +120,12 @@ func streamSSEWriter(w *bufio.Writer) {
 		return
 	}
 
-	ticker := time.NewTicker(getSSETickerDuration())
+	ticker := time.NewTicker(SSETickerDuration)
 	defer ticker.Stop()
 
 	// Test hook: allow tests to inject a panic to verify defer recover
-	if panicFn := getSSEPanicTrigger(); panicFn != nil {
-		panicFn()
+	if SSEPanicTrigger != nil {
+		SSEPanicTrigger()
 	}
 
 	for {

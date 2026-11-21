@@ -104,8 +104,16 @@ export default function ReceiptList({
           exp.linkStatus,
           exp.tender?.toLowerCase() === "cash"
         );
+        const formattedDate = formatDate(exp.timestamp);
         const detailItems: { key: string; node: React.ReactNode }[] = [
-          { key: "date", node: <span>{formatDate(exp.timestamp)}</span> },
+          {
+            key: "date",
+            node: formattedDate ? (
+              <span>{formattedDate}</span>
+            ) : (
+              <span className="text-amber-400 italic">No date</span>
+            ),
+          },
         ];
 
         if (exp.description && exp.description !== exp.vendor) {

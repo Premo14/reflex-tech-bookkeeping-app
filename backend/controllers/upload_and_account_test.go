@@ -15,6 +15,7 @@ import (
 	"reflex-tech-bookkeeping-app-api/constants"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/models"
+	"reflex-tech-bookkeeping-app-api/utils"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/stretchr/testify/require"
@@ -168,11 +169,75 @@ func TestUploadFile_OK(t *testing.T) {
 	defer teardownTestDB()
 	app := newTestApp()
 	app.Post("/upload", UploadFile)
+	app.Get("/ai/status", GetAIStatus)
+	app.Post("/ai/clear-recent", ClearAIRecent)
 
 	req := newMultipartRequest(http.MethodPost, "/upload", "file", "test.png", []byte{0x89, 0x50, 0x4E, 0x47})
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
+
+	statusResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/ai/status", nil))
+	require.NoError(t, err)
+	var snap utils.AIStatusSnapshot
+	require.NoError(t, json.NewDecoder(statusResp.Body).Decode(&snap))
+	require.GreaterOrEqual(t, snap.Extracting, 1)
+
+	clearResp, err := app.Test(httptest.NewRequest(http.MethodPost, "/ai/clear-recent", nil))
+	require.NoError(t, err)
+	require.Equal(t, 200, clearResp.StatusCode)
+}
+
+func TestUploadFile_QueuedWhileAINotReady(t *testing.T) {
+	setupUploadDirs()
+	setupTestDB(t)
+	defer teardownTestDB()
+
+	// Point at an Ollama that is not listening: monitor activates the gate and AI is "connecting".
+	dead := httptest.NewServer(http.NotFoundHandler())
+	t.Setenv("OLLAMA_HOST", dead.URL)
+	dead.Close()
+	stop := make(chan struct{})
+	utils.StartAIMonitor(stop)
+	defer func() {
+		close(stop)
+		require.Eventually(t, func() bool { return !utils.ShouldQueueForAI() }, 2*time.Second, 10*time.Millisecond)
+	}()
+
+	app := newTestApp()
+	app.Post("/upload", UploadFile)
+	app.Get("/ai/status", GetAIStatus)
+
+	before := utils.GetAIStatus().Queued
+
+	// Receipts are queued...
+	req := newMultipartRequest(http.MethodPost, "/upload", "file", "lunch.png", []byte{0x89, 0x50, 0x4E, 0x47})
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
+	var up map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&up))
+	require.Equal(t, true, up["queued"])
+
+	// ...bank statements are not (they never need the AI).
+	req = newMultipartRequest(http.MethodPost, "/upload", "file", "stmt.ofx", []byte("ofx data"))
+	resp, err = app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
+	up = map[string]any{}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&up))
+	require.Equal(t, false, up["queued"])
+
+	// The queue is visible through the status endpoint, with the original filename.
+	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/ai/status", nil))
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
+	var snap utils.AIStatusSnapshot
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&snap))
+	require.Equal(t, "connecting", snap.Phase)
+	require.False(t, snap.Ready)
+	require.Equal(t, before+1, snap.Queued)
+	require.Equal(t, "lunch.png", snap.QueuedFiles[len(snap.QueuedFiles)-1].Name)
 }
 
 func TestUploadFile_HEIC(t *testing.T) {
@@ -1279,19 +1344,34 @@ func TestValidateMIME_InvalidExtension(t *testing.T) {
 	require.Contains(t, err.Error(), "unsupported file type")
 }
 
-// UploadFile rejects files with valid extension but wrong magic bytes
+// UploadFile rejects files with valid extension but non-image magic bytes
 func TestUploadFile_WrongMIMEContent(t *testing.T) {
 	setupTestDB(t)
 	defer teardownTestDB()
 	app := newTestApp()
 	app.Post("/upload", UploadFile)
 
-	// PNG extension but with JPEG magic bytes
-	jpegHeader := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}
-	req := newMultipartRequest(http.MethodPost, "/upload", "file", "test.png", jpegHeader)
+	// PNG extension but with PDF/non-image magic bytes
+	nonImageHeader := []byte("%PDF-1.7 disguised as png")
+	req := newMultipartRequest(http.MethodPost, "/upload", "file", "test.png", nonImageHeader)
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	require.Equal(t, 400, resp.StatusCode)
+}
+
+// UploadFile accepts .jpg files encoded as WebP or PNG (common in real-world downloads)
+func TestUploadFile_CrossFormatRasterImageMIME(t *testing.T) {
+	setupUploadDirs()
+	setupTestDB(t)
+	defer teardownTestDB()
+	app := newTestApp()
+	app.Post("/upload", UploadFile)
+
+	webpHeader := []byte("RIFF\x00\x00\x00\x00WEBPVP8 ")
+	req := newMultipartRequest(http.MethodPost, "/upload", "file", "0.jpg", webpHeader)
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
 }
 
 // UploadFile accepts valid PNG content
@@ -1517,8 +1597,9 @@ func TestGetSettings(t *testing.T) {
 	setupTestDB(t)
 	defer teardownTestDB()
 
-	// Pre-insert a setting
+	// Pre-insert a setting (including a legacy ./document-data path that should normalize to default)
 	db.DB.Create(&models.AppSetting{Key: "CompanyName", Value: "TestCo"})
+	db.DB.Create(&models.AppSetting{Key: "DocumentDropboxPath", Value: "./document-data"})
 
 	app := newTestApp()
 	app.Get("/settings", GetSettings)
@@ -1531,6 +1612,8 @@ func TestGetSettings(t *testing.T) {
 	var settings map[string]string
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&settings))
 	require.Equal(t, "TestCo", settings["CompanyName"])
+	require.Equal(t, constants.DefaultDropboxHostPath(), settings["DefaultDocumentDropboxPath"])
+	require.NotEqual(t, "./document-data", settings["DocumentDropboxPath"])
 }
 
 func TestUpdateSettings_ValidKey(t *testing.T) {

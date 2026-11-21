@@ -306,11 +306,12 @@ func ExcludeItem(c fiber.Ctx) error {
 	}
 
 	if in.UnlinkOnly {
-		if in.Type == "transaction" {
+		switch in.Type {
+		case "transaction":
 			tx.Where("bank_transaction_id = ?", in.ID).Delete(&models.ExpenseBankTransaction{})
-		} else if in.Type == "expense" {
+		case "expense":
 			tx.Where("expense_id = ?", in.ID).Delete(&models.ExpenseBankTransaction{})
-		} else if in.Type == "invoice" {
+		case "invoice":
 			tx.Model(&models.Invoice{}).Where("id = ?", in.ID).Updates(map[string]interface{}{"bank_transaction_id": nil})
 		}
 	}
@@ -896,4 +897,3 @@ func DeletePermanentBulk(c fiber.Ctx) error {
 	broadcastReconciliationSync()
 	return c.JSON(fiber.Map{"status": "success"})
 }
-

@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"reflex-tech-bookkeeping-app-api/db"
@@ -141,15 +142,9 @@ func ParseOfx(filePath string) {
 
 	// Build and bulk-insert the transactions
 	var dbTransactions []models.BankTransaction
-	sameDayOccurrences := make(map[string]int)
-	acctRef := strings.TrimSpace(accountID)
-	if acctRef == "" {
-		acctRef = "OFX-DEFAULT"
-	}
-	for _, tx := range transactions {
+	for i, tx := range transactions {
 		// Convert tx.TrnAmt (which is an ofxgo.Amount) to a float64
 		val, _ := tx.TrnAmt.Float64()
-		money := models.NewMoney(val)
 		// Combine Name and Memo for a full description without duplicating identical fields
 		fullDesc := buildOfxDescription(string(tx.Name), string(tx.Memo))
 		statementID := bankStatement.ID
@@ -160,9 +155,7 @@ func ParseOfx(filePath string) {
 
 		fitID := strings.TrimSpace(string(tx.FiTID))
 		if fitID == "" {
-			dupKey := fmt.Sprintf("%s|%s|%d", date.Format("2006-01-02"), strings.ToUpper(strings.TrimSpace(fullDesc)), money.Cents)
-			sameDayOccurrences[dupKey]++
-			fitID = GenerateSyntheticFitID("OFX-SYNTH", date, fullDesc, money.Cents, sameDayOccurrences[dupKey], acctRef)
+			fitID = fmt.Sprintf("OFX-SYNTH-%d-%s-%d-%d", statementID, date.Format("20060102"), int64(math.Round(val*100)), i)
 		}
 
 		dbTx := models.BankTransaction{
@@ -170,7 +163,7 @@ func ParseOfx(filePath string) {
 			ChartAccountID:  chartAccountID, // denormalized from the statement
 			Date:            date,
 			Description:     fullDesc,
-			Amount:          money,
+			Amount:          models.NewMoney(val),
 			TransactionType: fmt.Sprintf("%v", tx.TrnType),
 			FITID:           fitID,
 		}

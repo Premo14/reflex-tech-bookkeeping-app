@@ -19,6 +19,7 @@ var allowedReceiptExt = map[string]struct{}{
 	".png":  {},
 	".jpg":  {},
 	".jpeg": {},
+	".webp": {},
 	".heic": {},
 	".pdf":  {},
 }

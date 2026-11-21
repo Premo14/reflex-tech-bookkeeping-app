@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,12 +25,13 @@ import (
 
 // OllamaRequest is the JSON body sent to Ollama's /api/generate endpoint.
 type OllamaRequest struct {
-	Model   string   `json:"model"`
-	Prompt  string   `json:"prompt"`
-	Images  []string `json:"images,omitempty"`
-	Stream  bool     `json:"stream"`
-	Format  string   `json:"format,omitempty"`
-	Options any      `json:"options,omitempty"`
+	Model     string   `json:"model"`
+	Prompt    string   `json:"prompt"`
+	Images    []string `json:"images,omitempty"`
+	Stream    bool     `json:"stream"`
+	Format    any      `json:"format,omitempty"`
+	Options   any      `json:"options,omitempty"`
+	KeepAlive string   `json:"keep_alive,omitempty"`
 }
 
 // upload limits protect against OOM and malicious uploads.
@@ -105,27 +107,32 @@ func validateUpload(size int64, mime string) error {
 	}
 }
 
-const receiptPromptSchemaAndRules = `Return ONLY a valid JSON object with no explanation or markdown, matching this exact schema:
+const receiptPromptSchemaAndRules = `STRICT EXTRACTION RULES — follow exactly:
+1. Return ONLY the JSON object below: same keys, same order, no extra keys, no explanation, no markdown.
+2. Fill each field ONLY from text that is actually printed on this receipt. Do NOT guess, infer, estimate, or invent anything. The values shown are DEFAULTS meaning "unknown".
+3. If you are not at least 95% sure of a field, leave that field at its default. A default is always better than a wrong answer.
+4. Never copy values from these instructions. Every value must come from the receipt itself.
+Field rules:
+- timestamp: the receipt's printed date/time in RFC3339 (e.g. 2026-07-15T14:30:00Z). Use T00:00:00Z if only a date is printed. Default "" if no date is clearly visible.
+- vendor: the merchant/business name exactly as printed. Never a street address, city, phone number, URL or store number. Default "" if the name is not printed as text.
+- description: a 3-6 word summary of what was bought, only from items actually listed. Default "".
+- amount: the final grand total paid (including tax and tip; NOT subtotal, NOT change due, NOT cash tendered), positive number, no currency symbol. Default 0.
+- taxAmount: total tax printed on the receipt. Default 0.
+- currencyCode: 3-letter ISO code only if a currency is printed or unmistakable from the symbol/address. Default "USD".
+- tender: one of CARD, CASH, CHECK, TRANSFER, PAYPAL, VENMO, ZELLE, OTHER, only if the payment method is printed. Default "".
+- chartAccountId: always null unless an active category ID list is provided.
+
+Return exactly this JSON, filled in from the receipt:
 {
   "timestamp": "",
   "vendor": "",
   "description": "",
-  "amount": 0.00,
-  "taxAmount": 0.00,
+  "amount": 0,
+  "taxAmount": 0,
   "currencyCode": "USD",
-  "tender": "CARD",
+  "tender": "",
   "chartAccountId": null
-}
-Rules:
-- timestamp must be RFC3339 format (e.g. 2026-07-15T14:30:00Z). Use midnight UTC if no time is visible. Leave as "" if no date is found. NEVER invent or guess a date.
-- amount must be the final grand total paid (including tax and tip, NOT subtotal or change due) as a positive number with no currency symbol.
-- taxAmount must be the total tax paid, as a number. Leave as 0 if not found.
-- currencyCode must be the 3-letter ISO currency code (e.g. USD, CAD, EUR). Default to USD if none is found.
-- tender is the payment method: CARD, CASH, CHECK, TRANSFER, PAYPAL, VENMO, ZELLE, OTHER.
-- chartAccountId should be null unless an active category ID list is provided.
-- vendor must be the merchant/business name only (never the street address, phone number, URL, or store #).
-- Leave vendor, description, or tender as empty strings if they cannot be determined.
-- Leave amount as 0 if it cannot be determined.`
+}`
 
 const defaultTextPrompt = "You are a receipt data extractor. The following is raw OCR text extracted from a receipt.\nExtract the expense details.\n" + receiptPromptSchemaAndRules
 
@@ -158,11 +165,25 @@ func ollamaURL() string {
 	return ollamaBaseURL() + "/api/generate"
 }
 
+func visionModel() string {
+	if m := strings.TrimSpace(os.Getenv("VISION_MODEL")); m != "" {
+		return m
+	}
+	return "qwen2.5vl:7b"
+}
+
+func textModel() string {
+	if m := strings.TrimSpace(os.Getenv("TEXT_MODEL")); m != "" {
+		return m
+	}
+	return "llama3.1:8b"
+}
+
 const (
-	maxOCRRunes     = 4000
-	ocrHeadRunes    = 1500
-	ocrTailRunes    = 2495
-	ocrTruncMarker  = "\n...\n"
+	maxOCRRunes    = 4000
+	ocrHeadRunes   = 1500
+	ocrTailRunes   = 2495
+	ocrTruncMarker = "\n...\n"
 )
 
 // compactOCRText collapses redundant whitespace and blank lines to minimize token count
@@ -247,9 +268,30 @@ var trailingCommaRe = regexp.MustCompile(`,\s*([\}\]])`)
 // defaultOllamaOptions ensures deterministic JSON generation with adequate context capacity.
 func defaultOllamaOptions() map[string]any {
 	return map[string]any{
-		"temperature": 0.0,
-		"num_ctx":     4096,
+		"temperature":    0.0,
+		"top_k":          1,
+		"top_p":          1.0,
+		"seed":           42,
+		"repeat_penalty": 1.15,
+		"num_ctx":        8192,
+		"num_predict":    1200, // room for line items without allowing runaway repetition loops
+		"num_thread":  inferenceThreads(),
 	}
+}
+
+// inferenceThreads picks a CPU thread count for Ollama that works on any host without config.
+// Ollama defaults to every CPU the VM exposes; if the container is also CPU-quota limited,
+// llama.cpp's thread barriers stall (requests hang for minutes). Using ~3/4 of the
+// available CPUs leaves headroom for the rest of the stack. Override with OLLAMA_NUM_THREAD.
+func inferenceThreads() int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("OLLAMA_NUM_THREAD"))); err == nil && v > 0 {
+		return v
+	}
+	n := runtime.NumCPU() * 3 / 4
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 // injectOCRContext appends Tesseract OCR text alongside the image when sending to a vision model,
@@ -262,28 +304,34 @@ func injectOCRContext(imagePrompt string, ocrText string) string {
 }
 
 // ValidateOllamaJSON checks that the raw Ollama response is valid JSON with the expected receipt keys.
-// If the first parse fails, it performs one clean JSON-repair retry (strip markdown + isolate outermost object).
-// Returns the cleaned JSON string or an error if both attempts fail.
+// It accepts either the new verification-aware schema (vendor, total, taxLines, etc.) or the
+// legacy schema (timestamp, vendor, amount, taxAmount, etc.).
+// If the first parse fails, it performs JSON-repair retries (strip markdown + isolate outermost object).
+// Returns the cleaned JSON string or an error if all attempts fail.
 func ValidateOllamaJSON(raw string) (string, error) {
 	cleaned := CleanAIJSON(raw)
 
-	// Expected keys in the JSON object
-	expectedKeys := []string{"timestamp", "vendor", "description", "amount", "taxAmount", "currencyCode", "tender", "chartAccountId"}
+	legacyKeys := []string{"timestamp", "vendor", "description", "amount", "taxAmount", "currencyCode", "tender", "chartAccountId"}
+	newKeys := []string{"vendor", "total", "taxAmount", "tender"}
+
+	isValidReceiptJSON := func(s string) bool {
+		return jsonValid(s, newKeys) || jsonValid(s, legacyKeys)
+	}
 
 	// First attempt: parse the cleaned output directly
-	if jsonValid(cleaned, expectedKeys) {
+	if isValidReceiptJSON(cleaned) {
 		return cleaned, nil
 	}
 
 	// Second attempt: aggressive repair — strip everything outside the outermost {…}
 	outermost := isolateOutermostJSON(cleaned)
-	if outermost != "" && jsonValid(outermost, expectedKeys) {
+	if outermost != "" && isValidReceiptJSON(outermost) {
 		return outermost, nil
 	}
 
 	// Third attempt: try to fix common issues like trailing commas or single quotes
 	fixed := repairJSON(cleaned)
-	if fixed != "" && jsonValid(fixed, expectedKeys) {
+	if fixed != "" && isValidReceiptJSON(fixed) {
 		return fixed, nil
 	}
 
@@ -461,33 +509,14 @@ func resizeImage(inputPath, outputPath string) error {
 		return fmt.Errorf("image has zero dimensions")
 	}
 
-	// For tall/narrow thermal receipts (height > width), scale by width first
-	// to preserve tiny print legibility. For wide/square images, fit normally.
-	const receiptMaxWidth = 800
-	const receiptMaxHeight = 2400 // Cap total height to control payload size
-
-	if height > width {
-		// Thermal receipt path: scale by width
-		newWidth := width
-		if width > receiptMaxWidth {
-			newWidth = receiptMaxWidth
-		}
-		ratio := float64(newWidth) / float64(width)
-		newHeight := int(float64(height) * ratio)
-		if newHeight > receiptMaxHeight {
-			// Scale down by max height to preserve aspect ratio without upscaling width.
-			img = imaging.Resize(img, 0, receiptMaxHeight, imaging.Lanczos)
-		} else {
-			img = imaging.Resize(img, newWidth, 0, imaging.Lanczos)
-		}
-	} else {
-		// Normal path: fit within max dimension
-		if width > 800 {
-			img = imaging.Fit(img, 800, 800, imaging.Lanczos)
-		}
+	// Original proven setup: cap longest side at 1200px. Larger images explode the
+	// vision model's token count (slow) and degrade accuracy.
+	const maxDim = 1200
+	if width > maxDim || height > maxDim {
+		img = imaging.Fit(img, maxDim, maxDim, imaging.Lanczos)
 	}
 
-	if err := imaging.Save(img, outputPath, imaging.JPEGQuality(90)); err != nil {
+	if err := imaging.Save(img, outputPath, imaging.JPEGQuality(85)); err != nil {
 		return fmt.Errorf("failed to save image: %w", err)
 	}
 	return nil
@@ -512,14 +541,22 @@ func extractPDFText(pdfPath string) string {
 // convertPDFToImages uses pdftoppm to convert a PDF to PNG images,
 // returning the paths of all generated page files.
 func convertPDFToImages(pdfPath, baseFileName string) ([]string, error) {
-	// 300 DPI gives Tesseract dramatically better accuracy on receipt numbers & dates
-	cmd := execCmd("pdftoppm", "-png", "-r", "300", pdfPath, baseFileName)
+	// 250 DPI preserves fine digit detail on scanned receipts embedded in PDFs
+	cmd := execCmd("pdftoppm", "-png", "-r", "250", pdfPath, baseFileName)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("pdftoppm: %v — %s", err, string(out))
 	}
 	pages, _ := filepath.Glob(baseFileName + "-*.png")
 	if len(pages) == 0 {
 		return nil, fmt.Errorf("pdftoppm produced no output pages")
+	}
+	for _, p := range pages {
+		if img, openErr := imaging.Open(p); openErr == nil {
+			trimmed := trimPureWhiteBorders(img)
+			if trimmed != img {
+				_ = imaging.Save(trimmed, p)
+			}
+		}
 	}
 	return pages, nil
 }
@@ -529,6 +566,9 @@ func convertPDFToImages(pdfPath, baseFileName string) ([]string, error) {
 func callOllama(reqBody OllamaRequest) (string, error) {
 	if reqBody.Options == nil {
 		reqBody.Options = defaultOllamaOptions()
+	}
+	if reqBody.KeepAlive == "" {
+		reqBody.KeepAlive = "30m"
 	}
 	jsonBytes, err := json.Marshal(reqBody)
 	if err != nil {
@@ -564,16 +604,135 @@ func callOllama(reqBody OllamaRequest) (string, error) {
 	return ollamaResp.Response, nil
 }
 
-func writeValidatedAIResponse(ctx *fasthttp.RequestCtx, response, label string) {
+func writeValidatedAIResponse(ctx *fasthttp.RequestCtx, response, label string, categories []CategoryItem, sourceImagePath string) {
 	validJSON, err := ValidateOllamaJSON(response)
 	if err != nil {
 		log.Printf("⚠️ %s model returned invalid JSON: %v", label, err)
 		ctx.Error(fmt.Sprintf("%s model returned invalid JSON — please review the receipt manually", label), fasthttp.StatusInternalServerError)
 		return
 	}
+	var ext AIReceiptExtraction
+	if err := json.Unmarshal([]byte(validJSON), &ext); err == nil {
+		// Detect whether the caller returned the new verification schema (has total/subtotal/dateAsPrinted/taxLines)
+		_, hasNewKey := checkHasNewSchemaKey(validJSON)
+		payload, needsPass2 := VerifyAndBuildPayload(ext, categories)
+		if needsPass2 && hasNewKey {
+			// First check if a single creased/blurred tax digit is already deterministically
+			// resolved by Pass 1's printed subtotal and total (e.g. 164.62 + _6.51 == 181.13 -> 16.51).
+			preMerged := MergePass2Verification(ext, AIReceiptExtraction{})
+			if prePayload, stillNeedsPass2 := VerifyAndBuildPayload(preMerged, categories); !stillNeedsPass2 {
+				ext = preMerged
+				payload = prePayload
+				needsPass2 = false
+			}
+		}
+		if needsPass2 && hasNewKey && sourceImagePath != "" {
+			mismatchHint := ExplainArithmeticMismatch(ext)
+			if pass2Ext, p2Err := runFocusedPass2(sourceImagePath, mismatchHint); p2Err == nil {
+				ext = MergePass2Verification(ext, pass2Ext)
+				payload, _ = VerifyAndBuildPayload(ext, categories)
+			} else {
+				log.Printf("⚠️ Pass 2 verification skipped/failed: %v", p2Err)
+			}
+		}
+		if hasNewKey && len(categories) > 0 && len(purchasedItems(ext.Items)) > 0 {
+			if catCode, cErr := classifyReceiptCategory(payload.Vendor, ext.Items, categories); cErr == nil {
+				ext.CategoryCode = catCode
+				payload, _ = VerifyAndBuildPayload(ext, categories)
+			} else {
+				log.Printf("⚠️ Category classification skipped/failed: %v", cErr)
+			}
+		}
+		if out, mErr := json.Marshal(payload); mErr == nil {
+			validJSON = string(out)
+		}
+	} else {
+		validJSON = enforceUnknownDefaults(validJSON)
+	}
 
 	ctx.SetContentType("application/json")
 	ctx.WriteString(validJSON)
+}
+
+func checkHasNewSchemaKey(rawJSON string) (bool, bool) {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &m); err != nil {
+		return false, false
+	}
+	_, hasTotal := m["total"]
+	_, hasSub := m["subtotal"]
+	return hasTotal, hasTotal || hasSub
+}
+
+func runFocusedPass2(sourceImagePath string, mismatchHint string) (AIReceiptExtraction, error) {
+	var out AIReceiptExtraction
+	pass2Path := sourceImagePath + "_pass2.jpg"
+	if err := preparePass2Image(sourceImagePath, pass2Path); err != nil {
+		return out, err
+	}
+	defer os.Remove(pass2Path)
+
+	imgData, err := os.ReadFile(pass2Path)
+	if err != nil {
+		return out, err
+	}
+	b64 := base64.StdEncoding.EncodeToString(imgData)
+	docRef := ShortContentHash(imgData)
+
+	resp, err := callOllama(OllamaRequest{
+		Model:   visionModel(),
+		Prompt:  BuildFocusedVerifyPrompt(docRef, mismatchHint),
+		Images:  []string{b64},
+		Stream:  false,
+		Format:  BuildFocusedVerifySchema(),
+		Options: defaultOllamaOptions(),
+	})
+	if err != nil {
+		return out, err
+	}
+	cleaned := CleanAIJSON(resp)
+	if err := json.Unmarshal([]byte(cleaned), &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// classifyReceiptCategory runs a fast, text-only classification pass using the already-loaded
+// model to decide whether all purchased items unambiguously belong to one COA account (or "").
+func classifyReceiptCategory(vendor string, items []ReceiptLineItem, categories []CategoryItem) (string, error) {
+	opts := defaultOllamaOptions()
+	opts["num_predict"] = 160
+	resp, err := callOllama(OllamaRequest{
+		Model:   visionModel(),
+		Prompt:  BuildCategoryClassifyPrompt(vendor, items, categories),
+		Stream:  false,
+		Format:  BuildCategoryClassifySchema(categories),
+		Options: opts,
+	})
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Reason       string `json:"reason"`
+		CategoryCode string `json:"categoryCode"`
+	}
+	if err := json.Unmarshal([]byte(CleanAIJSON(resp)), &out); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.CategoryCode), nil
+}
+
+func parseCategoriesFormField(raw string) []CategoryItem {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var cats []CategoryItem
+	if err := json.Unmarshal([]byte(raw), &cats); err != nil {
+		log.Printf("⚠️ Failed to unmarshal categories form field: %v", err)
+		return nil
+	}
+	return cats
 }
 
 func process(ctx *fasthttp.RequestCtx) {
@@ -607,6 +766,8 @@ func process(ctx *fasthttp.RequestCtx) {
 	}
 
 	userPrompt := string(ctx.FormValue("prompt"))
+	categories := parseCategoriesFormField(string(ctx.FormValue("categories")))
+	schemaFormat := BuildReceiptJSONSchema(categories)
 
 	if isPDF {
 		// ── PDF PATH: Embedded text (pdftotext) → if short/garbled, fall back to vision model ─────────────
@@ -639,18 +800,12 @@ func process(ctx *fasthttp.RequestCtx) {
 				}
 			}()
 
-			// Render up to maxVisionPages as resized JPEGs and extract supplemental Tesseract OCR.
+			// Render up to maxVisionPages as resized JPEGs.
 			var images []string
-			var ocrChunks []string
 			const maxVisionPages = 3 // Cap to stay within token budget
 			for i, p := range pages {
 				if i >= maxVisionPages {
 					break
-				}
-				if text, ocrErr := runTesseract(p); ocrErr == nil {
-					if trimmed := strings.TrimSpace(text); trimmed != "" {
-						ocrChunks = append(ocrChunks, trimmed)
-					}
 				}
 				resized := baseFileName + fmt.Sprintf("-p%d.jpg", i)
 				defer os.Remove(resized)
@@ -673,45 +828,46 @@ func process(ctx *fasthttp.RequestCtx) {
 
 			visionPrompt := userPrompt
 			if visionPrompt == "" {
-				visionPrompt = defaultPDFVisionPrompt
+				visionPrompt = BuildReceiptExtractionPrompt("pdf_vision", categories, ShortContentHash([]byte(images[0])))
 			}
-
-			supplementalOCR := compactOCRText(strings.Join(ocrChunks, "\n"))
-			if supplementalOCR != "" {
-				visionPrompt = injectOCRContext(visionPrompt, supplementalOCR)
-			} else if extracted != "" {
+			if extracted != "" {
 				visionPrompt = visionPrompt + "\n\nRaw pdftotext output (may be incomplete for scanned PDFs, rely on visual inspection):\n" + extracted
 			}
 
+			opts := defaultOllamaOptions()
+			if len(images) > 1 {
+				opts["num_ctx"] = 16384
+			}
+
 			response, err := callOllama(OllamaRequest{
-				Model:   "qwen2.5vl:3b",
+				Model:   visionModel(),
 				Prompt:  visionPrompt,
 				Images:  images,
 				Stream:  false,
-				Format:  "json",
-				Options: defaultOllamaOptions(),
+				Format:  schemaFormat,
+				Options: opts,
 			})
 			if err != nil {
 				ctx.Error(fmt.Sprintf("Ollama vision model error: %v", err), fasthttp.StatusInternalServerError)
 				return
 			}
 
-			writeValidatedAIResponse(ctx, response, "Vision")
+			writeValidatedAIResponse(ctx, response, "Vision", categories, pages[0])
 			return
 		}
 
 		// pdftotext produced sufficient text — use text model (llama3.1:8b)
 		prompt := userPrompt
 		if prompt == "" {
-			prompt = defaultTextPrompt
+			prompt = BuildReceiptExtractionPrompt("text", categories, ShortContentHash([]byte(extracted)))
 		}
 		prompt = prompt + "\n\nRaw OCR text extracted from document:\n" + extracted
 
 		response, err := callOllama(OllamaRequest{
-			Model:   "llama3.1:8b",
+			Model:   textModel(),
 			Prompt:  prompt,
 			Stream:  false,
-			Format:  "json",
+			Format:  schemaFormat,
 			Options: defaultOllamaOptions(),
 		})
 		if err != nil {
@@ -719,11 +875,11 @@ func process(ctx *fasthttp.RequestCtx) {
 			return
 		}
 
-		writeValidatedAIResponse(ctx, response, "Text")
+		writeValidatedAIResponse(ctx, response, "Text", categories, "")
 		return
 
 	} else {
-		// ── IMAGE PATH: Resize → Tesseract OCR (supplemental) → qwen2.5vl:3b ─────────────
+		// ── IMAGE PATH: Resize → vision model ─────────────
 		imgName := baseFileName + filepath.Ext(originalName)
 		if err := fasthttp.SaveMultipartFile(fileHeader, imgName); err != nil {
 			ctx.Error("Failed to save image", fasthttp.StatusInternalServerError)
@@ -739,12 +895,6 @@ func process(ctx *fasthttp.RequestCtx) {
 		}
 		defer os.Remove(resizedName)
 
-		// Run Tesseract on the resized image for supplemental context
-		ocrText := ""
-		if text, err := runTesseract(resizedName); err == nil {
-			ocrText = compactOCRText(text)
-		}
-
 		imgData, err := os.ReadFile(resizedName)
 		if err != nil {
 			ctx.Error("Failed to read resized image", fasthttp.StatusInternalServerError)
@@ -754,18 +904,15 @@ func process(ctx *fasthttp.RequestCtx) {
 
 		prompt := userPrompt
 		if prompt == "" {
-			prompt = defaultVisionPrompt
+			prompt = BuildReceiptExtractionPrompt("vision", categories, ShortContentHash(imgData))
 		}
 
-		// Inject Tesseract OCR as supplemental context alongside the image
-		prompt = injectOCRContext(prompt, ocrText)
-
 		response, err := callOllama(OllamaRequest{
-			Model:   "qwen2.5vl:3b",
+			Model:   visionModel(),
 			Prompt:  prompt,
 			Images:  []string{b64},
 			Stream:  false,
-			Format:  "json",
+			Format:  schemaFormat,
 			Options: defaultOllamaOptions(),
 		})
 		if err != nil {
@@ -773,7 +920,7 @@ func process(ctx *fasthttp.RequestCtx) {
 			return
 		}
 
-		writeValidatedAIResponse(ctx, response, "Vision")
+		writeValidatedAIResponse(ctx, response, "Vision", categories, imgName)
 		return
 	}
 }

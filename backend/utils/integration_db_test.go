@@ -680,21 +680,24 @@ func TestWatcherLoopAndProcessFileFallbacks(t *testing.T) {
 		watcherLock.Unlock()
 	}()
 
-	// 2. Exercise runWatcherChannels directly with synthetic event & error
-	evCh := make(chan fsnotify.Event, 1)
-	errCh := make(chan error, 1)
+	// 2. Exercise runWatcherLoop directly with synthetic event & error
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatalf("fsnotify.NewWatcher failed: %v", err)
+	}
 	stopCh := make(chan struct{})
 	loopDone := make(chan struct{})
 	go func() {
-		runWatcherChannels(evCh, errCh, stopCh)
+		runWatcherLoop(w, stopCh)
 		close(loopDone)
 	}()
 
-	evCh <- fsnotify.Event{Name: filepath.Join(constants.GetInboxPath(), ".ignored.tmp"), Op: fsnotify.Create}
-	errCh <- errors.New("synthetic fsnotify error")
+	w.Events <- fsnotify.Event{Name: filepath.Join(constants.GetInboxPath(), ".ignored.tmp"), Op: fsnotify.Create}
+	w.Errors <- errors.New("synthetic fsnotify error")
 	time.Sleep(15 * time.Millisecond)
 	close(stopCh)
 	<-loopDone
+	_ = w.Close()
 
 	// 3. processExistingFilesSweep with a file in inbox when AI server returns invalid JSON -> creates fallback expense without 6s retry delay
 	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

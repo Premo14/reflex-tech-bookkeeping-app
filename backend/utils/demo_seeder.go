@@ -82,7 +82,7 @@ func RemoveDemoDataset() (DemoDatasetStatus, error) {
 	// Collect demo expense IDs, transaction IDs, invoice IDs, and synthetic image paths before deletion.
 	var demoExpIDs []uint
 	db.DB.Unscoped().Model(&models.Expense{}).
-		Where("notes LIKE ? OR notes LIKE ?", "%"+demoMarker+"%", "%"+legacySeedMarker+"%").
+		Where("notes LIKE ? OR notes LIKE ? OR description LIKE ?", "%"+demoMarker+"%", "%"+legacySeedMarker+"%", "%AI extraction unavailable%").
 		Pluck("id", &demoExpIDs)
 
 	var demoTxIDs []uint

@@ -92,6 +92,7 @@ export function DetailSubModals({
         isOpen={showCreateModal}
         onClose={onCloseCreateModal}
         maxWidth="md"
+        zIndexClassName="z-[115]"
         title={`Create & Link ${type === "transaction" ? "Expense" : "Transaction"}`}
         footer={
           <div className="flex gap-3 justify-end w-full">
@@ -123,6 +124,7 @@ export function DetailSubModals({
         isOpen={Boolean(ignoreTarget)}
         onClose={onCloseIgnoreModal}
         maxWidth="lg"
+        zIndexClassName="z-[115]"
         title="Ignore Warnings"
         footer={
           ignoreTarget && (
@@ -165,6 +167,7 @@ export function DetailSubModals({
         isOpen={Boolean(actionChoiceModal)}
         onClose={onCloseActionChoice}
         maxWidth="md"
+        zIndexClassName="z-[115]"
         title="Linked Items Detected"
         footer={
           <div className="flex justify-end w-full">
@@ -214,6 +217,7 @@ export function DetailSubModals({
         isOpen={Boolean(conflictModalData)}
         onClose={onCloseConflictModal}
         maxWidth="md"
+        zIndexClassName="z-[115]"
         title="Category Mismatch"
         footer={
           <div className="flex justify-end w-full">
@@ -275,6 +279,7 @@ export function DetailSubModals({
         isOpen={Boolean(replaceOrAddModalData)}
         onClose={onCloseReplaceOrAddModal}
         maxWidth="md"
+        zIndexClassName="z-[115]"
         title="Already Linked"
         footer={
           <div className="flex justify-end w-full">
@@ -315,6 +320,7 @@ export function DetailSubModals({
         isOpen={Boolean(overAllocatedModalData)}
         onClose={onCloseOverAllocatedModal}
         maxWidth="md"
+        zIndexClassName="z-[115]"
         title="Amount Mismatch"
         footer={
           overAllocatedModalData && (
@@ -342,6 +348,7 @@ export function DetailSubModals({
         isOpen={Boolean(allowConfirmTarget)}
         onClose={onCloseAllowConfirm}
         maxWidth="md"
+        zIndexClassName="z-[115]"
         title="Reopen Books to Allow Item"
         footer={
           allowConfirmTarget && (

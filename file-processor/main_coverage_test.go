@@ -402,11 +402,11 @@ func TestResizeImage_NormalWide(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if cfg.Width > 800 {
-		t.Errorf("width = %d, want <= 800", cfg.Width)
+	if cfg.Width > 1200 {
+		t.Errorf("width = %d, want <= 1200", cfg.Width)
 	}
-	if cfg.Height > 800 {
-		t.Errorf("height = %d, want <= 800", cfg.Height)
+	if cfg.Height > 1200 {
+		t.Errorf("height = %d, want <= 1200", cfg.Height)
 	}
 }
 

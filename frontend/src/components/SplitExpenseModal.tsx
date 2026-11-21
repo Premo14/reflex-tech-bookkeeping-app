@@ -179,6 +179,7 @@ export default function SplitExpenseModal({
       onClose={onClose}
       title="Split Receipt / Co-Mingled Purchase"
       maxWidth="2xl"
+      zIndexClassName="z-[115]"
     >
       <div className="space-y-5 text-sm">
         {/* Receipt Header Banner */}

@@ -135,18 +135,6 @@ func EvaluateRule(rule models.BankRule, tx models.BankTransaction) bool {
 	return true
 }
 
-// appendRawNote preserves an original raw vendor/description label once in notes when renaming.
-func appendRawNote(existingNotes, rawLabel string) (string, bool) {
-	rawTrimmed := strings.TrimSpace(rawLabel)
-	if rawTrimmed == "" || strings.Contains(existingNotes, "Raw: ") {
-		return existingNotes, false
-	}
-	if strings.TrimSpace(existingNotes) == "" {
-		return "Raw: " + rawTrimmed, true
-	}
-	return existingNotes + "\nRaw: " + rawTrimmed, true
-}
-
 // ApplyBankRulesToTransaction checks all active rules in priority order against a transaction.
 // If a match is found, the transaction is mutated in-memory with the rule's actions.
 // Returns the matched rule and whether any fields were modified.
@@ -341,10 +329,12 @@ func ApplyBankRulesToExpense(exp *models.Expense, db *gorm.DB) (*models.BankRule
 		if EvaluateRuleForExpense(*rule, *exp) {
 			modified := false
 
-			// Category Assignment (if currently unassigned)
-			if rule.CategoryAccountID != nil && exp.ChartAccountID == nil {
-				exp.ChartAccountID = rule.CategoryAccountID
-				modified = true
+			// Category Assignment (user bank rules take precedence over AI suggestions)
+			if rule.CategoryAccountID != nil {
+				if exp.ChartAccountID == nil || *exp.ChartAccountID != *rule.CategoryAccountID {
+					exp.ChartAccountID = rule.CategoryAccountID
+					modified = true
+				}
 			}
 
 			// Clean Vendor Renaming
@@ -434,28 +424,11 @@ func ApplyAllRulesToExisting(db *gorm.DB) (int, error) {
 				if rule.CategoryAccountID != nil && tx.CategoryAccountID == nil {
 					tx.CategoryAccountID = rule.CategoryAccountID
 					updates["category_account_id"] = rule.CategoryAccountID
-					var linkedExpIDs []uint
-					db.Model(&models.ExpenseBankTransaction{}).
-						Where("bank_transaction_id = ? AND status = 'confirmed'", tx.ID).
-						Pluck("expense_id", &linkedExpIDs)
-					if len(linkedExpIDs) == 1 {
-						var catAcc models.ChartAccount
-						if db.First(&catAcc, *rule.CategoryAccountID).Error == nil && catAcc.Type == "EXPENSE" {
-							db.Model(&models.Expense{}).
-								Where("id = ? AND chart_account_id IS NULL", linkedExpIDs[0]).
-								Update("chart_account_id", *rule.CategoryAccountID)
-						}
-					}
 				}
 
 				if strings.TrimSpace(rule.RenamedVendor) != "" && tx.Description != strings.TrimSpace(rule.RenamedVendor) {
-					origDesc := tx.Description
 					tx.Description = strings.TrimSpace(rule.RenamedVendor)
 					updates["description"] = tx.Description
-					if nextNotes, changed := appendRawNote(tx.Notes, origDesc); changed {
-						tx.Notes = nextNotes
-						updates["notes"] = tx.Notes
-					}
 				}
 
 				if strings.TrimSpace(rule.Notes) != "" {
@@ -477,7 +450,7 @@ func ApplyAllRulesToExisting(db *gorm.DB) (int, error) {
 					tx.ExclusionReason = reason
 					updates["review_status"] = "IGNORED"
 					updates["exclusion_reason"] = reason
-				} else if rule.AutoConfirm && (tx.ReviewStatus == "" || tx.ReviewStatus == "PENDING") {
+				} else if rule.AutoConfirm && tx.ReviewStatus != "APPROVED" {
 					tx.ReviewStatus = "APPROVED"
 					updates["review_status"] = "APPROVED"
 				}
@@ -514,31 +487,11 @@ func ApplyAllRulesToExisting(db *gorm.DB) (int, error) {
 					if rule.CategoryAccountID != nil && exp.ChartAccountID == nil {
 						exp.ChartAccountID = rule.CategoryAccountID
 						updates["chart_account_id"] = rule.CategoryAccountID
-						var parentTxIDs []uint
-						db.Model(&models.ExpenseBankTransaction{}).
-							Where("expense_id = ? AND status = 'confirmed'", exp.ID).
-							Pluck("bank_transaction_id", &parentTxIDs)
-						for _, parentTxID := range parentTxIDs {
-							var siblings int64
-							db.Model(&models.ExpenseBankTransaction{}).
-								Where("bank_transaction_id = ? AND status = 'confirmed'", parentTxID).
-								Count(&siblings)
-							if siblings == 1 {
-								db.Model(&models.BankTransaction{}).
-									Where("id = ? AND category_account_id IS NULL", parentTxID).
-									Update("category_account_id", *rule.CategoryAccountID)
-							}
-						}
 					}
 
 					if strings.TrimSpace(rule.RenamedVendor) != "" && strings.TrimSpace(exp.Vendor) != strings.TrimSpace(rule.RenamedVendor) {
-						origVendor := exp.Vendor
 						exp.Vendor = strings.TrimSpace(rule.RenamedVendor)
 						updates["vendor"] = exp.Vendor
-						if nextNotes, changed := appendRawNote(exp.Notes, origVendor); changed {
-							exp.Notes = nextNotes
-							updates["notes"] = exp.Notes
-						}
 					}
 
 					if strings.TrimSpace(rule.Notes) != "" {
@@ -554,8 +507,7 @@ func ApplyAllRulesToExisting(db *gorm.DB) (int, error) {
 					if rule.AutoExclude && exp.ReviewStatus != "IGNORED" {
 						exp.ReviewStatus = "IGNORED"
 						updates["review_status"] = "IGNORED"
-					} else if rule.AutoConfirm && (exp.ReviewStatus == "" || exp.ReviewStatus == "PENDING") &&
-						exp.Amount.Cents > 0 && !strings.Contains(exp.Description, "[MISSING") {
+					} else if rule.AutoConfirm && exp.ReviewStatus != "APPROVED" {
 						exp.ReviewStatus = "APPROVED"
 						updates["review_status"] = "APPROVED"
 					}

@@ -145,13 +145,6 @@ interface UpsertExtra {
   daysRemaining?: number;
 }
 
-/** Returns true when itemDate falls on or before closedDate (YYYY-MM-DD calendar check). */
-export function isItemDateClosed(closedDate: string, itemDate?: string): boolean {
-  if (!closedDate || !itemDate) return false;
-  const dateStr = itemDate.split("T")[0];
-  return Boolean(dateStr && dateStr <= closedDate);
-}
-
 /** Merges a queue item into a deduplicated ReviewRow map keyed by `<type>-<id>`. */
 export function upsertReviewRow(
   rowMap: Map<string, ReviewRow>,
@@ -173,7 +166,8 @@ export function upsertReviewRow(
   }
 ): void {
   const key = `${params.type}-${params.id}`;
-  const isLocked = isItemDateClosed(closedDate, params.date);
+  const dateStr = params.date ? params.date.split("T")[0] : "";
+  const isLocked = Boolean(closedDate && dateStr && dateStr <= closedDate);
 
   const bankAccount =
     params.extra?.bankAccount && params.extra.bankAccount.id > 0 ? params.extra.bankAccount : undefined;

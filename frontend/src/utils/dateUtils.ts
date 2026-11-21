@@ -9,7 +9,7 @@
  * strings always display the intended calendar day regardless of local timezone.
  */
 export function formatDate(dateStr: string | null | undefined): string {
-  if (!dateStr) return "";
+  if (!dateStr || dateStr.startsWith("0001-01-01")) return "";
   
   // Match YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss
   const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);

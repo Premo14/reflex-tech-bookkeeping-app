@@ -268,7 +268,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
           isOpen
           onClose={vi.fn()}
           settings={{
-            DocumentDropboxPath: "./document-data",
+            DocumentDropboxPath: "/Users/aj/Documents/document-data",
             HostHomePath: "/Users/aj",
             CompanyName: "Reflex Tech",
           }}
@@ -293,18 +293,18 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       // Test folder path normalization and validation
       const pathInput = screen.getByLabelText(/Host Path \/ Parent Directory/i);
       await user.clear(pathInput);
-      await user.type(pathInput, "~/Documents/");
-      expect(screen.getByText("/Users/aj/Documents/document-data")).toBeInTheDocument();
+      await user.type(pathInput, "~/Desktop/");
+      expect(screen.getByText("/Users/aj/Desktop/document-data")).toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: "Move Folder & Connect" }));
       await waitFor(() => {
         expect(mockedApi.updateSettings).toHaveBeenCalledWith(
           "DocumentDropboxPath",
-          "~/Documents/"
+          "~/Desktop/"
         );
       });
       expect(await screen.findByRole("status")).toHaveTextContent(
-        "/Users/aj/Documents/document-data"
+        "/Users/aj/Desktop/document-data"
       );
 
       // Failed move shows alert
@@ -321,7 +321,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
 
       // Reset default
       await user.click(screen.getByRole("button", { name: /Reset to default/i }));
-      expect(pathInput).toHaveValue("./document-data");
+      expect(pathInput).toHaveValue("/Users/aj/Documents/document-data");
 
       // Open directory browser, test jump shortcuts, folder click, up, fallback & select
       await user.click(screen.getByRole("button", { name: /Browse\.\.\./i }));
@@ -364,7 +364,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         <AppSettingsModal
           isOpen
           onClose={vi.fn()}
-          settings={{ DocumentDropboxPath: "./document-data", HostHomePath: "/Users/aj" }}
+          settings={{ DocumentDropboxPath: "/Users/aj/Documents/document-data", HostHomePath: "/Users/aj" }}
           refreshSettings={refreshSettings}
         />
       );

@@ -42,7 +42,7 @@ POSTGRES_DB=reflex-tech-bookkeeping-app-postgres-db
 POSTGRES_USER=user
 POSTGRES_PASSWORD=pass
 OLLAMA_HOST=ollama:11434
-DOCUMENT_DATA_PATH=./document-data
+DOCUMENT_DATA_PATH=~/Documents/document-data
 FILE_PROCESSOR_URL=http://file-processor:8081/process
 EOF
     fi
@@ -50,10 +50,21 @@ EOF
 fi
 
 # 4. Ensure document intake directories exist with proper write permissions
-mkdir -p ./document-data/inbox ./document-data/processed
-chmod -R 755 ./document-data 2>/dev/null || true
+DOC_DATA_DIR=""
+if [ -f ".env" ]; then
+    DOC_DATA_DIR=$(grep -E '^DOCUMENT_DATA_PATH=' .env | tail -n1 | cut -d'=' -f2- | tr -d '"' | tr -d "'" | tr -d '\r')
+fi
+if [ -z "$DOC_DATA_DIR" ] || [ "$DOC_DATA_DIR" = "./document-data" ] || [ "$DOC_DATA_DIR" = "document-data" ]; then
+    DOC_DATA_DIR="$HOME/Documents/document-data"
+fi
+case "$DOC_DATA_DIR" in
+    "~"|"~/") DOC_DATA_DIR="$HOME" ;;
+    "~/"*) DOC_DATA_DIR="$HOME/${DOC_DATA_DIR#~/}" ;;
+esac
+mkdir -p "$DOC_DATA_DIR/inbox" "$DOC_DATA_DIR/processed"
+chmod -R 755 "$DOC_DATA_DIR" 2>/dev/null || true
 # Allow scanner UID 1000 to write to inbox; owner gets rw via umask
-chmod 775 ./document-data ./document-data/inbox ./document-data/processed 2>/dev/null || true
+chmod 775 "$DOC_DATA_DIR" "$DOC_DATA_DIR/inbox" "$DOC_DATA_DIR/processed" 2>/dev/null || true
 
 # 5. Hardware auto-detection
 echo "[INFO] Detecting hardware configuration..."

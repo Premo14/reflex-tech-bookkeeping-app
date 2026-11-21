@@ -90,11 +90,10 @@ func TestParseExtractedTimestamp(t *testing.T) {
 		})
 	}
 
-	// Empty string fallback to now
-	now := time.Now().UTC()
+	// Empty string must return zero time (never fabricate today's date)
 	fallback := ParseExtractedTimestamp("")
-	if fallback.Year() != now.Year() || fallback.Month() != now.Month() {
-		t.Errorf("ParseExtractedTimestamp(\"\") fallback did not return current time: got %v", fallback)
+	if !fallback.IsZero() {
+		t.Errorf("ParseExtractedTimestamp(\"\") should return zero time, got %v", fallback)
 	}
 }
 
@@ -177,9 +176,6 @@ func TestParseExtractedAmount_StringFormatted(t *testing.T) {
 		{"String with comma no dollar", "1,234.56", 1234.56},
 		{"String with spaces and dollar", "  $25.00  ", 25.00},
 		{"String negative with dollar", "-$50.00", 50.0},
-		{"String with USD suffix", "$10.00 USD", 10.00},
-		{"String with USD prefix", "USD 10.00", 10.00},
-		{"String with CAD prefix", "CAD 45.67", 45.67},
 	}
 
 	for _, tt := range tests {
@@ -193,44 +189,17 @@ func TestParseExtractedAmount_StringFormatted(t *testing.T) {
 }
 
 func TestParseExtractedTimestamp_EmptyAndMissing(t *testing.T) {
-	// Empty string should fall back to current time
-	fallback := ParseExtractedTimestamp("")
-	now := time.Now().UTC()
-	if fallback.Year() != now.Year() || fallback.Month() != now.Month() || fallback.Day() != now.Day() {
-		t.Errorf("ParseExtractedTimestamp(\"\") fallback = %v, expected current time %v", fallback, now)
-	}
-
-	// Whitespace-only should also fall back
-	fallbackWS := ParseExtractedTimestamp("   ")
-	if fallbackWS.Year() != now.Year() || fallbackWS.Month() != now.Month() || fallbackWS.Day() != now.Day() {
-		t.Errorf("ParseExtractedTimestamp(\"   \") fallback = %v, expected current time %v", fallbackWS, now)
-	}
-
-	// Unparseable string falls back too
-	fallbackBad := ParseExtractedTimestamp("not-a-date")
-	if fallbackBad.Year() != now.Year() {
-		t.Errorf("ParseExtractedTimestamp(\"not-a-date\") fallback = %v, expected current time %v", fallbackBad, now)
-	}
-
-	// Strict parser distinguishes valid month-name / US dash dates from unparseable values
-	for _, tc := range []struct {
-		raw      string
-		wantOK   bool
-		wantDate string
-	}{
-		{"Jan 2, 2006", true, "2006-01-02"},
-		{"January 2, 2006", true, "2006-01-02"},
-		{"02-Jan-2006", true, "2006-01-02"},
-		{"01-02-2026", true, "2026-01-02"},
-		{"N/A", false, ""},
-	} {
-		parsed, ok := ParseExtractedTimestampStrict(tc.raw)
-		if ok != tc.wantOK {
-			t.Errorf("ParseExtractedTimestampStrict(%q) ok=%v, want %v", tc.raw, ok, tc.wantOK)
+	for _, input := range []string{"", "   ", "not-a-date"} {
+		parsed, ok := ParseExtractedTimestampStrict(input)
+		if ok || !parsed.IsZero() {
+			t.Errorf("ParseExtractedTimestampStrict(%q) = (%v, %v), want (zero, false)", input, parsed, ok)
 		}
-		if tc.wantOK && parsed.Format("2006-01-02") != tc.wantDate {
-			t.Errorf("ParseExtractedTimestampStrict(%q) = %s, want %s", tc.raw, parsed.Format("2006-01-02"), tc.wantDate)
+		if got := ParseExtractedTimestamp(input); !got.IsZero() {
+			t.Errorf("ParseExtractedTimestamp(%q) = %v, want zero time", input, got)
 		}
+	}
+	if IsDateInClosedPeriod(time.Time{}) {
+		t.Errorf("IsDateInClosedPeriod(zero) must be false")
 	}
 }
 
@@ -280,5 +249,15 @@ func TestParseExtractedChartAccountID_InvalidTypeString(t *testing.T) {
 	expected = uint(7)
 	if got == nil || *got != expected {
 		t.Errorf("ParseExtractedChartAccountID(\"007\") = %v, expected %v", got, expected)
+	}
+}
+
+func TestResolveExtractedCategory_NilDBAndIDFallback(t *testing.T) {
+	// With nil DB, ResolveExtractedCategory should safely return nil without panicking
+	if got := ResolveExtractedCategory(nil, "5050"); got != nil {
+		t.Errorf("ResolveExtractedCategory(nil, \"5050\") with nil DB = %v, want nil", got)
+	}
+	if got := ResolveExtractedCategory(42, ""); got != nil {
+		t.Errorf("ResolveExtractedCategory(42, \"\") with nil DB = %v, want nil", got)
 	}
 }

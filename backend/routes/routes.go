@@ -15,6 +15,10 @@ func SetupRoutes(app *fiber.App) {
 	// Health Check
 	api.Get("/health", controllers.GetSystemHealth)
 
+	// Local AI readiness, model download progress & receipt queue
+	api.Get("/ai/status", controllers.GetAIStatus)
+	api.Post("/ai/clear-recent", controllers.ClearAIRecent)
+
 	// Frontend File Upload
 	api.Post("/upload", controllers.UploadFile)
 

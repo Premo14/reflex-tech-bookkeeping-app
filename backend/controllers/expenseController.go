@@ -417,8 +417,8 @@ func UpdateExpense(c fiber.Ctx) error {
 		}
 	}
 
-	// Promote open-period PENDING missing-data receipts once edited with a valid non-zero amount.
-	if expense.ReviewStatus == "PENDING" && !utils.IsDateInClosedPeriod(effectiveTimestamp) && effectiveAmtCents > 0 {
+	// Promote open-period PENDING missing-data receipts once edited with a valid non-zero amount and valid date.
+	if expense.ReviewStatus == "PENDING" && !effectiveTimestamp.IsZero() && !utils.IsDateInClosedPeriod(effectiveTimestamp) && effectiveAmtCents > 0 {
 		updates["review_status"] = "APPROVED"
 	}
 

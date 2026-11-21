@@ -10,6 +10,7 @@ import (
 	"reflex-tech-bookkeeping-app-api/constants"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/models"
+	"reflex-tech-bookkeeping-app-api/utils"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -220,4 +221,16 @@ func checkOllamaTags(url string, timeout time.Duration) map[string]interface{} {
 func httpGet(url string, timeout time.Duration) (*http.Response, error) {
 	client := http.Client{Timeout: timeout}
 	return client.Get(url)
+}
+
+// GetAIStatus reports local AI readiness, model download progress and the receipt queue.
+// The same snapshot is pushed to browsers over SSE as the AI_STATUS event.
+func GetAIStatus(c fiber.Ctx) error {
+	return c.JSON(utils.GetAIStatus())
+}
+
+// ClearAIRecent clears recent extraction outcome messages.
+func ClearAIRecent(c fiber.Ctx) error {
+	utils.ClearRecentExtractions()
+	return c.JSON(fiber.Map{"status": "ok"})
 }

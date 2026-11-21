@@ -154,6 +154,8 @@ vi.mock('@/services/api', async (importOriginal) => {
     getSettings: vi.fn(),
     getReviewQueueCounts: vi.fn(),
     getSystemHealth: vi.fn(),
+    getAIStatus: vi.fn(),
+    clearRecentExtractions: vi.fn(),
     getDemoStatus: vi.fn(),
     seedDemoData: vi.fn(),
     resetDemoData: vi.fn(),
@@ -189,6 +191,15 @@ describe('App Shell (App, LedgerPage, Header, Sidebar, LedgerGrid)', () => {
       fileProcessor: { status: 'ok' },
       aiEngine: { status: 'ready', ready: true },
       storage: { inboxPath: '', processedPath: '', inboxWritable: true, processedWritable: true, status: 'ok' },
+    })
+    vi.mocked(api.getAIStatus).mockResolvedValue({
+      phase: 'ready',
+      ready: true,
+      percent: 100,
+      models: [],
+      queued: 0,
+      queuedFiles: [],
+      draining: false,
     })
     vi.mocked(api.getDemoStatus).mockResolvedValue({
       active: false,
@@ -242,10 +253,10 @@ describe('App Shell (App, LedgerPage, Header, Sidebar, LedgerGrid)', () => {
     expect(screen.getByText('$1,200.00')).toBeInTheDocument()
     expect(screen.getByText('$300.00')).toBeInTheDocument()
     expect(screen.getAllByText('$900.00').length).toBeGreaterThanOrEqual(1)
-    expect(screen.getByText('3 Need Attention (2 Tx / 1 Exp)')).toBeInTheDocument()
+    expect(screen.getByText('3 Need Attention (1 Exp / 2 Tx)')).toBeInTheDocument()
 
     // Needs Attention button filters both columns
-    await user.click(screen.getByText('3 Need Attention (2 Tx / 1 Exp)'))
+    await user.click(screen.getByText('3 Need Attention (1 Exp / 2 Tx)'))
     await waitFor(() => {
       expect(api.getTransactions).toHaveBeenCalledWith(expect.objectContaining({ status: 'NEEDS_ATTENTION' }))
     })
@@ -400,6 +411,54 @@ describe('App Shell (App, LedgerPage, Header, Sidebar, LedgerGrid)', () => {
     expect(setIsSidebarOpen).toHaveBeenCalledWith(false)
   })
 
+  it('shows extracting status and dismissible extraction issues in Sidebar', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.clearRecentExtractions).mockResolvedValue({ status: 'ok' })
+    vi.mocked(api.getAIStatus).mockResolvedValue({
+      phase: 'ready',
+      ready: true,
+      percent: 100,
+      models: [],
+      queued: 0,
+      queuedFiles: [],
+      extracting: 1,
+      extractingFiles: [{ name: 'uber.png', startedAt: '2026-11-17T11:40:00Z' }],
+      recentResults: [
+        {
+          id: '2-1',
+          name: 'bad.jpg',
+          status: 'error',
+          message: 'Failed to read file',
+          finishedAt: '2026-11-17T11:39:00Z',
+        },
+      ],
+      draining: false,
+    })
+
+    render(
+      <Sidebar
+        startDate=""
+        setStartDate={vi.fn()}
+        endDate=""
+        setEndDate={vi.fn()}
+        isSidebarOpen
+        setIsSidebarOpen={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByText('Extracting 1 receipt...')).toBeInTheDocument()
+    expect(screen.getByText('uber.png')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Receipt extraction in progress' })).toBeInTheDocument()
+
+    const issueBtn = screen.getByRole('button', { name: '1 extraction issue' })
+    await user.click(issueBtn)
+    expect(screen.getByText('Failed to read file')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Dismiss recent extraction status' }))
+    await waitFor(() => expect(api.clearRecentExtractions).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Failed to read file')).not.toBeInTheDocument()
+  })
+
   it('covers tax-season Lock Books banner, Reset Demo failure alert, SSE refreshes, filters, mobile tabs, and All Caught Up state', async () => {
     const user = userEvent.setup()
     vi.mocked(api.getSettings).mockResolvedValue({ CompanyName: 'Reflex', BooksClosedDate: '2024-12-31' })
@@ -414,19 +473,32 @@ describe('App Shell (App, LedgerPage, Header, Sidebar, LedgerGrid)', () => {
       transactionCount: 1,
       expenseCount: 1,
     })
-    vi.mocked(api.getSystemHealth).mockResolvedValue({
-      status: 'ok',
-      company: 'Reflex',
-      timestamp: '',
-      database: { status: 'ok' },
-      fileProcessor: { status: 'ok' },
-      aiEngine: { status: 'downloading', ready: false },
-      storage: { inboxPath: '', processedPath: '', inboxWritable: true, processedWritable: true, status: 'ok' },
+    vi.mocked(api.getAIStatus).mockResolvedValue({
+      phase: 'downloading',
+      ready: false,
+      percent: 42,
+      currentModel: 'qwen2.5vl:7b',
+      models: [
+        { name: 'llama3.1:8b', role: 'text', installed: true, pulling: false, percent: 100, total: 100, completed: 100 },
+        { name: 'qwen2.5vl:7b', role: 'vision', installed: false, pulling: true, percent: 42, total: 1000, completed: 420 },
+      ],
+      queued: 2,
+      queuedFiles: [
+        { name: 'receipt1.png', queuedAt: '2026-11-17T10:00:00Z' },
+        { name: 'receipt2.pdf', queuedAt: '2026-11-17T10:01:00Z' },
+      ],
+      draining: false,
     })
 
     render(<App />)
     await waitFor(() => expect(screen.getByText('All Caught Up')).toBeInTheDocument())
-    expect(screen.getByText('Private AI: Initializing...')).toBeInTheDocument()
+    expect(screen.getByText('Downloading Local AI')).toBeInTheDocument()
+    expect(screen.getByText('42%')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Local AI model download progress' })).toHaveAttribute('aria-valuenow', '42')
+    const queueBtn = screen.getByRole('button', { name: '2 queued' })
+    await user.click(queueBtn)
+    expect(screen.getByText('receipt1.png')).toBeInTheDocument()
+    expect(screen.getByText('receipt2.pdf')).toBeInTheDocument()
     expect(screen.getAllByText('-$300.00').length).toBeGreaterThanOrEqual(1)
 
     // Header modals: Lock Books, Manage, Upload Files + Settings onViewItems trigger

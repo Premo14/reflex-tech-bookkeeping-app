@@ -36,6 +36,31 @@ func HashFile(filePath string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// ProcessBankStatementImmediate moves a bank statement (.ofx/.qfx/.qbo) from inbox to
+// processed and parses it immediately on the caller goroutine, bypassing the AI receipt queue.
+func ProcessBankStatementImmediate(filePath string) error {
+	if db.DB == nil {
+		return nil
+	}
+	if !acquireInFlight(filePath) {
+		return nil
+	}
+	defer releaseInFlight(filePath)
+
+	fileExt := strings.ToLower(filepath.Ext(filePath))
+	if !constants.IsAllowedBankStatementExt(fileExt) {
+		return fmt.Errorf("file extension %s is not a bank statement", fileExt)
+	}
+	tempPath := filepath.Join(constants.GetProcessedPath(), fmt.Sprintf("%d%s", time.Now().UnixNano(), fileExt))
+	if err := constants.SafeMove(filePath, tempPath); err != nil {
+		return err
+	}
+	_ = os.Chmod(tempPath, 0644)
+	ParseOfx(tempPath)
+	broadcastDataUpdated()
+	return nil
+}
+
 // processFile routes incoming files from the inbox.
 // it checks extensions, hashes to prevent duplicates, handles HEIC conversion,
 // and routes bank statements to the parser or images to the DB.
@@ -64,6 +89,23 @@ func processFile(filePath string) error {
 		return nil
 	}
 
+	// Receipts need the local AI. While it is still downloading models / starting up, hold the
+	// file in the inbox queue; it is drained automatically once the AI reports ready.
+	if ShouldQueueForAI() {
+		EnqueueForAI(filePath)
+		cancelExtractingOnly(filePath)
+		return ErrQueuedForAI
+	}
+	dequeueFromAI(filePath)
+	defer dequeueFromAI(filePath)
+	MarkExtracting(filePath, "")
+
+	extractStatus := "error"
+	extractMsg := "Extraction failed"
+	defer func() {
+		FinishExtracting(filePath, extractStatus, extractMsg)
+	}()
+
 	// Receipt path: normalize HEIC to PNG BEFORE hashing so duplicate detection matches browser uploads.
 	finalExt := fileExt
 	sourcePath := filePath
@@ -73,6 +115,7 @@ func processFile(filePath string) error {
 		tempConvertedPNG = filepath.Join(constants.GetProcessedPath(), fmt.Sprintf("tmp_heic_%d.png", time.Now().UnixNano()))
 		if err := ConvertHeicToPng(filePath, tempConvertedPNG); err != nil {
 			_ = os.Remove(tempConvertedPNG)
+			extractMsg = fmt.Sprintf("HEIC conversion failed: %v", err)
 			return err
 		}
 		sourcePath = tempConvertedPNG
@@ -84,6 +127,7 @@ func processFile(filePath string) error {
 		if tempConvertedPNG != "" {
 			_ = os.Remove(tempConvertedPNG)
 		}
+		extractMsg = fmt.Sprintf("Failed to read file: %v", err)
 		return err
 	}
 
@@ -92,11 +136,34 @@ func processFile(filePath string) error {
 	if err := db.DB.Joins("JOIN expenses ON expenses.id = receipts.expense_id").
 		Where("receipts.file_hash = ? AND COALESCE(expenses.review_status, '') != 'DELETED'", fileHash).
 		First(&existing).Error; err == nil {
-		if tempConvertedPNG != "" {
-			_ = os.Remove(tempConvertedPNG)
+		// If existing record was a failed AI placeholder, purge it so fresh processing can proceed.
+		isPlaceholder := false
+		if existing.ExpenseID != nil {
+			var oldExp models.Expense
+			if errOld := db.DB.First(&oldExp, *existing.ExpenseID).Error; errOld == nil {
+				if oldExp.Amount.Cents == 0 && strings.Contains(oldExp.Description, "Receipt uploaded; AI extraction unavailable") {
+					isPlaceholder = true
+					log.Printf("Purging failed AI placeholder (Receipt=%d, Expense=%d) to allow fresh extraction.", existing.ID, oldExp.ID)
+					_ = os.Remove(existing.DocumentURI)
+					db.DB.Delete(&existing)
+					db.DB.Delete(&oldExp)
+				}
+			}
 		}
-		_ = os.Remove(filePath)
-		log.Printf("Duplicate file upload detected (hash: %s). Rejected.", fileHash)
+
+		if !isPlaceholder {
+			if tempConvertedPNG != "" {
+				_ = os.Remove(tempConvertedPNG)
+			}
+			_ = os.Remove(filePath)
+			log.Printf("Duplicate file upload detected (hash: %s). Rejected.", fileHash)
+			extractStatus = "duplicate"
+			extractMsg = "Duplicate receipt skipped"
+			return nil
+		}
+	}
+
+	if db.DB == nil {
 		return nil
 	}
 
@@ -110,6 +177,7 @@ func processFile(filePath string) error {
 		if tempConvertedPNG != "" {
 			_ = os.Remove(tempConvertedPNG)
 		}
+		extractMsg = fmt.Sprintf("Failed to create receipt record: %v", err)
 		return err
 	}
 
@@ -118,12 +186,14 @@ func processFile(filePath string) error {
 		if err := constants.SafeMove(tempConvertedPNG, processedPath); err != nil {
 			_ = os.Remove(tempConvertedPNG)
 			db.DB.Delete(&receipt)
+			extractMsg = fmt.Sprintf("Failed to store receipt: %v", err)
 			return err
 		}
 		_ = os.Remove(filePath)
 	} else {
 		if err := constants.SafeMove(filePath, processedPath); err != nil {
 			db.DB.Delete(&receipt)
+			extractMsg = fmt.Sprintf("Failed to store receipt: %v", err)
 			return err
 		}
 	}
@@ -135,7 +205,7 @@ func processFile(filePath string) error {
 	if err := sendReceiptToScript(processedPath, &receipt); err != nil {
 		log.Printf("⚠️ sendReceiptToScript failed (%v). Creating fallback expense with ReviewStatus=PENDING for manual review.\n", err)
 		fallbackExpense := models.Expense{
-			Timestamp:        time.Now().UTC(),
+			Timestamp:        time.Time{},
 			Vendor:           fmt.Sprintf("Receipt %d", receipt.ID),
 			Description:      "Receipt uploaded; AI extraction unavailable. Please enter details manually.",
 			Amount:           models.NewMoney(0),
@@ -151,8 +221,25 @@ func processFile(filePath string) error {
 			receipt.ExpenseID = &fallbackExpense.ID
 			db.DB.Save(&receipt)
 		}
+		extractStatus = "fallback"
+		extractMsg = fmt.Sprintf("AI extraction failed (%v) — added to Action Required", err)
 	} else {
 		log.Println("Successfully processed and sent receipt to remote server")
+		extractStatus = "success"
+		extractMsg = "Extracted receipt"
+		if receipt.ExpenseID != nil {
+			var savedExp models.Expense
+			if findErr := db.DB.First(&savedExp, *receipt.ExpenseID).Error; findErr == nil {
+				switch {
+				case savedExp.Vendor != "" && savedExp.Amount.Cents > 0:
+					extractMsg = fmt.Sprintf("Extracted %s ($%.2f)", savedExp.Vendor, savedExp.Amount.Dollars())
+				case savedExp.Vendor != "":
+					extractMsg = fmt.Sprintf("Extracted %s (needs review)", savedExp.Vendor)
+				case savedExp.Amount.Cents > 0:
+					extractMsg = fmt.Sprintf("Extracted $%.2f (needs review)", savedExp.Amount.Dollars())
+				}
+			}
+		}
 	}
 
 	return nil
@@ -183,17 +270,33 @@ func BuildReceiptPrompt(accounts []models.ChartAccount) string {
 		categoriesList = "none"
 	}
 
-	return fmt.Sprintf(`Extract receipt details and return ONLY a single compact JSON object (no markdown, no explanation):
-{"timestamp":"YYYY-MM-DDTHH:MM:SSZ","vendor":"","description":"","amount":0.00,"taxAmount":0.00,"currencyCode":"USD","tender":"CARD","chartAccountId":null}
-Rules:
-- timestamp: Receipt date in RFC3339 (use T00:00:00Z if no time, "" if no date is visible). NEVER invent or guess a date.
-- vendor: Merchant/business name only (never the street address, phone, URL, or store #).
-- description: Short 3-6 word summary.
-- amount: Final grand total paid (including tax and tip, NOT subtotal or change due), positive number with no symbol (0 if unreadable).
-- taxAmount: Tax paid (0 if none).
-- currencyCode: 3-letter ISO currency code (e.g. USD, CAD, EUR; default USD).
-- tender: CARD, CASH, CHECK, TRANSFER, PAYPAL, VENMO, ZELLE, or OTHER.
-- chartAccountId: Best matching integer ID from [%s], or null.`, categoriesList)
+	return fmt.Sprintf(`You are a receipt data extractor.
+STRICT EXTRACTION RULES — follow exactly:
+1. Return ONLY the JSON object below: same keys, same order, no extra keys, no explanation, no markdown.
+2. Fill each field ONLY from text that is actually printed on this receipt. Do NOT guess, infer, estimate, or invent anything. The values shown are DEFAULTS meaning "unknown".
+3. If you are not at least 95%% sure of a field, leave that field at its default. A default is always better than a wrong answer.
+4. Never copy values from these instructions. Every value must come from the receipt itself.
+Field rules:
+- timestamp: the receipt's printed date/time in RFC3339 (e.g. 2026-07-15T14:30:00Z). Use T00:00:00Z if only a date is printed. Default "" if no date is clearly visible.
+- vendor: the merchant/business name exactly as printed. Never a street address, city, phone number, URL or store number. Default "" if the name is not printed as text.
+- description: a 3-6 word summary of what was bought, only from items actually listed. Default "".
+- amount: the final grand total paid (including tax and tip; NOT subtotal, NOT change due, NOT cash tendered), positive number, no currency symbol. Default 0.
+- taxAmount: total tax printed on the receipt. Default 0.
+- currencyCode: 3-letter ISO code only if a currency is printed or unmistakable from the symbol/address. Default "USD".
+- tender: one of CARD, CASH, CHECK, TRANSFER, PAYPAL, VENMO, ZELLE, OTHER, only if the payment method is printed. Default "".
+- chartAccountId: the best matching integer ID from [%s] ONLY if the receipt clearly fits one category, otherwise null.
+
+Return exactly this JSON, filled in from the receipt:
+{
+  "timestamp": "",
+  "vendor": "",
+  "description": "",
+  "amount": 0,
+  "taxAmount": 0,
+  "currencyCode": "USD",
+  "tender": "",
+  "chartAccountId": null
+}`, categoriesList)
 }
 
 // CleanAIJSON removes markdown fences and extra commentary, isolating the outer JSON object.
@@ -264,10 +367,12 @@ func ParseExtractedAmount(val interface{}) float64 {
 
 // ParseExtractedTimestampStrict attempts multiple standard date and datetime formats,
 // returning the parsed UTC time and whether parsing succeeded (false when empty or unparseable).
+// Never fabricates time.Now() so missing receipt dates are visibly blank/flagged instead of
+// silently recorded as today's date.
 func ParseExtractedTimestampStrict(raw string) (time.Time, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return time.Now().UTC(), false
+		return time.Time{}, false
 	}
 
 	formats := []string{
@@ -301,12 +406,12 @@ func ParseExtractedTimestampStrict(raw string) (time.Time, bool) {
 		}
 	}
 
-	log.Printf("⚠️ Could not parse extracted timestamp '%s', defaulting to current time UTC\n", raw)
-	return time.Now().UTC(), false
+	log.Printf("⚠️ Could not parse extracted timestamp '%s', leaving date unset (zero)\n", raw)
+	return time.Time{}, false
 }
 
 // ParseExtractedTimestamp attempts multiple standard date and datetime formats.
-// If unparseable or empty, it returns the current time in UTC to avoid period closing bugs with 0001-01-01.
+// If unparseable or empty, it returns the zero time (0001-01-01) rather than fabricating today's date.
 func ParseExtractedTimestamp(raw string) time.Time {
 	t, _ := ParseExtractedTimestampStrict(raw)
 	return t
@@ -383,6 +488,25 @@ func ValidateExtractedCategory(accountID *uint) *uint {
 	return accountID
 }
 
+// ResolveExtractedCategory looks up a chartAccountCode (e.g. "5050") or chartAccountId
+// and verifies that the target account exists, is active, and has type EXPENSE.
+func ResolveExtractedCategory(chartAccountID interface{}, chartAccountCode string) *uint {
+	if id := ParseExtractedChartAccountID(chartAccountID); id != nil {
+		if valid := ValidateExtractedCategory(id); valid != nil {
+			return valid
+		}
+	}
+	code := strings.TrimSpace(chartAccountCode)
+	if code == "" || db.DB == nil {
+		return nil
+	}
+	var account models.ChartAccount
+	if err := db.DB.Where("code = ? AND active = true AND type = ?", code, "EXPENSE").First(&account).Error; err == nil {
+		return &account.ID
+	}
+	return nil
+}
+
 type nonRetryableHTTPError struct {
 	status int
 	body   string
@@ -390,6 +514,14 @@ type nonRetryableHTTPError struct {
 
 func (e nonRetryableHTTPError) Error() string {
 	return fmt.Sprintf("AI script rejected upload with status %d: %s", e.status, e.body)
+}
+
+// coaCategoryPayload is the structured Chart of Accounts item sent to file-processor.
+type coaCategoryPayload struct {
+	ID          uint   `json:"id"`
+	Code        string `json:"code"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 /*
@@ -406,10 +538,19 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	var err error
 	maxRetries := 2
 
-	// Fetch active EXPENSE categories once to build dynamic prompt
-	var dynamicPrompt string
-	if accounts, fetchErr := FetchActiveExpenseAccounts(); fetchErr == nil {
-		dynamicPrompt = BuildReceiptPrompt(accounts)
+	// Fetch active EXPENSE categories once to send structured Chart of Accounts to file-processor
+	var categoriesJSON []byte
+	if accounts, fetchErr := FetchActiveExpenseAccounts(); fetchErr == nil && len(accounts) > 0 {
+		cats := make([]coaCategoryPayload, 0, len(accounts))
+		for _, a := range accounts {
+			cats = append(cats, coaCategoryPayload{
+				ID:          a.ID,
+				Code:        a.Code,
+				Name:        a.Name,
+				Description: a.Description,
+			})
+		}
+		categoriesJSON, _ = json.Marshal(cats)
 	}
 
 	// Use a custom HTTP client with 10-minute read timeout exceeding
@@ -433,9 +574,9 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 		bodyBuf.Reset()
 		w := multipart.NewWriter(&bodyBuf)
 
-		promptField, _ := w.CreateFormField("prompt")
-		if dynamicPrompt != "" {
-			promptField.Write([]byte(dynamicPrompt))
+		if len(categoriesJSON) > 0 {
+			catField, _ := w.CreateFormField("categories")
+			catField.Write(categoriesJSON)
 		}
 
 		fileField, _ := w.CreateFormFile("document", filepath.Base(filePath))
@@ -472,14 +613,16 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 
 	// Unmarshal the JSON response into an intermediate struct
 	var raw struct {
-		Timestamp      string      `json:"timestamp"`
-		Vendor         string      `json:"vendor"`
-		Description    string      `json:"description"`
-		Amount         interface{} `json:"amount"`
-		TaxAmount      interface{} `json:"taxAmount"`
-		CurrencyCode   string      `json:"currencyCode"`
-		Tender         string      `json:"tender"`
-		ChartAccountID interface{} `json:"chartAccountId"`
+		Timestamp        string      `json:"timestamp"`
+		Vendor           string      `json:"vendor"`
+		Description      string      `json:"description"`
+		Amount           interface{} `json:"amount"`
+		TaxAmount        interface{} `json:"taxAmount"`
+		CurrencyCode     string      `json:"currencyCode"`
+		Tender           string      `json:"tender"`
+		ChartAccountID   interface{} `json:"chartAccountId"`
+		ChartAccountCode string      `json:"chartAccountCode"`
+		Warnings         []string    `json:"warnings"`
 	}
 	err = json.Unmarshal([]byte(rawBody), &raw)
 	if err != nil {
@@ -490,13 +633,23 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	taxAmount := ParseExtractedAmount(raw.TaxAmount)
 	parsedTime, dateValid := ParseExtractedTimestampStrict(raw.Timestamp)
 
-	// Flag expenses with missing/unparseable dates or zero amounts so they aren't silently booked.
+	// Flag expenses with missing/unparseable dates, zero amounts, or unresolved arithmetic mismatches
+	// so they aren't silently booked and the user sees clearly why manual review is needed.
 	warningFlags := []string{}
 	if finalAmount == 0 {
 		warningFlags = append(warningFlags, "[MISSING AMOUNT - AI could not read receipt total]")
 	}
 	if !dateValid {
 		warningFlags = append(warningFlags, "[MISSING DATE - AI could not read receipt date]")
+	}
+
+	noteWarnings := []string{}
+	for _, w := range raw.Warnings {
+		w = strings.TrimSpace(w)
+		if strings.HasPrefix(w, "[TOTALS MISMATCH") {
+			cleanWarn := strings.TrimSuffix(strings.TrimPrefix(w, "["), "]")
+			noteWarnings = append(noteWarnings, cleanWarn)
+		}
 	}
 
 	reviewStatus := "APPROVED"
@@ -508,8 +661,7 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 		reviewStatus = "PENDING"
 	}
 
-	extractedAccountID := ParseExtractedChartAccountID(raw.ChartAccountID)
-	validatedAccountID := ValidateExtractedCategory(extractedAccountID)
+	validatedAccountID := ResolveExtractedCategory(raw.ChartAccountID, raw.ChartAccountCode)
 
 	currCode := strings.ToUpper(strings.TrimSpace(raw.CurrencyCode))
 	if currCode == "" {
@@ -531,6 +683,7 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 		Timestamp:        parsedTime,
 		Vendor:           strings.TrimSpace(raw.Vendor),
 		Description:      desc,
+		Notes:            strings.Join(noteWarnings, "; "),
 		Amount:           models.NewMoney(finalAmount),
 		TaxAmount:        models.NewMoney(taxAmount),
 		CurrencyCode:     currCode,
@@ -542,7 +695,12 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	}
 
 	// Auto-evaluate bank rules against extracted receipt payee, description & amount
+	// (user bank rules override AI category if matched)
 	ApplyBankRulesToExpense(&newExpense, db.DB)
+
+	if db.DB == nil {
+		return nil
+	}
 
 	// Save the brand new Expense to your Postgres database
 	if err := db.DB.Create(&newExpense).Error; err != nil {

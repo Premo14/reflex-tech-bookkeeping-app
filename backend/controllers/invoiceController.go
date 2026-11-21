@@ -124,7 +124,7 @@ func GetInvoices(c fiber.Ctx) error {
 	}
 
 	var allInvoices []models.Invoice
-	db.DB.Where("deleted_at IS NULL AND COALESCE(review_status, '') NOT IN ('DELETED', 'IGNORED')").Find(&allInvoices)
+	db.DB.Find(&allInvoices)
 	for _, inv := range allInvoices {
 		if inv.Status != "VOID" {
 			totalInvoicedCents += inv.TotalAmount.Cents
@@ -352,12 +352,6 @@ func UpdateInvoice(c fiber.Ctx) error {
 	if err := db.DB.First(&invoice, "id = ?", id).Error; err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Invoice not found"})
 	}
-	if invoice.DeletedAt != nil || invoice.ReviewStatus == "DELETED" {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot update a deleted invoice"})
-	}
-	if utils.IsDateInClosedPeriod(invoice.IssueDate) {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Cannot update an invoice in a closed accounting period."})
-	}
 
 	var input CreateInvoiceInput
 	if err := c.Bind().JSON(&input); err != nil {
@@ -375,9 +369,6 @@ func UpdateInvoice(c fiber.Ctx) error {
 	}
 	if input.IssueDate != "" {
 		if t, err := parseDateFlexible(input.IssueDate); err == nil {
-			if utils.IsDateInClosedPeriod(t) {
-				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Cannot move an invoice into a closed accounting period."})
-			}
 			invoice.IssueDate = t
 		}
 	}
@@ -416,7 +407,7 @@ func UpdateInvoice(c fiber.Ctx) error {
 		var subtotal models.Money
 		for _, it := range input.Items {
 			lineAmt := models.NewMoney(it.Quantity * it.UnitPrice)
-			if it.Amount.Cents != 0 {
+			if it.Amount.Cents > 0 {
 				lineAmt = it.Amount
 			}
 			subtotal = subtotal.Add(lineAmt)
@@ -538,9 +529,8 @@ func DeleteInvoice(c fiber.Ctx) error {
 
 	now := time.Now()
 	if err := db.DB.Model(&invoice).Updates(map[string]interface{}{
-		"bank_transaction_id": nil,
-		"review_status":       "DELETED",
-		"deleted_at":          now,
+		"review_status": "DELETED",
+		"deleted_at":    now,
 	}).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to delete invoice"})
 	}
@@ -872,7 +862,7 @@ func GetMatchingDeposits(c fiber.Ctx) error {
 	// 1. Exclude bank transactions already matched to any other active invoice
 	var matchedTxIDs []uint
 	db.DB.Model(&models.Invoice{}).
-		Where("bank_transaction_id IS NOT NULL AND id != ? AND deleted_at IS NULL AND COALESCE(review_status, '') != 'DELETED'", invoice.ID).
+		Where("bank_transaction_id IS NOT NULL AND id != ?", invoice.ID).
 		Pluck("bank_transaction_id", &matchedTxIDs)
 
 	// 2. Query credit deposits (amount > 0)

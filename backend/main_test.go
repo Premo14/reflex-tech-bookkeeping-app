@@ -109,6 +109,9 @@ func TestNewApp_ImagesRouteAndTraversalGuard(t *testing.T) {
 	if resp.StatusCode != fiber.StatusOK {
 		t.Errorf("expected 200 for valid receipt image, got %d", resp.StatusCode)
 	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-cache, no-store, must-revalidate" {
+		t.Errorf("expected Cache-Control no-cache, no-store, must-revalidate, got %q", cc)
+	}
 
 	// Path traversal check via resolveProcessedImagePath and route
 	if _, ok := resolveProcessedImagePath(processedDir, "../../../../../../../../../../../../etc/passwd"); ok {
@@ -126,23 +129,23 @@ func TestMain_LifecycleAndErrorBranches(t *testing.T) {
 	_, _ = constants.SetDropboxLocation(docDir)
 
 	origConnect := connectDBFn
-	origProcessExisting := processExistingFilesFn
 	origWatcher := startWatcherFn
+	origAIMonitor := startAIMonitorFn
 	origListen := listenAppFn
 	origFatal := fatalLogFn
 	origSweep := sweepTickerDuration
 	defer func() {
 		connectDBFn = origConnect
-		processExistingFilesFn = origProcessExisting
 		startWatcherFn = origWatcher
+		startAIMonitorFn = origAIMonitor
 		listenAppFn = origListen
 		fatalLogFn = origFatal
 		sweepTickerDuration = origSweep
 	}()
 
 	connectDBFn = func() {}
-	processExistingFilesFn = func(path string) error { return nil }
 	startWatcherFn = func() error { return nil }
+	startAIMonitorFn = func(<-chan struct{}) {}
 	sweepTickerDuration = 50 * time.Millisecond
 
 	var fatalCalled bool
@@ -150,16 +153,8 @@ func TestMain_LifecycleAndErrorBranches(t *testing.T) {
 		fatalCalled = true
 	}
 
-	// 1. Happy path + custom PORT + SIGTERM graceful shutdown signal handler + non-blocking initial inbox sweep
-	sweepDone := make(chan struct{}, 1)
-	processExistingFilesFn = func(path string) error {
-		time.Sleep(30 * time.Millisecond)
-		select {
-		case sweepDone <- struct{}{}:
-		default:
-		}
-		return nil
-	}
+	// 1. Happy path + custom PORT + SIGTERM graceful shutdown signal handler
+	shutdownCh = make(chan struct{})
 	t.Setenv("PORT", "0")
 	t.Setenv("DOCUMENT_DATA_PATH", docDir)
 	listenAppFn = func(app *fiber.App, addr string) error {
@@ -171,16 +166,12 @@ func TestMain_LifecycleAndErrorBranches(t *testing.T) {
 	if fatalCalled {
 		t.Error("expected main() happy path not to call fatalLogFn")
 	}
-	select {
-	case <-sweepDone:
-	default:
-		t.Error("expected main() to run initial inbox sweep and wait for completion on shutdown")
-	}
 
 	// 2. Default PORT + listen error triggers fatalLogFn
-	processExistingFilesFn = func(path string) error { return nil }
+	shutdownCh = make(chan struct{})
 	t.Setenv("PORT", "")
 	listenAppFn = func(app *fiber.App, addr string) error {
+		close(shutdownCh)
 		return errors.New("listen failed")
 	}
 	main()
@@ -190,7 +181,9 @@ func TestMain_LifecycleAndErrorBranches(t *testing.T) {
 
 	// 3. Watcher startup error triggers fatalLogFn
 	fatalCalled = false
+	shutdownCh = make(chan struct{})
 	startWatcherFn = func() error {
+		close(shutdownCh)
 		return errors.New("watcher failed")
 	}
 	main()
@@ -200,10 +193,12 @@ func TestMain_LifecycleAndErrorBranches(t *testing.T) {
 
 	// 4. CreateDirsIfNotExists error triggers fatalLogFn (replace inbox dir with a plain file)
 	fatalCalled = false
+	shutdownCh = make(chan struct{})
 	inboxPath := constants.GetInboxPath()
 	_ = os.RemoveAll(inboxPath)
 	_ = os.WriteFile(inboxPath, []byte("blocker"), 0644)
 	main()
+	close(shutdownCh)
 	if !fatalCalled {
 		t.Error("expected fatalLogFn when CreateDirsIfNotExists fails")
 	}

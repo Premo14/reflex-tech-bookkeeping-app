@@ -256,8 +256,8 @@ func ScoreExpenseTxCandidate(ctx PairScoreContext) (int, string) {
 	exp := ctx.Expense
 	tx := ctx.Transaction
 
-	// Guard against conflicting COA categories on unsplit pairs; allow multi-category 1:N splits.
-	if !ctx.TxHasConfirmedLinks && exp.ChartAccountID != nil && tx.CategoryAccountID != nil {
+	// Guard against conflicting COA categories when both sides have been categorized.
+	if exp.ChartAccountID != nil && tx.CategoryAccountID != nil {
 		if *exp.ChartAccountID != *tx.CategoryAccountID {
 			return 0, ""
 		}
@@ -283,7 +283,7 @@ func ScoreExpenseTxCandidate(ctx PairScoreContext) (int, string) {
 	var reasons []string
 
 	switch {
-	case diffCents == 0 || (!isRemainingComparison && expAbsCents == txAbsCents):
+	case diffCents == 0 || expAbsCents == txAbsCents:
 		score += 45
 		if isRemainingComparison && diffCents == 0 {
 			reasons = append(reasons, "Exact remaining match")

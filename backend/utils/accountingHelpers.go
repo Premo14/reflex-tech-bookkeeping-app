@@ -9,7 +9,7 @@ import (
 
 // IsDateInClosedPeriod checks whether the given date is on or before the BooksClosedDate setting.
 func IsDateInClosedPeriod(date time.Time) bool {
-	if db.DB == nil {
+	if date.IsZero() || db.DB == nil {
 		return false
 	}
 	var setting models.AppSetting

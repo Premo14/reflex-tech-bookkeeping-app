@@ -46,7 +46,7 @@ if not exist ".env" (
             echo POSTGRES_USER=user
             echo POSTGRES_PASSWORD=pass
             echo OLLAMA_HOST=ollama:11434
-            echo DOCUMENT_DATA_PATH=./document-data
+            echo DOCUMENT_DATA_PATH=~/Documents/document-data
             echo FILE_PROCESSOR_URL=http://file-processor:8081/process
         ) > .env
     )
@@ -54,8 +54,26 @@ if not exist ".env" (
 )
 
 :: 4. Ensure document intake directories exist
-if not exist "document-data\inbox" mkdir "document-data\inbox"
-if not exist "document-data\processed" mkdir "document-data\processed"
+set "DOC_DATA_DIR=%USERPROFILE%\Documents\document-data"
+if exist ".env" (
+    for /f "tokens=1,* delims==" %%A in ('findstr /b "DOCUMENT_DATA_PATH=" .env') do (
+        set "RAW_DOC_PATH=%%B"
+    )
+)
+if defined RAW_DOC_PATH (
+    if not "!RAW_DOC_PATH!"=="" if not "!RAW_DOC_PATH!"=="./document-data" if not "!RAW_DOC_PATH!"=="document-data" (
+        if "!RAW_DOC_PATH:~0,2!"=="~/" (
+            set "DOC_DATA_DIR=%USERPROFILE%\!RAW_DOC_PATH:~2!"
+            set "DOC_DATA_DIR=!DOC_DATA_DIR:/=\!"
+        ) else if "!RAW_DOC_PATH!"=="~" (
+            set "DOC_DATA_DIR=%USERPROFILE%"
+        ) else (
+            set "DOC_DATA_DIR=!RAW_DOC_PATH!"
+        )
+    )
+)
+if not exist "!DOC_DATA_DIR!\inbox" mkdir "!DOC_DATA_DIR!\inbox"
+if not exist "!DOC_DATA_DIR!\processed" mkdir "!DOC_DATA_DIR!\processed"
 
 :: 5. Hardware auto-detection
 echo [INFO] Detecting hardware configuration...

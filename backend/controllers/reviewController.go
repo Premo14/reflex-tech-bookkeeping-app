@@ -504,7 +504,7 @@ func reopenBooksForAllowedItems(tx *gorm.DB, allowed []GroupItem, groupID string
 		others = append(others, GroupItem{Type: "transaction", ID: t.ID, Label: t.Description, Date: t.Date, Amount: t.Amount, ReviewStatus: t.ReviewStatus})
 	}
 	var exps []models.Expense
-	if err = tx.Where("review_status = ? AND timestamp >= ? AND COALESCE(description, '') NOT LIKE '%[MISSING AMOUNT%' AND COALESCE(description, '') NOT LIKE '%[MISSING DATE%' AND COALESCE(description, '') NOT LIKE '%AI extraction unavailable%'", "PENDING", endOfClosed).Find(&exps).Error; err != nil {
+	if err = tx.Where("review_status = ? AND timestamp >= ? AND COALESCE(description, '') NOT LIKE '%[MISSING AMOUNT%' AND COALESCE(description, '') NOT LIKE '%[MISSING DATE%' AND COALESCE(description, '') NOT LIKE '%[TOTALS MISMATCH%' AND COALESCE(description, '') NOT LIKE '%AI extraction unavailable%' AND COALESCE(notes, '') NOT LIKE '%TOTALS MISMATCH%'", "PENDING", endOfClosed).Find(&exps).Error; err != nil {
 		return
 	}
 	for _, e := range exps {

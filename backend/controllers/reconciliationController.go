@@ -9,6 +9,7 @@ import (
 	"reflex-tech-bookkeeping-app-api/utils"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -66,20 +67,42 @@ type ReconciliationTriggerResponse struct {
 	PreviousRun string `json:"previousRun,omitempty"`
 }
 
+var (
+	reconciliationLastRun time.Time
+	reconciliationMutex   sync.Mutex
+	reconciliationRunning bool
+)
+
 // TriggerReconciliation runs the matching/reconciliation engine on demand.
 func TriggerReconciliation(c fiber.Ctx) error {
 	if db.DB == nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
 	}
 
-	started, prevRun := utils.TryTriggerReconciliation(broadcastReconciliationSync)
-	if !started {
+	reconciliationMutex.Lock()
+	running := reconciliationRunning
+	prevRun := reconciliationLastRun
+	if !running {
+		reconciliationRunning = true
+	}
+	reconciliationMutex.Unlock()
+
+	if running {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
 			"status":    "success",
 			"runStatus": "running",
 			"message":   "Reconciliation is already running. Please wait and try again.",
 		})
 	}
+
+	go func() {
+		utils.RunReconciliation()
+		reconciliationMutex.Lock()
+		reconciliationLastRun = time.Now()
+		reconciliationRunning = false
+		reconciliationMutex.Unlock()
+		broadcastReconciliationSync()
+	}()
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status":      "success",

@@ -51,3 +51,6 @@ AGENTS.md
 frontend/coverage/
 STYLE_GUIDE.md
 ACCOUNTING_SPEC.md
+# private receipt images for accuracy eval
+file-processor/eval/cases/
+file-processor/eval/results/

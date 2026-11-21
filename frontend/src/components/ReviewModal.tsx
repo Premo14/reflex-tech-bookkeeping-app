@@ -32,7 +32,6 @@ import {
   computeTargetReopenDate,
   getBannerConfig,
   getErrorMessage,
-  isItemDateClosed,
   resolveAllocationIssue,
   type IssueType,
   type ReviewRow,
@@ -149,7 +148,7 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
 
       if (targetTab === "PENDING") {
         (queueRes.transactions || []).forEach((tx: BankTransaction) => {
-          const isClosed = tx.reviewStatus === "PENDING" && isItemDateClosed(closedDate, tx.date);
+          const isClosed = Boolean(closedDate && tx.reviewStatus === "PENDING");
           const issues: IssueType[] = [];
           if (isClosed) {
             issues.push("CLOSED_PERIOD");
@@ -163,7 +162,7 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
           appendTransactionRow(rowMap, closedDate, tx, issues);
         });
         (queueRes.expenses || []).forEach((exp: Expense) => {
-          const isClosed = exp.reviewStatus === "PENDING" && isItemDateClosed(closedDate, exp.timestamp);
+          const isClosed = Boolean(closedDate && exp.reviewStatus === "PENDING");
           const issues: IssueType[] = [];
           if (isClosed) {
             issues.push("CLOSED_PERIOD");
@@ -177,7 +176,7 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
           appendExpenseRow(rowMap, closedDate, exp, issues);
         });
         (queueRes.invoices || []).forEach((inv: Invoice) => {
-          const isClosed = inv.reviewStatus === "PENDING" && isItemDateClosed(closedDate, inv.issueDate);
+          const isClosed = Boolean(closedDate && inv.reviewStatus === "PENDING");
           const issues: IssueType[] = [];
           if (isClosed) {
             issues.push("CLOSED_PERIOD");

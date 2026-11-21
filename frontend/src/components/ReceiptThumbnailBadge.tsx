@@ -107,11 +107,14 @@ export default function ReceiptThumbnailBadge({
   const currentReceipt = receipts[activeIdx] || receipts[0];
   const filename = currentReceipt.documentUri.split("/").pop() || "receipt";
   const isPdf = (currentReceipt.fileExt || "").toLowerCase() === ".pdf";
-  const fileUrl = `/api/images/${filename}`;
+  const currentBuster = currentReceipt.fileHash ? `?h=${currentReceipt.fileHash}` : currentReceipt.id ? `?v=${currentReceipt.id}` : "";
+  const fileUrl = `/api/images/${filename}${currentBuster}`;
 
-  const previewFilename = receipts[0].documentUri.split("/").pop() || "receipt";
-  const previewIsPdf = (receipts[0].fileExt || "").toLowerCase() === ".pdf";
-  const previewUrl = `/api/images/${previewFilename}`;
+  const previewReceipt = receipts[0];
+  const previewFilename = previewReceipt.documentUri.split("/").pop() || "receipt";
+  const previewIsPdf = (previewReceipt.fileExt || "").toLowerCase() === ".pdf";
+  const previewBuster = previewReceipt.fileHash ? `?h=${previewReceipt.fileHash}` : previewReceipt.id ? `?v=${previewReceipt.id}` : "";
+  const previewUrl = `/api/images/${previewFilename}${previewBuster}`;
 
   const clearCloseTimer = () => {
     if (closeTimerRef.current !== null) {

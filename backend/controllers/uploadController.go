@@ -22,6 +22,7 @@ var magicBytes = map[string][][]byte{
 	".png":  {{0x89, 0x50, 0x4E, 0x47}},
 	".jpg":  {{0xFF, 0xD8, 0xFF}},
 	".jpeg": {{0xFF, 0xD8, 0xFF}},
+	".webp": {[]byte("RIFF")},
 	".pdf":  {{0x25, 0x50, 0x44, 0x46}},
 }
 
@@ -34,6 +35,31 @@ var validHEICBrands = map[string]bool{
 	"mif1": true,
 	"msf1": true,
 	"isom": true,
+}
+
+// isRasterImageHeader reports whether header begins with magic bytes for a valid raster image
+// (JPEG, PNG, WebP, GIF, BMP, or TIFF). Real-world receipt files frequently carry a .jpg or .png
+// extension regardless of whether the underlying image was encoded as JPEG, PNG, or WebP.
+func isRasterImageHeader(header []byte) bool {
+	if len(header) >= 3 && bytes.HasPrefix(header, []byte{0xFF, 0xD8, 0xFF}) {
+		return true // JPEG
+	}
+	if len(header) >= 4 && bytes.HasPrefix(header, []byte{0x89, 0x50, 0x4E, 0x47}) {
+		return true // PNG
+	}
+	if len(header) >= 12 && bytes.Equal(header[0:4], []byte("RIFF")) && bytes.Equal(header[8:12], []byte("WEBP")) {
+		return true // WebP
+	}
+	if len(header) >= 6 && (bytes.HasPrefix(header, []byte("GIF87a")) || bytes.HasPrefix(header, []byte("GIF89a"))) {
+		return true // GIF
+	}
+	if len(header) >= 2 && bytes.HasPrefix(header, []byte{0x42, 0x4D}) {
+		return true // BMP
+	}
+	if len(header) >= 4 && (bytes.HasPrefix(header, []byte{0x49, 0x49, 0x2A, 0x00}) || bytes.HasPrefix(header, []byte{0x4D, 0x4D, 0x00, 0x2A})) {
+		return true // TIFF
+	}
+	return false
 }
 
 // validateMIME checks the first 24 bytes of a file against expected magic headers
@@ -72,6 +98,19 @@ func validateMIME(path string, ext string) error {
 		return fmt.Errorf("file does not match expected format for %s", ext)
 	}
 
+	// For standard raster image extensions (.jpg, .jpeg, .png, .webp), accept any valid
+	// raster image magic bytes (JPEG, PNG, WebP, etc.) since saved receipt images often
+	// have a .jpg extension when encoded as WebP or PNG.
+	if ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" {
+		if len(header) < 3 {
+			return fmt.Errorf("file too small to validate MIME type")
+		}
+		if isRasterImageHeader(header) {
+			return nil
+		}
+		return fmt.Errorf("file does not match expected format for %s", ext)
+	}
+
 	if len(header) < len(sig[0]) {
 		return fmt.Errorf("file too small to validate MIME type")
 	}
@@ -84,8 +123,9 @@ func validateMIME(path string, ext string) error {
 }
 
 // UploadFile receives a file from the frontend and saves it to the inbox.
-// Thanks to watcher.go, we just need to save it and return success.
-// Enforces 20MB max upload size (matches file-processor limit) and validates MIME via magic bytes.
+// Bank statements (.ofx/.qfx/.qbo) are processed immediately without queuing.
+// Receipts (.jpg/.png/.webp/.heic/.pdf) are placed in a sequential queue so bulk uploads
+// are processed one at a time by the local AI.
 func UploadFile(c fiber.Ctx) error {
 	file, err := c.FormFile("file")
 	if err != nil {
@@ -121,8 +161,24 @@ func UploadFile(c fiber.Ctx) error {
 	}
 	_ = os.Chmod(savePath, 0644)
 
+	// Bank statements (.ofx/.qfx/.qbo) do not go to the AI and must be processed immediately.
+	if constants.IsAllowedBankStatementExt(ext) {
+		_ = utils.ProcessBankStatementImmediate(savePath)
+		return c.Status(fiber.StatusOK).JSON(fiber.Map{
+			"status": "success",
+			"queued": false,
+		})
+	}
+
+	// Receipts need the local AI. Enqueue them sequentially so bulk uploads process one at a time.
+	queued := false
+	if constants.IsAllowedReceiptExt(ext) {
+		queued = utils.EnqueueOrMarkExtracting(savePath, file.Filename)
+	}
+
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status": "success",
+		"queued": queued,
 	})
 }
 
@@ -210,7 +266,7 @@ func UploadReceiptToExpense(c fiber.Ctx) error {
 		os.Remove(savePath)
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to hash file"})
 	}
-	
+
 	var documentURI = filepath.Join(constants.GetProcessedPath(), safeFileName)
 
 	// Check if this file was already uploaded to ANY active expense (global deduplication)

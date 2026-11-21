@@ -112,10 +112,10 @@ stop.bat
              ▼                             │
  ┌─────────────────────────┐               │ Mounts /mnt/inbox
  │   Nginx Reverse Proxy   │               ▼
- │   Port 5173             │    ┌─────────────────────────┐
- └─────┬──────────────┬────┘    │  Watched Storage Root   │
-       │ /            │ /api    │  ./document-data/inbox  │
-       ▼              ▼         └──────────┬──────────────┘
+ │   Port 5173             │    ┌──────────────────────────────┐
+ └─────┬──────────────┬────┘    │  Watched Storage Root        │
+       │ /            │ /api    │  ~/Documents/document-data/  │
+       ▼              ▼         └──────────┬───────────────────┘
 ┌────────────┐  ┌───────────────────────┐  │
 │  Frontend  │  │   Backend API (Go)    │◄─┘ fsnotify watcher
 │  React 19  │  │   Fiber v3 (port 8080)│
@@ -143,8 +143,8 @@ stop.bat
 ### A. Four Document Intake Pipelines
 1. **Web Drag-and-Drop**: Upload receipt images (`.jpg`, `.png`, `.heic`), PDF receipts, or bank statements (`.ofx`, `.qfx`, `.qbo`) via the "Upload Files" button in the header. (Note: CSV bank uploads are disallowed as CSV schemas vary wildly across financial institutions; standardized OFX/QFX/QBO formats ensure deterministic transaction parsing).
 2. **Network Scanner (SMB Share)**: Any multi-function printer or document scanner on the office LAN can scan directly to `\\<server-ip>\inbox` using user `scanner` and password `password123`.
-3. **Local Directory Drop**: Host scripts or automated tools can drop files into `./document-data/inbox/`.
-4. **Mobile Camera Sync**: Syncthing or mobile photo sync apps can continuously deposit receipt camera photos directly into `./document-data/inbox/`.
+3. **Local Directory Drop**: Host scripts or automated tools can drop files into `~/Documents/document-data/inbox/` (or your configured `DOCUMENT_DATA_PATH/inbox/`).
+4. **Mobile Camera Sync**: Syncthing or mobile photo sync apps can continuously deposit receipt camera photos directly into `~/Documents/document-data/inbox/`.
 
 ### B. Local AI Receipt Vision & PDF OCR Pipeline
 - **Background File Watcher**: Backend uses `fsnotify` with debounce to absorb partial writes from network scanners.
@@ -441,7 +441,7 @@ Only Nginx and the SMB share are exposed to your host machine. Everything else c
 | `POSTGRES_USER` | `user` | PostgreSQL username |
 | `POSTGRES_PASSWORD` | `pass` | PostgreSQL password |
 | `POSTGRES_DB` | `reflex-tech-bookkeeping-app-postgres-db` | Database name |
-| `DOCUMENT_DATA_PATH` | `./document-data` | Host path where the inbox/processed folders will be created |
+| `DOCUMENT_DATA_PATH` | `~/Documents/document-data` | Host path where the inbox/processed folders will be created |
 | `FILE_PROCESSOR_URL` | `http://file-processor:8081/process` | Internal Docker URL for the AI processor |
 | `OLLAMA_HOST` | `ollama:11434` | Internal Docker URL for Ollama |
 

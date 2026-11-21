@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -51,9 +50,9 @@ func GetTransactions(c fiber.Ctx) error {
 	if search != "" {
 		lowerSearch := "%" + strings.ToLower(search) + "%"
 		if val, err := strconv.ParseFloat(strings.TrimPrefix(search, "$"), 64); err == nil {
-			query = query.Where("LOWER(description) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(fit_id) LIKE ? OR ABS(amount) = ?", lowerSearch, lowerSearch, lowerSearch, math.Abs(val))
+			query = query.Where("description LIKE ? OR notes LIKE ? OR fit_id LIKE ? OR ABS(amount) = ?", lowerSearch, lowerSearch, lowerSearch, math.Abs(val))
 		} else {
-			query = query.Where("LOWER(description) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(fit_id) LIKE ?", lowerSearch, lowerSearch, lowerSearch)
+			query = query.Where("description LIKE ? OR notes LIKE ? OR fit_id LIKE ?", lowerSearch, lowerSearch, lowerSearch)
 		}
 	}
 
@@ -329,7 +328,6 @@ func CreateTransaction(c fiber.Ctx) error {
 	}
 
 	utils.RunReconciliation()
-	broadcastReconciliationSync()
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"status": "success", "transaction": tx})
 }
@@ -365,8 +363,6 @@ func UpdateTransaction(c fiber.Ctx) error {
 	if err := c.Bind().JSON(&input); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid input"})
 	}
-	var raw map[string]interface{}
-	_ = json.Unmarshal(c.Body(), &raw)
 
 	updates := map[string]interface{}{}
 	if input.Description != nil {
@@ -406,8 +402,9 @@ func UpdateTransaction(c fiber.Ctx) error {
 		updates["chart_account_id"] = input.ChartAccountID
 	}
 
-	// Validate category account or support clearing category to Uncategorized via explicit null or 0.
-	_, hasCategoryKey := raw["categoryAccountId"]
+	// Validate category account or support clearing category to Uncategorized
+	// Use the parsed input struct to detect if categoryAccountId was provided,
+	// avoiding reliance on raw body parsing which may be consumed by c.Bind().
 	if input.CategoryAccountID != nil && *input.CategoryAccountID > 0 {
 		var catAccount models.ChartAccount
 		if err := db.DB.First(&catAccount, *input.CategoryAccountID).Error; err != nil {
@@ -426,7 +423,7 @@ func UpdateTransaction(c fiber.Ctx) error {
 				db.DB.Exec("UPDATE expenses SET chart_account_id = ? WHERE id IN (SELECT expense_id FROM expense_bank_transactions WHERE bank_transaction_id = ? AND status = 'confirmed')", input.CategoryAccountID, tx.ID)
 			}
 		}
-	} else if hasCategoryKey && (input.CategoryAccountID == nil || *input.CategoryAccountID == 0) {
+	} else if input.CategoryAccountID != nil && *input.CategoryAccountID == 0 {
 		// Explicit null or 0 means un-categorize
 		updates["category_account_id"] = nil
 		var linkedExpCount int64
@@ -462,7 +459,6 @@ func UpdateTransaction(c fiber.Ctx) error {
 	db.DB.Model(&tx).Updates(updates)
 
 	utils.RunReconciliation()
-	broadcastReconciliationSync()
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "transaction": tx})
 }
@@ -504,7 +500,6 @@ func DeleteTransaction(c fiber.Ctx) error {
 	})
 
 	utils.RunReconciliation()
-	broadcastReconciliationSync()
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success"})
 }

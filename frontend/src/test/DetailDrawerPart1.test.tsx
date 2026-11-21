@@ -156,7 +156,7 @@ describe("ReceiptCanvasPane", () => {
 
     expect(screen.getByText("1 / 2")).toBeInTheDocument();
     expect(screen.getByText("100%")).toBeInTheDocument();
-    expect(screen.getByAltText("Receipt 1")).toHaveAttribute("src", "/api/images/page-1.jpg");
+    expect(screen.getByAltText("Receipt 1")).toHaveAttribute("src", expect.stringMatching(/^\/api\/images\/page-1\.jpg/));
 
     await user.click(screen.getByRole("button", { name: "Zoom In" }));
     expect(screen.getByText("125%")).toBeInTheDocument();
@@ -186,7 +186,7 @@ describe("ReceiptCanvasPane", () => {
     // Navigate to PDF receipt via button and back with ArrowLeft
     await user.click(screen.getByRole("button", { name: "Next receipt" }));
     expect(screen.getByText("Image 2 of 2")).toBeInTheDocument();
-    expect(screen.getByTitle("Receipt 2")).toHaveAttribute("src", "/api/images/page-2.pdf");
+    expect(screen.getByTitle("Receipt 2")).toHaveAttribute("src", expect.stringMatching(/^\/api\/images\/page-2\.pdf/));
     expect(screen.queryByRole("button", { name: "Zoom In" })).not.toBeInTheDocument();
 
     // Keyboard navigation between receipts

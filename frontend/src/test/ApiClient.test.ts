@@ -67,6 +67,12 @@ describe('api client', () => {
       message: 'Failed to fetch system health',
     })
 
+    fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+    await expect(api.getAIStatus()).rejects.toMatchObject({
+      status: 503,
+      message: 'Failed to fetch AI status',
+    })
+
     // AbortError translates cleanly to ApiError 408
     const abortErr = new Error('The operation was aborted')
     abortErr.name = 'AbortError'
@@ -90,12 +96,14 @@ describe('api client', () => {
       )
       .mockResolvedValueOnce(jsonResponse([{ id: 1 }]))
       .mockResolvedValueOnce(jsonResponse({ status: 'ok' }))
+      .mockResolvedValueOnce(jsonResponse({ phase: 'ready', ready: true, percent: 100, models: [], queued: 0, queuedFiles: [], draining: false }))
 
     expect(await api.getSettings()).toEqual({ CompanyName: 'Reflex' })
     await api.updateSettings('CompanyName', 'Reflex')
     expect(await api.browseHostDirectories('/mnt')).toMatchObject({ currentPath: '/mnt' })
     expect(await api.getAuditLogs()).toEqual([{ id: 1 }])
     expect(await api.getSystemHealth()).toEqual({ status: 'ok' })
+    expect(await api.getAIStatus()).toMatchObject({ phase: 'ready', ready: true })
   })
 
   it('covers Transactions & Expenses CRUD, filters, detail responses, and splitExpense', async () => {

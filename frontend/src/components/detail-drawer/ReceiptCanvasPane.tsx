@@ -92,7 +92,8 @@ export function ReceiptCanvasPane({
   };
 
   const filename = receipt ? receipt.documentUri.split("/").pop() || receipt.documentUri : "";
-  const fileUrl = receipt ? `/api/images/${filename}` : "";
+  const cacheBuster = receipt ? (receipt.fileHash ? `?h=${receipt.fileHash}` : receipt.id ? `?v=${receipt.id}` : "") : "";
+  const fileUrl = receipt ? `/api/images/${filename}${cacheBuster}` : "";
   const isPdf = receipt ? receipt.fileExt.toLowerCase() === ".pdf" : false;
 
   return (
@@ -100,6 +101,7 @@ export function ReceiptCanvasPane({
       isOpen={isOpen}
       onClose={onClose}
       maxWidth="4xl"
+      zIndexClassName="z-[115]"
       title={
         <div className="flex items-center gap-2.5 flex-wrap">
           <span>Physical Receipt</span>

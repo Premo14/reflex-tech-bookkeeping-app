@@ -11,6 +11,7 @@ interface ModalProps {
   suspended?: boolean;
   bodyClassName?: string;
   headerClassName?: string;
+  zIndexClassName?: string;
 }
 
 const maxWidthClasses = {
@@ -34,6 +35,7 @@ export function Modal({
   suspended = false,
   bodyClassName,
   headerClassName,
+  zIndexClassName,
 }: ModalProps) {
   const titleId = useId();
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -121,7 +123,7 @@ export function Modal({
     <div
       ref={overlayRef}
       onClick={handleOverlayClick}
-      className={`fixed inset-0 bg-black/70 backdrop-blur-sm z-[100] flex items-center justify-center p-2 sm:p-4 overflow-hidden animate-in fade-in duration-200 print:static print:p-0 print:bg-white print:overflow-visible print:block ${
+      className={`fixed inset-0 bg-black/70 backdrop-blur-sm ${zIndexClassName || 'z-[100]'} flex items-center justify-center p-2 sm:p-4 overflow-hidden animate-in fade-in duration-200 print:static print:p-0 print:bg-white print:overflow-visible print:block ${
         suspended ? 'invisible pointer-events-none' : ''
       }`}
     >

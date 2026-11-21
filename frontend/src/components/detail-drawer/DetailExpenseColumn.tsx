@@ -124,6 +124,17 @@ export function DetailExpenseColumn({
     if (e.reviewStatus === "PENDING" && isDateInClosedPeriod) {
       warnings.push("This item is pending review for a closed period.");
     }
+    if (e.notes && e.notes.includes("TOTALS MISMATCH")) {
+      warnings.push(e.notes);
+    }
+    const sysTagRegex = /\[(?:MISSING DATE|MISSING AMOUNT|TOTALS MISMATCH)[^\]]*\]/g;
+    const descMatches = e.description ? e.description.match(sysTagRegex) : null;
+    if (descMatches) {
+      for (const m of descMatches) {
+        warnings.push(m.slice(1, -1));
+      }
+    }
+    const cleanDescription = e.description ? e.description.replace(sysTagRegex, "").replace(/^;\s*|;\s*$/g, "").trim() : "";
     if (e.tender?.toLowerCase() !== "cash") {
       if (eStatus === "UNLINKED") warnings.push("This expense is unlinked.");
       if (eStatus === "PARTIAL") warnings.push("This expense is under-allocated.");
@@ -246,7 +257,7 @@ export function DetailExpenseColumn({
               onChange={(ev) => onChangeExpenseForm({ ...expenseForm, description: ev.target.value })}
             />
           ) : (
-            <p className="text-zinc-300">{e.description}</p>
+            <p className="text-zinc-300">{cleanDescription}</p>
           )}
         </div>
 
@@ -263,7 +274,9 @@ export function DetailExpenseColumn({
                 onChange={(ev) => onChangeExpenseForm({ ...expenseForm, timestamp: ev.target.value })}
               />
             ) : (
-              <p className="text-zinc-300">{formatDate(e.timestamp)}</p>
+              <p className={formatDate(e.timestamp) ? "text-zinc-300" : "text-amber-400 italic"}>
+                {formatDate(e.timestamp) || "Missing"}
+              </p>
             )}
           </div>
           <div className="flex-1">

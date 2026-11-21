@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -28,8 +29,9 @@ var (
 	// fileStabilityInterval pauses briefly between consecutive Stat calls to detect ongoing writes.
 	fileStabilityInterval = 75 * time.Millisecond
 
-	// ocrWorkerSem bounds concurrent background OCR/PDF extractions spawned by watcher debounces.
-	ocrWorkerSem = make(chan struct{}, 2)
+	// ocrWorkerSem serializes background OCR/AI receipt extractions so only one receipt
+	// runs against Ollama at a time while others wait in the AI processing queue.
+	ocrWorkerSem = make(chan struct{}, 1)
 )
 
 // isIgnoredFile returns true if the file is a Syncthing temporary, metadata, or OS junk file.
@@ -138,6 +140,38 @@ func debounceEvent(filePath string, delay time.Duration) {
 			return
 		}
 
+		ext := strings.ToLower(filepath.Ext(filePath))
+
+		// Bank statements (.ofx/.qfx/.qbo) do not use the AI and must be processed immediately
+		// without waiting behind the OCR/AI receipt queue.
+		if constants.IsAllowedBankStatementExt(ext) {
+			if !acquireInFlight(filePath) {
+				return
+			}
+			go func() {
+				defer releaseInFlight(filePath)
+				if err := processFile(filePath); err != nil {
+					log.Println("Error processing bank statement:", err)
+				} else {
+					broadcastDataUpdated()
+				}
+			}()
+			return
+		}
+
+		// If the receipt is already waiting in the AI queue, let drainAIQueue process it sequentially.
+		if IsQueuedForAI(filePath) {
+			TriggerAIQueueDrain()
+			return
+		}
+
+		// If another receipt is already extracting or queued, place this receipt in the FIFO queue.
+		if constants.IsAllowedReceiptExt(ext) && !IsExtractingPath(filePath) {
+			if EnqueueOrMarkExtracting(filePath, "") {
+				return
+			}
+		}
+
 		// Acquire in-flight lock to prevent concurrent processing
 		if !acquireInFlight(filePath) {
 			log.Printf("⚠️ File '%s' already in-flight, skipping duplicate.\n", filePath)
@@ -149,10 +183,13 @@ func debounceEvent(filePath string, delay time.Duration) {
 			defer func() {
 				<-ocrWorkerSem
 				releaseInFlight(filePath)
+				TriggerAIQueueDrain()
 			}()
 
 			if err := processFile(filePath); err != nil {
-				log.Println("Error processing file:", err)
+				if !errors.Is(err, ErrQueuedForAI) {
+					log.Println("Error processing file:", err)
+				}
 			} else {
 				events.Broadcast("TRANSACTIONS_UPDATED", nil)
 				events.Broadcast("EXPENSES_UPDATED", nil)
@@ -300,7 +337,7 @@ func ProcessExistingFiles(inboxPath string) error {
 		if content.IsDir() || isIgnoredFile(content.Name()) {
 			continue
 		}
-		if err := processFile(filepath.Join(inboxPath, content.Name())); err != nil {
+		if err := processFile(filepath.Join(inboxPath, content.Name())); err != nil && !errors.Is(err, ErrQueuedForAI) {
 			log.Println("Error processing existing file:", err)
 		}
 	}
@@ -331,6 +368,12 @@ func processExistingFilesSweep(inboxPath string) error {
 		}
 		inFlightMu.Unlock()
 
+		// Skip files already queued or actively extracting in the AI queue
+		if IsQueuedForAI(filePath) || IsExtractingPath(filePath) {
+			TriggerAIQueueDrain()
+			continue
+		}
+
 		// Skip files that are not stable yet
 		if !isFileStable(filePath) {
 			continue
@@ -341,12 +384,25 @@ func processExistingFilesSweep(inboxPath string) error {
 			continue
 		}
 
+		ext := strings.ToLower(filepath.Ext(filePath))
+		isReceipt := constants.IsAllowedReceiptExt(ext)
+		if isReceipt {
+			ocrWorkerSem <- struct{}{}
+		}
 		if err := processFile(filePath); err != nil {
-			log.Printf("⚠️ Periodic sweep failed on %s: %v\n", filePath, err)
+			if !errors.Is(err, ErrQueuedForAI) {
+				log.Printf("⚠️ Periodic sweep failed on %s: %v\n", filePath, err)
+			}
 		} else {
 			anyProcessed = true
 		}
+		if isReceipt {
+			<-ocrWorkerSem
+		}
 		releaseInFlight(filePath)
+		if isReceipt {
+			TriggerAIQueueDrain()
+		}
 	}
 
 	if anyProcessed {

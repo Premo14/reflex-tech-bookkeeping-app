@@ -47,8 +47,7 @@ func GetRule(c fiber.Ctx) error {
 
 func validateRuleConditions(conditions []models.RuleCondition) error {
 	for _, c := range conditions {
-		op := strings.ToLower(strings.TrimSpace(c.Operator))
-		if op == "regex" || op == "matches" {
+		if c.Operator == "regex" {
 			if strings.TrimSpace(c.Value) == "" {
 				return fmt.Errorf("regex pattern cannot be empty")
 			}
@@ -446,15 +445,14 @@ func GetRuleSuggestions(c fiber.Ctx) error {
 		LIMIT 50
 	`).Scan(&expCandidates)
 
-	// Combine candidates by (category_account_id, normalized payee/description) so identical payees
-	// mapped to different categories remain distinct suggestions.
+	// Combine candidates by normalized payee/description
 	combinedMap := make(map[string]candidateRow)
 	for _, cand := range candidates {
-		key := fmt.Sprintf("%d|%s", cand.CategoryAccountID, strings.ToLower(strings.TrimSpace(cand.SampleDesc)))
+		key := strings.ToLower(strings.TrimSpace(cand.SampleDesc))
 		combinedMap[key] = cand
 	}
 	for _, cand := range expCandidates {
-		key := fmt.Sprintf("%d|%s", cand.CategoryAccountID, strings.ToLower(strings.TrimSpace(cand.SampleDesc)))
+		key := strings.ToLower(strings.TrimSpace(cand.SampleDesc))
 		if existing, ok := combinedMap[key]; ok {
 			existing.Count += cand.Count
 			combinedMap[key] = existing

@@ -31,7 +31,7 @@ services:
       - CGO_ENABLED=1
     volumes:
       - ./backend:/app
-      - ${DOCUMENT_DATA_PATH:-./document-data}:/app/documents
+      - ${DOCUMENT_DATA_PATH:-~/Documents/document-data}:/app/documents
       - /:/host_fs:rw
       # NOTE: /host_fs mount enables cross-host DOCUMENT_DATA_PATH resolution
       # via constants.ResolveHostToContainer(). Path sanitization in Go prevents traversal.
@@ -86,7 +86,7 @@ services:
       - "445:445"
     volumes:
       # Shares the same bind mount the backend watches
-      - ${DOCUMENT_DATA_PATH:-./document-data}/inbox:/mnt/inbox
+      - ${DOCUMENT_DATA_PATH:-~/Documents/document-data}/inbox:/mnt/inbox
     # Creates user 'scanner' with password 'password123' and UID/GID 1000
     # Creates a share named 'inbox' pointing to /mnt/inbox
     command: '-u "scanner;password123;1000;scanner;1000" -s "inbox;/mnt/inbox;yes;no;no;scanner"'
@@ -132,7 +132,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "8.0"
+          # No CPU quota: a quota below the CPUs Ollama sees makes llama.cpp stall. Threads are
+          # sized by file-processor (num_thread) instead, so this works on any machine.
           memory: 16G
     healthcheck:
       test: ["CMD-SHELL", "ollama list | grep -q 'llama3.1' && ollama list | grep -q 'qwen2.5vl'"]

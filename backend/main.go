@@ -6,7 +6,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -21,13 +20,15 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/cors"
 )
 
+// shutdownCh is closed on SIGTERM/SIGINT so background goroutines can exit cleanly.
 var (
-	sweepTickerDuration    = 15 * time.Minute
-	connectDBFn            = db.Connect
-	processExistingFilesFn = utils.ProcessExistingFiles
-	startWatcherFn         = utils.Watcher
-	listenAppFn            = func(app *fiber.App, addr string) error { return app.Listen(addr) }
-	fatalLogFn             = log.Fatal
+	shutdownCh          = make(chan struct{})
+	sweepTickerDuration = 15 * time.Minute
+	connectDBFn         = db.Connect
+	startWatcherFn      = utils.Watcher
+	startAIMonitorFn    = utils.StartAIMonitor
+	listenAppFn         = func(app *fiber.App, addr string) error { return app.Listen(addr) }
+	fatalLogFn          = log.Fatal
 )
 
 func startBackgroundSweep(stopCh <-chan struct{}, interval time.Duration) {
@@ -92,6 +93,9 @@ func newApp() *fiber.App {
 		if !ok {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Access denied"})
 		}
+		c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		c.Set("Pragma", "no-cache")
+		c.Set("Expires", "0")
 		return c.SendFile(cleanTarget)
 	})
 
@@ -101,23 +105,8 @@ func newApp() *fiber.App {
 func main() {
 	connectDBFn()
 
-	stopCh := make(chan struct{})
-	var stopOnce sync.Once
-	closeStop := func() {
-		stopOnce.Do(func() { close(stopCh) })
-	}
-	var bgWG sync.WaitGroup
-	defer func() {
-		closeStop()
-		bgWG.Wait()
-	}()
-
 	// 15-minute background reconciliation & overdue sweep ticker
-	bgWG.Add(1)
-	go func() {
-		defer bgWG.Done()
-		startBackgroundSweep(stopCh, sweepTickerDuration)
-	}()
+	go startBackgroundSweep(shutdownCh, sweepTickerDuration)
 
 	// Initialize dynamic dropbox location from DB settings or environment
 	initDropboxLocation()
@@ -127,6 +116,10 @@ func main() {
 		return
 	}
 
+	// Track local AI readiness + model download progress. Must start before the inbox is
+	// scanned so receipts already waiting there are queued instead of sent to a cold AI.
+	startAIMonitorFn(shutdownCh)
+
 	if err := startWatcherFn(); err != nil {
 		fatalLogFn("Failed to start the watcher:", err)
 		return
@@ -134,35 +127,18 @@ func main() {
 
 	app := newApp()
 
-	// Process queued inbox files asynchronously after app creation so /api/health
-	// binds immediately even when Ollama is cold-starting or offline.
-	bgWG.Add(1)
-	go func() {
-		defer bgWG.Done()
-		select {
-		case <-stopCh:
-			return
-		default:
-		}
-		if err := processExistingFilesFn(constants.GetInboxPath()); err != nil {
-			log.Printf("Warning: initial inbox sweep finished with error: %v", err)
-		}
-	}()
-
 	// Graceful shutdown on SIGTERM/SIGINT
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sigCh)
-	bgWG.Add(1)
 	go func() {
-		defer bgWG.Done()
+		<-sigCh
+		log.Println("Shutting down server...")
 		select {
-		case <-sigCh:
-			log.Println("Shutting down server...")
-			closeStop()
-			_ = app.Shutdown()
-		case <-stopCh:
+		case <-shutdownCh:
+		default:
+			close(shutdownCh) // signal background goroutines to exit
 		}
+		_ = app.Shutdown()
 	}()
 
 	port := os.Getenv("PORT")

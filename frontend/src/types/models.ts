@@ -26,6 +26,7 @@ export interface Receipt {
   expenseId?: number;
   documentUri: string;
   fileExt: string;
+  fileHash?: string;
   createdAt: string;
 }
 
@@ -232,7 +233,52 @@ export interface FlaggedItemsFilters {
 }
 
 export interface FileUploadResponse {
-  status: string
+  status: string;
+  queued?: boolean;
+}
+
+export interface AIModelState {
+  name: string;
+  role: "vision" | "text" | string;
+  installed: boolean;
+  pulling: boolean;
+  percent: number;
+  status?: string;
+  total: number;
+  completed: number;
+}
+
+export interface AIQueuedFile {
+  name: string;
+  queuedAt: string;
+}
+
+export interface AIExtractingFile {
+  name: string;
+  startedAt: string;
+}
+
+export interface AIExtractionResult {
+  id: string;
+  name: string;
+  status: "success" | "fallback" | "duplicate" | "error" | string;
+  message: string;
+  finishedAt: string;
+}
+
+export interface AIStatus {
+  phase: "connecting" | "downloading" | "error" | "ready";
+  ready: boolean;
+  percent: number;
+  currentModel?: string;
+  error?: string;
+  models: AIModelState[];
+  queued: number;
+  queuedFiles: AIQueuedFile[];
+  extracting?: number;
+  extractingFiles?: AIExtractingFile[];
+  recentResults?: AIExtractionResult[];
+  draining: boolean;
 }
 
 // Input for creating a new ChartAccount entry

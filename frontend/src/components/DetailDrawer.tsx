@@ -480,7 +480,7 @@ export default function DetailDrawer({
       setIsEditingExpense(false);
       if (activeExpense) {
         setExpenseForm({
-          timestamp: activeExpense.timestamp ? activeExpense.timestamp.split("T")[0] : "",
+          timestamp: activeExpense.timestamp && !activeExpense.timestamp.startsWith("0001-01-01") ? activeExpense.timestamp.split("T")[0] : "",
           vendor: activeExpense.vendor,
           description: activeExpense.description,
           amount: activeExpense.amount,
@@ -1565,7 +1565,7 @@ export default function DetailDrawer({
                     onStartEditExpense={() => {
                       if (activeExpense) {
                         setExpenseForm({
-                          timestamp: activeExpense.timestamp ? activeExpense.timestamp.split("T")[0] : "",
+                          timestamp: activeExpense.timestamp && !activeExpense.timestamp.startsWith("0001-01-01") ? activeExpense.timestamp.split("T")[0] : "",
                           vendor: activeExpense.vendor,
                           description: activeExpense.description,
                           amount: activeExpense.amount,

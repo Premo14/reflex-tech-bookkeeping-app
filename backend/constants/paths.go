@@ -6,7 +6,9 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,12 +30,29 @@ func init() {
 // Exported via lowercase visibility so tests in the same package can call it.
 func setPaths(envPath string) {
 	currentContainerDir = "/app/documents"
-	if envPath == "" {
-		currentHostPath = "./document-data"
+	if strings.TrimSpace(envPath) == "" {
+		currentHostPath = DefaultDropboxHostPath()
 	} else {
 		currentHostPath = NormalizeDropboxHostPath(envPath)
 		currentContainerDir = ResolveHostToContainer(currentHostPath)
 	}
+}
+
+// DefaultDropboxHostPath returns the default host path for document-data inside
+// the user's Documents folder (<host-home>/Documents/document-data).
+// A repo-relative ./document-data path does not exist in built production images.
+func DefaultDropboxHostPath() string {
+	return filepath.Join(DetectHostHomeDir(), "Documents", "document-data")
+}
+
+// winDrivePathRe matches Windows drive-letter paths such as C:\\Users\\me or D:/data.
+var winDrivePathRe = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+
+// isWindowsDrivePath reports whether p is a Windows drive-letter path. Those host paths
+// cannot be reached through the Linux /host_fs mount, but the compose file bind-mounts the
+// very same folder at /app/documents, so the container simply uses that mount.
+func isWindowsDrivePath(p string) bool {
+	return winDrivePathRe.MatchString(strings.TrimSpace(p))
 }
 
 // DetectHostHomeDir inspects /host_fs/Users (macOS) and /host_fs/home (Linux)
@@ -58,7 +77,7 @@ func DetectHostHomeDir() string {
 func NormalizeDropboxHostPath(hostPath string) string {
 	trimmed := strings.TrimSpace(hostPath)
 	if trimmed == "" {
-		return "./document-data"
+		return DefaultDropboxHostPath()
 	}
 
 	// Security guard: reject any path containing a ".." traversal segment (e.g. "../foo", "a/../b").
@@ -66,13 +85,23 @@ func NormalizeDropboxHostPath(hostPath string) string {
 	for _, seg := range strings.Split(normalizedSlashes, "/") {
 		if seg == ".." {
 			log.Printf("NormalizeDropboxHostPath: rejecting path with traversal: %s", hostPath)
-			return "./document-data"
+			return DefaultDropboxHostPath()
 		}
+	}
+
+	// Windows host path (e.g. C:\\Users\\me\\Documents\\document-data): keep it as a
+	// forward-slash path for display/storage; never run it through Unix path cleaning.
+	if isWindowsDrivePath(trimmed) {
+		p := path.Clean(normalizedSlashes)
+		if path.Base(p) != "document-data" {
+			p = path.Join(p, "document-data")
+		}
+		return p
 	}
 
 	cleaned := filepath.Clean(trimmed)
 	if cleaned == "" || cleaned == "." || cleaned == "./document-data" || cleaned == "document-data" {
-		return "./document-data"
+		return DefaultDropboxHostPath()
 	}
 
 	// Expand ~/ to host user home if running in container
@@ -115,6 +144,9 @@ func RewriteStoredPathPrefix(uri, oldBase, newBase string) (string, bool) {
 // ResolveHostToContainer maps a host path to its container-accessible path.
 // When Docker mounts / to /host_fs, host path /home/user/x maps to /host_fs/home/user/x.
 func ResolveHostToContainer(hostPath string) string {
+	if isWindowsDrivePath(hostPath) {
+		return "/app/documents"
+	}
 	cleaned := filepath.Clean(strings.TrimSpace(hostPath))
 	if cleaned == "" || cleaned == "." || cleaned == "./document-data" || cleaned == "document-data" {
 		return "/app/documents"
@@ -123,6 +155,19 @@ func ResolveHostToContainer(hostPath string) string {
 	// If already an internal container path
 	if strings.HasPrefix(cleaned, "/app/documents") || strings.HasPrefix(cleaned, "/host_fs") {
 		return cleaned
+	}
+
+	// Inside a Docker container, /app/documents is bind-mounted from DOCUMENT_DATA_PATH
+	// (defaulting to ~/Documents/document-data). Use that mount when resolving the default
+	// path (unless DOCUMENT_DATA_PATH was explicitly pointed somewhere else) so macOS, Linux,
+	// and Windows Docker Desktop all share the mounted host directory reliably.
+	if cleaned == DefaultDropboxHostPath() {
+		if fi, err := os.Stat("/app/documents"); err == nil && fi.IsDir() {
+			envDoc := strings.TrimSpace(os.Getenv("DOCUMENT_DATA_PATH"))
+			if envDoc == "" || NormalizeDropboxHostPath(envDoc) == cleaned {
+				return "/app/documents"
+			}
+		}
 	}
 
 	// Check if running inside container with /host_fs mount
@@ -308,13 +353,19 @@ func MoveDropboxLocation(newHostPath string) (containerPath string, err error) {
 
 	// Verify that the parent directory of document-data actually exists on the host computer!
 	// We do NOT create missing parent folders (e.g. if user types /home/premo/test/ but test does not exist).
-	if normalizedNewHost != "./document-data" {
+	if normalizedNewHost != DefaultDropboxHostPath() || ResolveHostToContainer(normalizedNewHost) != "/app/documents" {
 		parentHost := filepath.Dir(normalizedNewHost)
 		parentContainer := ResolveHostToContainer(parentHost)
 
 		fi, err := os.Stat(parentContainer)
 		if err != nil || !fi.IsDir() {
-			return "", fmt.Errorf("parent directory '%s' does not exist on your computer. Please select an existing folder", parentHost)
+			if normalizedNewHost == DefaultDropboxHostPath() {
+				if mkErr := os.MkdirAll(parentContainer, 0777); mkErr != nil {
+					return "", fmt.Errorf("parent directory '%s' does not exist on your computer. Please select an existing folder", parentHost)
+				}
+			} else {
+				return "", fmt.Errorf("parent directory '%s' does not exist on your computer. Please select an existing folder", parentHost)
+			}
 		}
 	}
 

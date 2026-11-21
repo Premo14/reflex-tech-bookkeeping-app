@@ -924,6 +924,34 @@ func TestValidateExtractedCategory_Valid(t *testing.T) {
 	if result == nil || *result != ca.ID {
 		t.Errorf("expected ID %d, got %v", ca.ID, result)
 	}
+
+	// Also verify ResolveExtractedCategory by code
+	byCode := ResolveExtractedCategory(nil, "5010")
+	if byCode == nil || *byCode != ca.ID {
+		t.Errorf("ResolveExtractedCategory(nil, \"5010\") = %v, want %d", byCode, ca.ID)
+	}
+
+	// Verify BankRule category overrides AI-suggested category
+	cat2 := models.ChartAccount{Code: "5020", Name: "Override Category", Type: "EXPENSE", Active: true}
+	db.Create(&cat2)
+	rule := models.BankRule{
+		Name:              "Walmart Override",
+		Active:            true,
+		Priority:          1,
+		MatchLogic:        "AND",
+		ConditionsJSON:    `[{"field":"description","operator":"contains","value":"walmart"}]`,
+		CategoryAccountID: &cat2.ID,
+	}
+	db.Create(&rule)
+
+	exp := models.Expense{
+		Vendor:         "Walmart",
+		ChartAccountID: &ca.ID,
+	}
+	ApplyBankRulesToExpense(&exp, db)
+	if exp.ChartAccountID == nil || *exp.ChartAccountID != cat2.ID {
+		t.Errorf("expected BankRule to override AI category %d with %d, got %v", ca.ID, cat2.ID, exp.ChartAccountID)
+	}
 }
 
 func TestFetchActiveExpenseAccounts(t *testing.T) {

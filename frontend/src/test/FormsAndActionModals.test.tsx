@@ -21,6 +21,8 @@ vi.mock("@/services/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/api")>();
   return {
     ...actual,
+    getAIStatus: vi.fn(),
+    clearRecentExtractions: vi.fn(),
     uploadFile: vi.fn(),
     splitExpense: vi.fn(),
     previewExclusion: vi.fn(),
@@ -199,6 +201,15 @@ describe("CreateTransactionForm", () => {
 describe("FileUploader & UploadModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.getAIStatus).mockResolvedValue({
+      phase: "ready",
+      ready: true,
+      percent: 100,
+      models: [],
+      queued: 0,
+      queuedFiles: [],
+      draining: false,
+    });
   });
 
   it("uploads single and multiple dropped files inside UploadModal and reports errors cleanly", async () => {
@@ -262,6 +273,109 @@ describe("FileUploader & UploadModal", () => {
     await user.upload(input, new File(["bad"], "bad.pdf", { type: "application/pdf" }));
     const err = await screen.findByRole("alert");
     expect(err).toHaveTextContent("Unsupported file signature");
+  });
+
+  it("shows AI download progress bar above dropzone and queues uploads when AI is not ready", async () => {
+    const onUploadSuccess = vi.fn();
+    const onClose = vi.fn();
+
+    vi.mocked(api.getAIStatus)
+      .mockResolvedValueOnce({
+        phase: "downloading",
+        ready: false,
+        percent: 35,
+        currentModel: "llama3.1:8b",
+        models: [
+          { name: "llama3.1:8b", role: "text", installed: false, pulling: true, percent: 70, total: 1000, completed: 700 },
+          { name: "qwen2.5vl:7b", role: "vision", installed: false, pulling: false, percent: 0, total: 0, completed: 0 },
+        ],
+        queued: 0,
+        queuedFiles: [],
+        draining: false,
+      })
+      .mockResolvedValueOnce({
+        phase: "downloading",
+        ready: false,
+        percent: 35,
+        currentModel: "llama3.1:8b",
+        models: [
+          { name: "llama3.1:8b", role: "text", installed: false, pulling: true, percent: 70, total: 1000, completed: 700 },
+          { name: "qwen2.5vl:7b", role: "vision", installed: false, pulling: false, percent: 0, total: 0, completed: 0 },
+        ],
+        queued: 1,
+        queuedFiles: [{ name: "coffee.png", queuedAt: "2026-11-17T10:00:00Z" }],
+        draining: false,
+      });
+
+    vi.mocked(api.uploadFile).mockResolvedValue({ status: "success", queued: true });
+
+    render(
+      <ConfirmationProvider>
+        <UploadModal isOpen onClose={onClose} onUploadSuccess={onUploadSuccess} />
+      </ConfirmationProvider>
+    );
+
+    expect(await screen.findByText("Downloading Local AI Models")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Local AI model download progress" })).toHaveAttribute(
+      "aria-valuenow",
+      "35"
+    );
+
+    const dropzone = screen.getByRole("button", { name: "Upload financial documents" });
+    const receipt = new File(["png"], "coffee.png", { type: "image/png" });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [receipt] } });
+
+    await waitFor(() => expect(api.uploadFile).toHaveBeenCalledTimes(1));
+    expect(onUploadSuccess).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    const alertDlg = await screen.findByRole("dialog", { name: "Added to AI Queue" });
+    expect(alertDlg).toHaveTextContent("1 file uploaded and added to the AI queue!");
+    expect(screen.getAllByText("1 queued").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("coffee.png")).toBeInTheDocument();
+  });
+
+  it("shows active extracting progress and recent extraction failure outcomes above dropzone", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.clearRecentExtractions).mockResolvedValue({ status: "ok" });
+    vi.mocked(api.getAIStatus).mockResolvedValue({
+      phase: "ready",
+      ready: true,
+      percent: 100,
+      models: [],
+      queued: 0,
+      queuedFiles: [],
+      extracting: 1,
+      extractingFiles: [{ name: "lunch.jpg", startedAt: "2026-11-17T11:40:00Z" }],
+      recentResults: [
+        {
+          id: "1-1",
+          name: "blurry.pdf",
+          status: "fallback",
+          message: "AI extraction failed (timeout) — added to Action Required",
+          finishedAt: "2026-11-17T11:39:00Z",
+        },
+      ],
+      draining: false,
+    });
+
+    render(
+      <ConfirmationProvider>
+        <FileUploader />
+      </ConfirmationProvider>
+    );
+
+    expect(await screen.findByText("Extracting 1 Receipt...")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Receipt extraction in progress" })).toBeInTheDocument();
+    expect(screen.getByText("lunch.jpg")).toBeInTheDocument();
+    expect(screen.getByText("Recent Extractions")).toBeInTheDocument();
+    expect(screen.getByText("blurry.pdf")).toBeInTheDocument();
+    expect(screen.getByText("Needs Review")).toBeInTheDocument();
+    expect(screen.getByText(/added to Action Required/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(api.clearRecentExtractions).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("Recent Extractions")).not.toBeInTheDocument();
   });
 });
 

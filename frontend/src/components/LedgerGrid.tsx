@@ -700,7 +700,7 @@ export default function LedgerGrid({
                   </svg>
                   <span className="truncate font-mono tabular-nums">
                     {summary.unlinkedTxCount + summary.unlinkedExpCount} Need Attention (
-                    {summary.unlinkedTxCount} Tx / {summary.unlinkedExpCount} Exp)
+                     {summary.unlinkedExpCount} Exp / {summary.unlinkedTxCount} Tx)
                   </span>
                 </Button>
               ) : (

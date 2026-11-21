@@ -33,8 +33,9 @@ export default function AppSettingsModal({
   onRulesApplied,
 }: AppSettingsModalProps) {
   const { confirm } = useConfirm();
-  const currentPath = settings["DocumentDropboxPath"] || "./document-data";
   const hostHome = settings["HostHomePath"] || "/Users/aj";
+  const defaultDropboxPath = settings["DefaultDocumentDropboxPath"] || `${hostHome}/Documents/document-data`;
+  const currentPath = settings["DocumentDropboxPath"] || defaultDropboxPath;
   const [activeTab, setActiveTab] = useState<'storage' | 'rules'>(initialTab);
   const [folderPath, setFolderPath] = useState(currentPath);
   const [isSaving, setIsSaving] = useState(false);
@@ -93,7 +94,7 @@ export default function AppSettingsModal({
   const getNormalizedTarget = (input: string) => {
     let trimmed = input.trim().replace(/\/+$/, '');
     if (!trimmed || trimmed === '.' || trimmed === './document-data' || trimmed === 'document-data') {
-      return './document-data';
+      return defaultDropboxPath;
     }
     if (trimmed.startsWith('~')) {
       trimmed = trimmed.replace(/^~/, hostHome);
@@ -117,7 +118,7 @@ export default function AppSettingsModal({
     void Promise.resolve().then(() => {
       if (!active) return;
       setActiveTab(initialTab || 'storage');
-      setFolderPath(settings["DocumentDropboxPath"] || "./document-data");
+      setFolderPath(settings["DocumentDropboxPath"] || defaultDropboxPath);
       setCompanyNameInput(settings["CompanyName"] || "Unnamed Company");
       setCompanySaveStatus(null);
       setStatusMessage(null);
@@ -126,7 +127,7 @@ export default function AppSettingsModal({
     return () => {
       active = false;
     };
-  }, [isOpen, settings, initialTab]);
+  }, [isOpen, settings, initialTab, defaultDropboxPath]);
 
   const handleSaveCompany = async () => {
     setIsSavingCompany(true);
@@ -199,7 +200,7 @@ export default function AppSettingsModal({
   };
 
   const handleResetDefault = () => {
-    setFolderPath("./document-data");
+    setFolderPath(defaultDropboxPath);
     setShowBrowser(false);
   };
 
@@ -507,7 +508,7 @@ export default function AppSettingsModal({
                 className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors underline cursor-pointer"
                 onClick={handleResetDefault}
               >
-                Reset to default (./document-data)
+                Reset to default ({defaultDropboxPath})
               </button>
             </div>
           </form>

@@ -154,6 +154,7 @@ export default function ExcludeItemModal({
       onClose={onClose}
       title="Exclude from Books"
       maxWidth="lg"
+      zIndexClassName="z-[115]"
       footer={
         <div className="flex gap-3 justify-end w-full">
           <Button variant="ghost" onClick={onClose}>

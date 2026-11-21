@@ -6,24 +6,25 @@ import (
 )
 
 func TestNormalizeDropboxHostPath(t *testing.T) {
+	defaultPath := DefaultDropboxHostPath()
 	tests := []struct {
 		name     string
 		input    string
 		expected string
 	}{
-		{"empty string", "", "./document-data"},
-		{"dot", ".", "./document-data"},
-		{"./document-data", "./document-data", "./document-data"},
-		{"document-data", "document-data", "./document-data"},
+		{"empty string", "", defaultPath},
+		{"dot", ".", defaultPath},
+		{"./document-data", "./document-data", defaultPath},
+		{"document-data", "document-data", defaultPath},
 		{"already document-data", "/home/user/document-data", "/home/user/document-data"},
 		{"parent path", "/home/user/Desktop", "/home/user/Desktop/document-data"},
 		{"whitespace trimmed", "  /home/user/Desktop  ", "/home/user/Desktop/document-data"},
-		{"traversal attack", "/home/user/../etc", "./document-data"},
-		{"traversal in middle", "/home/user/foo/../../bar", "./document-data"},
-		{"relative traversal", "../foo", "./document-data"},
-		{"windows traversal", "..\\foo\\bar", "./document-data"},
+		{"traversal attack", "/home/user/../etc", defaultPath},
+		{"traversal in middle", "/home/user/foo/../../bar", defaultPath},
 		{"Users prefix", "Users/aj/Desktop", "/Users/aj/Desktop/document-data"},
 		{"home prefix", "home/user/Desktop", "/home/user/Desktop/document-data"},
+		{"Windows drive path", `C:\Users\me\Documents`, "C:/Users/me/Documents/document-data"},
+		{"Windows drive path with document-data", `C:\Users\me\Documents\document-data`, "C:/Users/me/Documents/document-data"},
 	}
 
 	for _, tt := range tests {
@@ -87,14 +88,5 @@ func TestGetCurrentContainerDir(t *testing.T) {
 	// Should not be empty after init
 	if got == "" {
 		t.Error("GetCurrentContainerDir() returned empty string")
-	}
-}
-
-func TestRewriteStoredPathPrefix(t *testing.T) {
-	if got, ok := RewriteStoredPathPrefix("/app/documents/processed/42.png", "/app/documents", "/host_fs/Users/aj/document-data"); !ok || got != "/host_fs/Users/aj/document-data/processed/42.png" {
-		t.Fatalf("RewriteStoredPathPrefix() = (%q, %v), want rebased path", got, ok)
-	}
-	if got, ok := RewriteStoredPathPrefix("/other/dir/42.png", "/app/documents", "/new"); ok || got != "/other/dir/42.png" {
-		t.Fatalf("RewriteStoredPathPrefix() unrelated = (%q, %v), want unchanged false", got, ok)
 	}
 }

@@ -1,4 +1,5 @@
 import type {
+  AIStatus,
   ARAgingReport,
   BankRule,
   BankTransaction,
@@ -618,6 +619,14 @@ export interface SystemHealthData {
 
 export function getSystemHealth(): Promise<SystemHealthData> {
   return getJSON<SystemHealthData>("/health", "Failed to fetch system health");
+}
+
+export function getAIStatus(): Promise<AIStatus> {
+  return getJSON<AIStatus>("/ai/status", "Failed to fetch AI status");
+}
+
+export function clearRecentExtractions(): Promise<{ status: string }> {
+  return postJSON<{ status: string }>("/ai/clear-recent", {}, "Failed to clear recent extractions");
 }
 
 export function restoreSystemBackup(

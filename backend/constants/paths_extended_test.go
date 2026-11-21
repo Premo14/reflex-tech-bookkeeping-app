@@ -25,7 +25,7 @@ func TestInit_DefaultPath(t *testing.T) {
 		t.Errorf("expected path ending in 'inbox', got %q", path)
 	}
 	// Reset to defaults
-	SetDropboxLocation("./document-data")
+	SetDropboxLocation(DefaultDropboxHostPath())
 }
 
 // ---- DetectHostHomeDir ----
@@ -106,14 +106,16 @@ func TestNormalizeDropboxHostPath_SlashPrefix(t *testing.T) {
 }
 
 func TestNormalizeDropboxHostPath_ExistingDocumentData(t *testing.T) {
+	defaultPath := DefaultDropboxHostPath()
 	tests := []struct {
 		name     string
 		input    string
 		expected string
 	}{
 		{"already has document-data", "/Users/aj/Desktop/document-data", "/Users/aj/Desktop/document-data"},
-		{"document-data only", "document-data", "./document-data"},
-		{"./document-data only", "./document-data", "./document-data"},
+		{"document-data only", "document-data", defaultPath},
+		{"./document-data only", "./document-data", defaultPath},
+		{"tilde Documents", "~/Documents/document-data", defaultPath},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -664,7 +666,7 @@ func TestCopyFile_DestDirMissing(t *testing.T) {
 
 func TestNormalizeDropboxHostPath_WhitespaceOnly(t *testing.T) {
 	result := NormalizeDropboxHostPath("   ")
-	expected := "./document-data"
+	expected := DefaultDropboxHostPath()
 	if result != expected {
 		t.Errorf("NormalizeDropboxHostPath(\"   \") = %q, want %q", result, expected)
 	}
@@ -818,8 +820,9 @@ func TestSetPaths_EmptyEnv(t *testing.T) {
 	setPaths("")
 
 	hostPath := GetCurrentHostPath()
-	if hostPath != "./document-data" {
-		t.Errorf("setPaths(\"\") hostPath = %q, want %q", hostPath, "./document-data")
+	expected := DefaultDropboxHostPath()
+	if hostPath != expected {
+		t.Errorf("setPaths(\"\") hostPath = %q, want %q", hostPath, expected)
 	}
 }
 
@@ -884,4 +887,3 @@ func TestSafeMove_EXDEVFallbackAndSameFile(t *testing.T) {
 		}
 	}
 }
-

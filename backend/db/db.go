@@ -108,7 +108,7 @@ func InitSchemaAndSeed(database *gorm.DB) {
 
 	// Migration: clean up any items erroneously marked PENDING that do not fall in a closed period,
 	// while preserving open-period receipts flagged for missing amount/date or manual OCR review.
-	const openExpenseWarningClause = "review_status = 'PENDING' AND COALESCE(description, '') NOT LIKE '%[MISSING AMOUNT%' AND COALESCE(description, '') NOT LIKE '%[MISSING DATE%' AND COALESCE(description, '') NOT LIKE '%AI extraction unavailable%'"
+	const openExpenseWarningClause = "review_status = 'PENDING' AND COALESCE(description, '') NOT LIKE '%[MISSING AMOUNT%' AND COALESCE(description, '') NOT LIKE '%[MISSING DATE%' AND COALESCE(description, '') NOT LIKE '%[TOTALS MISMATCH%' AND COALESCE(description, '') NOT LIKE '%AI extraction unavailable%' AND COALESCE(notes, '') NOT LIKE '%TOTALS MISMATCH%'"
 	var closedSetting models.AppSetting
 	if err := DB.Where("key = ?", "BooksClosedDate").First(&closedSetting).Error; err == nil && closedSetting.Value != "" {
 		if closedDate, err := time.Parse("2006-01-02", closedSetting.Value); err == nil {

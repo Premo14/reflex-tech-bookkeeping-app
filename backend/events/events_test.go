@@ -209,12 +209,9 @@ func TestBroadcast_UnsubscribedClientDoesntReceive(t *testing.T) {
 
 func TestHandleSSEStream_TickerPing(t *testing.T) {
 	app := fiber.New()
-	oldDuration := SetSSETickerDuration(50 * time.Millisecond)
-	defer func() {
-		Hub.CloseAll()
-		WaitSSEStreams()
-		SetSSETickerDuration(oldDuration)
-	}()
+	oldDuration := SSETickerDuration
+	SSETickerDuration = 50 * time.Millisecond
+	defer func() { SSETickerDuration = oldDuration }()
 
 	app.Get("/sse", HandleSSEStream)
 
@@ -241,12 +238,9 @@ func TestHandleSSEStream_TickerPing(t *testing.T) {
 
 func TestHandleSSEStream_MessageAndPing(t *testing.T) {
 	app := fiber.New()
-	oldDuration := SetSSETickerDuration(30 * time.Millisecond)
-	defer func() {
-		Hub.CloseAll()
-		WaitSSEStreams()
-		SetSSETickerDuration(oldDuration)
-	}()
+	oldDuration := SSETickerDuration
+	SSETickerDuration = 30 * time.Millisecond
+	defer func() { SSETickerDuration = oldDuration }()
 
 	app.Get("/sse", HandleSSEStream)
 
@@ -294,12 +288,9 @@ func TestHandleSSEStream_ChannelClosePath(t *testing.T) {
 // ---- HandleSSEStream: Fiber request with full headers ----
 
 func TestHandleSSEStream_RequestHeaders(t *testing.T) {
-	oldDuration := SetSSETickerDuration(50 * time.Millisecond)
-	defer func() {
-		Hub.CloseAll()
-		WaitSSEStreams()
-		SetSSETickerDuration(oldDuration)
-	}()
+	oldDuration := SSETickerDuration
+	SSETickerDuration = 50 * time.Millisecond
+	defer func() { SSETickerDuration = oldDuration }()
 
 	app := fiber.New()
 	app.Get("/sse", HandleSSEStream)
@@ -343,13 +334,12 @@ func TestHandleSSEStream_RequestHeaders(t *testing.T) {
 
 func TestHandleSSEStream_PanicRecovery(t *testing.T) {
 	app := fiber.New()
-	oldHook := SetSSEPanicTrigger(func() {
+	oldHook := SSEPanicTrigger
+	SSEPanicTrigger = func() {
 		panic("test sse panic")
-	})
+	}
 	defer func() {
-		Hub.CloseAll()
-		WaitSSEStreams()
-		SetSSEPanicTrigger(oldHook)
+		SSEPanicTrigger = oldHook
 	}()
 
 	app.Get("/sse", HandleSSEStream)

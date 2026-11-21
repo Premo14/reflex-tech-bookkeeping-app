@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useMemo } from "react";
 import { LoadingSpinner } from "./ui/LoadingSpinner";
-import { getSystemHealth } from "../services/api";
+import { AIStatusDisplay } from "./AIStatusDisplay";
+import { useAIStatus } from "../utils/useAIStatus";
 import { addDaysToISODate, formatDateMMDDYYYY } from "../utils/dateUtils";
 
 interface SidebarProps {
@@ -92,23 +93,9 @@ export default function Sidebar({
   const [customExpanded, setCustomExpanded] = useState(false);
   const [isReviewQueueOpen, setIsReviewQueueOpen] = useState(true);
   const [isDateFiltersOpen, setIsDateFiltersOpen] = useState(true);
-  const [aiReady, setAiReady] = useState<boolean | null>(null);
+  const { aiStatus, refreshAIStatus } = useAIStatus();
 
   const totalReviewQueueCount = pendingCount + excludedCount + warningsIgnoredCount + deletedCount;
-
-  useEffect(() => {
-    let active = true;
-    getSystemHealth()
-      .then((health) => {
-        if (active) setAiReady(health.aiEngine?.ready ?? false);
-      })
-      .catch(() => {
-        if (active) setAiReady(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const now = useMemo(() => new Date(), []);
 
@@ -482,18 +469,49 @@ export default function Sidebar({
           )}
         </div>
 
-        {/* SETTINGS FOOTER: COMPANY NAME & SETTINGS ICON INLINE */}
-        <div className="p-3 border-t border-white/10 bg-[#08080a] shrink-0 flex items-center justify-between text-xs">
-          <div className="min-w-0 pr-2">
+        {/* SETTINGS FOOTER: COMPANY NAME, SETTINGS ICON & LOCAL AI PROGRESS */}
+        <div className="p-3 border-t border-white/10 bg-[#08080a] shrink-0 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between">
+            <div className="min-w-0 pr-2">
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title="Click to edit company name in Settings"
+                className="group flex items-center gap-1.5 font-semibold text-zinc-200 hover:text-emerald-300 text-xs max-w-[165px] cursor-pointer transition-colors text-left"
+              >
+                <span className="truncate">{companyName || "Unnamed Company"}</span>
+                <svg
+                  className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"
+                  />
+                </svg>
+              </button>
+              <div className="text-[10px] text-emerald-400 flex items-center gap-1 font-mono tabular-nums">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                <span>
+                  {booksClosedDate
+                    ? `Books Closed thru ${formatDateMMDDYYYY(booksClosedDate)}`
+                    : "Books Open (2026)"}
+                </span>
+              </div>
+            </div>
             <button
               type="button"
               onClick={onOpenSettings}
-              title="Click to edit company name in Settings"
-              className="group flex items-center gap-1.5 font-semibold text-zinc-200 hover:text-emerald-300 text-xs max-w-[165px] cursor-pointer transition-colors text-left"
+              className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition-all shrink-0 cursor-pointer border border-transparent hover:border-emerald-500/30 touch-glow-emerald"
+              title="Settings, Storage & Company Profile"
+              aria-label="Open settings"
             >
-              <span className="truncate">{companyName || "Unnamed Company"}</span>
               <svg
-                className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                className="w-4 h-4 text-zinc-400 group-hover:text-white transition-colors"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -502,56 +520,18 @@ export default function Sidebar({
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   strokeWidth="2"
-                  d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"
+                  d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37.996.608 2.296.07 2.572-1.065z"
+                />
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
                 />
               </svg>
             </button>
-            <div className="text-[10px] text-emerald-400 flex items-center gap-1 font-mono tabular-nums">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              <span>
-                {booksClosedDate
-                  ? `Books Closed thru ${formatDateMMDDYYYY(booksClosedDate)}`
-                  : "Books Open (2026)"}
-              </span>
-            </div>
-            {aiReady !== null && (
-              <div className="text-[9px] text-zinc-400 flex items-center gap-1 font-mono mt-0.5">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    aiReady ? "bg-emerald-400" : "bg-amber-400 motion-safe:animate-pulse"
-                  }`}
-                />
-                <span>{aiReady ? "Local AI: Ready" : "Private AI: Initializing..."}</span>
-              </div>
-            )}
           </div>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="p-1.5 rounded-lg hover:bg-white/10 text-zinc-400 hover:text-white transition-all shrink-0 cursor-pointer border border-transparent hover:border-emerald-500/30 touch-glow-emerald"
-            title="Settings, Storage & Company Profile"
-            aria-label="Open settings"
-          >
-            <svg
-              className="w-4 h-4 text-zinc-400 group-hover:text-white transition-colors"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37.996.608 2.296.07 2.572-1.065z"
-              />
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="2"
-                d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-              />
-            </svg>
-          </button>
+          <AIStatusDisplay aiStatus={aiStatus} variant="sidebar" onRefresh={() => void refreshAIStatus()} />
         </div>
       </aside>
     </>

@@ -11,9 +11,11 @@ interface UploadModalProps {
 export default function UploadModal({ isOpen, suspended = false, onClose, onUploadSuccess }: UploadModalProps) {
   return (
     <Modal isOpen={isOpen} suspended={suspended} onClose={onClose} title="Upload Files" maxWidth="lg">
-      <FileUploader onUploadSuccess={() => {
+      <FileUploader onUploadSuccess={(result) => {
         onUploadSuccess();
-        onClose();
+        if (!result?.queuedOnly) {
+          onClose();
+        }
       }} />
     </Modal>
   );

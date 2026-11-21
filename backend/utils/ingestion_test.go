@@ -416,12 +416,10 @@ func TestParseExtractedTimestamp_Unparseable(t *testing.T) {
 		"13/32/2024", "00/01/2024", "not a date at all!!!", "2024-13-01",
 	}
 
-	now := time.Now().UTC()
 	for _, input := range invalidInputs {
-		result := ParseExtractedTimestamp(input)
-		diff := result.Sub(now)
-		if diff < -time.Minute || diff > time.Minute {
-			t.Errorf("ParseExtractedTimestamp(%q) = %v, expected fallback to current time", input, result.Format("2006-01-02"))
+		result, ok := ParseExtractedTimestampStrict(input)
+		if ok || !result.IsZero() {
+			t.Errorf("ParseExtractedTimestampStrict(%q) = (%v, %v), expected (zero, false)", input, result, ok)
 		}
 	}
 }

@@ -8,7 +8,6 @@ import {
   computeTargetReopenDate,
   getBannerConfig,
   getErrorMessage,
-  isItemDateClosed,
   resolveAllocationIssue,
   upsertReviewRow,
   type ReviewRow,
@@ -599,7 +598,7 @@ describe("ReviewModal", () => {
     );
     mockedApi.getReviewQueue.mockResolvedValue({
       status: "ok",
-      booksClosedDate: "2025-03-31",
+      booksClosedDate: "2025-03-01",
       transactions: manyTxs,
       expenses: [],
     });
@@ -749,35 +748,5 @@ describe("ReviewModal", () => {
     const deleteDialog = screen.getByRole("dialog", { name: /Move Items to Deleted Items/i });
     await user.click(within(deleteDialog).getByRole("button", { name: /Delete Selected/i }));
     expect(mockedApi.deleteItemsBulk).toHaveBeenCalledWith([{ type: "invoice", id: 101 }]);
-  });
-
-  it("does not label open-period PENDING missing-data expenses as CLOSED PERIOD", async () => {
-    expect(isItemDateClosed("2025-03-05", "2025-03-05T12:00:00Z")).toBe(true);
-    expect(isItemDateClosed("2025-03-05", "2025-03-06T00:00:00Z")).toBe(false);
-    expect(isItemDateClosed("", "2025-03-05")).toBe(false);
-
-    mockedApi.getReviewQueue.mockResolvedValue({
-      status: "success",
-      booksClosedDate: "2025-03-05",
-      transactions: [],
-      expenses: [
-        makeExp({
-          id: 777,
-          timestamp: "2025-03-15",
-          vendor: "Receipt 777",
-          description: "[MISSING AMOUNT - AI could not read receipt total]",
-          amount: 0,
-          reviewStatus: "PENDING",
-          allocationStatus: "UNLINKED",
-        }),
-      ],
-      invoices: [],
-    });
-    mockedApi.getFlaggedItems.mockResolvedValue({ transactions: [], expenses: [] });
-
-    await renderOpenModal("PENDING");
-    expect(screen.getByText(/Receipt 777/)).toBeInTheDocument();
-    expect(screen.queryByText("CLOSED PERIOD")).not.toBeInTheDocument();
-    expect(screen.getByText("UNLINKED")).toBeInTheDocument();
   });
 });

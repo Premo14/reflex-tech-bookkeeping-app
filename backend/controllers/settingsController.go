@@ -20,13 +20,13 @@ import (
 // allowedSettingsKeys defines the set of settings that can be updated via UpdateSettings.
 // This prevents accidental or malicious overwrites of internal/unknown keys.
 var allowedSettingsKeys = map[string]bool{
-	"CompanyDefaultName":       true,
-	"DocumentDropboxPath":      true,
-	"BooksClosedDate":          true,
-	"HostHomePath":             true,
-	"CompanyName":              true,
-	"Currency":                 true,
-	"FiscalYearStart":          true,
+	"CompanyDefaultName":  true,
+	"DocumentDropboxPath": true,
+	"BooksClosedDate":     true,
+	"HostHomePath":        true,
+	"CompanyName":         true,
+	"Currency":            true,
+	"FiscalYearStart":     true,
 }
 
 // GetSettings retrieves all global settings.
@@ -63,11 +63,13 @@ func GetSettings(c fiber.Ctx) error {
 		settingsMap["EarliestDate"] = earliest.Format("2006-01-02")
 	}
 
-	// Ensure DocumentDropboxPath and HostHomePath are present
-	if _, ok := settingsMap["DocumentDropboxPath"]; !ok || settingsMap["DocumentDropboxPath"] == "" {
+	// Ensure DocumentDropboxPath, DefaultDocumentDropboxPath, and HostHomePath are present.
+	// Normalize legacy "./document-data" DB values to the user's Documents folder path.
+	if val, ok := settingsMap["DocumentDropboxPath"]; !ok || val == "" || val == "." || val == "./document-data" || val == "document-data" {
 		settingsMap["DocumentDropboxPath"] = constants.GetCurrentHostPath()
 	}
 	settingsMap["HostHomePath"] = constants.DetectHostHomeDir()
+	settingsMap["DefaultDocumentDropboxPath"] = constants.DefaultDropboxHostPath()
 
 	return c.JSON(settingsMap)
 }
@@ -241,20 +243,20 @@ func GetAuditLogs(c fiber.Ctx) error {
 
 // ClosePreflight describes whether the books can be closed through a given date.
 type ClosePreflight struct {
-	Date                string      `json:"date"`
-	CanClose            bool        `json:"canClose"`
-	UnlinkedTxCount     int64       `json:"unlinkedTxCount"`
-	UnlinkedExpCount    int64       `json:"unlinkedExpCount"`
-	PendingCount        int64       `json:"pendingCount"`
-	UnlinkedTxSamples   []GroupItem `json:"unlinkedTxSamples"`
-	UnlinkedExpSamples  []GroupItem `json:"unlinkedExpSamples"`
-	EarliestBlockerDate string      `json:"earliestBlockerDate"`
+	Date                  string       `json:"date"`
+	CanClose              bool         `json:"canClose"`
+	UnlinkedTxCount       int64        `json:"unlinkedTxCount"`
+	UnlinkedExpCount      int64        `json:"unlinkedExpCount"`
+	PendingCount          int64        `json:"pendingCount"`
+	UnlinkedTxSamples     []GroupItem  `json:"unlinkedTxSamples"`
+	UnlinkedExpSamples    []GroupItem  `json:"unlinkedExpSamples"`
+	EarliestBlockerDate   string       `json:"earliestBlockerDate"`
 	ExcludedTxCount       int64        `json:"excludedTxCount"`
 	ExcludedExpCount      int64        `json:"excludedExpCount"`
 	ExcludedTxTotal       models.Money `json:"excludedTxTotal"`
 	ExcludedExpTotal      models.Money `json:"excludedExpTotal"`
 	UncategorizedTxCount  int64        `json:"uncategorizedTxCount"`
-	UncategorizedExpCount int64       `json:"uncategorizedExpCount"`
+	UncategorizedExpCount int64        `json:"uncategorizedExpCount"`
 }
 
 const unresolvedCondition = "(review_status IS NULL OR review_status = '' OR review_status = 'APPROVED') AND (allocation_status IS NULL OR allocation_status != 'BALANCED')"

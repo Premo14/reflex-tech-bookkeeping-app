@@ -53,7 +53,7 @@ var defaultAccounts = []seedEntry{
 	{Code: "5030", Name: "Utilities", Type: "EXPENSE", Description: "Electricity, water, internet, etc.", ScheduleCLine: "Line 25 - Utilities"},
 	{Code: "5040", Name: "Repairs & Maintenance", Type: "EXPENSE", Description: "Building, computer, and equipment repairs", ScheduleCLine: "Line 21 - Repairs and maintenance"},
 	{Code: "5050", Name: "Office Supplies", Type: "EXPENSE", Description: "Stationery, printer supplies, and office materials", ScheduleCLine: "Line 18 - Office expense"},
-	{Code: "5060", Name: "Supplies & Materials", Type: "EXPENSE", Description: "Operational supplies, shipping, packaging, and non-inventory goods", ScheduleCLine: "Line 22 - Supplies"},
+	{Code: "5060", Name: "Supplies & Materials", Type: "EXPENSE", Description: "Business operational supplies, shipping boxes, packaging tape, and workshop/job materials", ScheduleCLine: "Line 22 - Supplies"},
 	{Code: "5070", Name: "Home Office Expenses", Type: "EXPENSE", Description: "Simplified or actual home office business deduction (IRC § 280A)", ScheduleCLine: "Line 30 - Expenses for business use of your home"},
 	{Code: "5080", Name: "Insurance", Type: "EXPENSE", Description: "Business insurance premiums", ScheduleCLine: "Line 15 - Insurance (other than health)"},
 	{Code: "5090", Name: "Meals & Entertainment", Type: "EXPENSE", Description: "Client meals and business entertainment", ScheduleCLine: "Line 24b - Deductible meals (50%)"},
@@ -104,6 +104,9 @@ func SeedChartOfAccounts() {
 			if !existing.IsDefault {
 				updates["is_default"] = true
 			}
+			if existing.Code == "5060" && existing.Description != entry.Description {
+				updates["description"] = entry.Description
+			}
 			if len(updates) > 0 {
 				DB.Model(&existing).Updates(updates)
 			}
@@ -142,25 +145,6 @@ var defaultBankRules = []defaultBankRuleEntry{
 	{Name: "Woodcraft", RenamedVendor: "Woodcraft", AccountCode: "5060", Keywords: []string{"woodcraft", "woodcraft supply", "woodcraft.com"}},
 	{Name: "Global Industrial", RenamedVendor: "Global Industrial", AccountCode: "5060", Keywords: []string{"global industrial", "globalequipment", "systemax"}},
 	{Name: "Build.com", RenamedVendor: "Build.com", AccountCode: "5060", Keywords: []string{"build.com", "build with ferguson"}},
-
-	// ── 2. Major Retailers, Supercenters & Wholesale Clubs (5060 Supplies) ────
-	{Name: "Walmart", RenamedVendor: "Walmart", AccountCode: "5060", Keywords: []string{"wal-mart", "walmart", "wm supercenter", "wmt store", "wmt.com", "walmart.com", "wal-mart #"}},
-	{Name: "Target", RenamedVendor: "Target", AccountCode: "5060", Keywords: []string{"target.com", "target t-", "tgt store", "target corp", "target", "target super"}},
-	{Name: "Costco", RenamedVendor: "Costco", AccountCode: "5060", Keywords: []string{"costco whse", "costco wholesale", "costco.com", "costco", "costco gas"}},
-	{Name: "Sam's Club", RenamedVendor: "Sam's Club", AccountCode: "5060", Keywords: []string{"sam's club", "sams club", "samsclub", "samsclub.com", "sam's club #"}},
-	{Name: "BJ's Wholesale Club", RenamedVendor: "BJ's Wholesale Club", AccountCode: "5060", Keywords: []string{"bj's wholesale", "bjs wholesale", "bjs club", "bjs.com"}},
-	{Name: "Walgreens", RenamedVendor: "Walgreens", AccountCode: "5060", Keywords: []string{"walgreens", "walgreen", "walgreen co"}},
-	{Name: "CVS Pharmacy", RenamedVendor: "CVS", AccountCode: "5060", Keywords: []string{"cvs/pharmacy", "cvs pharmacy", "cvs", "cvs store"}},
-	{Name: "Dollar General", RenamedVendor: "Dollar General", AccountCode: "5060", Keywords: []string{"dollar general", "dg retail", "dollar-general"}},
-	{Name: "Dollar Tree", RenamedVendor: "Dollar Tree", AccountCode: "5060", Keywords: []string{"dollar tree", "family dollar", "dollartree.com"}},
-	{Name: "Kroger", RenamedVendor: "Kroger", AccountCode: "5060", Keywords: []string{"kroger"}},
-	{Name: "ALDI", RenamedVendor: "ALDI", AccountCode: "5060", Keywords: []string{"aldi"}},
-	{Name: "Trader Joe's", RenamedVendor: "Trader Joe's", AccountCode: "5060", Keywords: []string{"trader joe's", "trader joes"}},
-	{Name: "Whole Foods", RenamedVendor: "Whole Foods", AccountCode: "5060", Keywords: []string{"whole foods", "wholefoods"}},
-	{Name: "Publix", RenamedVendor: "Publix", AccountCode: "5060", Keywords: []string{"publix"}},
-	{Name: "Wegmans", RenamedVendor: "Wegmans", AccountCode: "5060", Keywords: []string{"wegmans"}},
-	{Name: "H-E-B", RenamedVendor: "H-E-B", AccountCode: "5060", Keywords: []string{"h-e-b", "heb grocery"}},
-	{Name: "Meijer", RenamedVendor: "Meijer", AccountCode: "5060", Keywords: []string{"meijer"}},
 
 	// ── 3. Office Supplies, Packaging, Shipping & Electronics (5050 Office) ───
 	{Name: "Amazon", RenamedVendor: "Amazon", AccountCode: "5050", Keywords: []string{"amzn", "amazon.com", "amazon prime", "amazon mktp", "amazon retail", "amzn mktp"}},
@@ -389,8 +373,15 @@ func SeedDefaultBankRules() {
 		return
 	}
 
-	// 1. Clean up legacy duplicate if present
-	DB.Where("name = ?", "McDonalds Fast Food").Delete(&models.BankRule{})
+	// 1. Clean up legacy duplicate and multi-category grocery/supercenter rules that previously
+	// forced groceries and general merchandise into 5060 (Supplies & Materials).
+	legacyRules := []string{
+		"McDonalds Fast Food",
+		"Walmart", "Target", "Costco", "Sam's Club", "BJ's Wholesale Club",
+		"Walgreens", "CVS Pharmacy", "Dollar General", "Dollar Tree",
+		"Kroger", "ALDI", "Trader Joe's", "Whole Foods", "Publix", "Wegmans", "H-E-B", "Meijer",
+	}
+	DB.Where("name IN ?", legacyRules).Delete(&models.BankRule{})
 
 	var accounts []models.ChartAccount
 	if err := DB.Find(&accounts).Error; err != nil {
@@ -404,6 +395,7 @@ func SeedDefaultBankRules() {
 	}
 
 	seeded := 0
+	updated := 0
 	for idx, entry := range defaultBankRules {
 		targetAccountID, ok := codeToID[entry.AccountCode]
 		var catIDPtr *uint
@@ -429,7 +421,14 @@ func SeedDefaultBankRules() {
 
 		var existing models.BankRule
 		if err := DB.Where("name = ?", entry.Name).First(&existing).Error; err == nil {
-			// Preserve user customizations on existing rules across restarts.
+			// Update default rule priority and aliases to reflect business priority
+			DB.Model(&existing).Updates(map[string]interface{}{
+				"priority":            priority,
+				"conditions_json":     string(condsJSON),
+				"renamed_vendor":      entry.RenamedVendor,
+				"category_account_id": catIDPtr,
+			})
+			updated++
 			continue
 		}
 
@@ -451,7 +450,7 @@ func SeedDefaultBankRules() {
 		}
 	}
 
-	if seeded > 0 {
-		log.Printf("Seeded %d new default rules.\n", seeded)
+	if seeded > 0 || updated > 0 {
+		log.Printf("Seeded %d new rules, updated %d default rules.\n", seeded, updated)
 	}
 }
