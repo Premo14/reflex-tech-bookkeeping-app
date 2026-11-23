@@ -349,7 +349,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       await user.click(screen.getByRole("button", { name: /Receipts/ }));
       expect(await screen.findByRole("button", { name: /Photos/ })).toBeInTheDocument();
 
-      await user.click(screen.getByRole("button", { name: /⬆ Up/i }));
+      await user.click(screen.getByRole("button", { name: "Up" }));
       expect(mockedApi.browseHostDirectories).toHaveBeenCalledWith("/Users");
 
       await user.click(screen.getByRole("button", { name: "Select This Folder" }));

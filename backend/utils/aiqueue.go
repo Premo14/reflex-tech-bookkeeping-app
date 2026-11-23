@@ -334,7 +334,7 @@ func EnqueueForAI(path string) {
 	}
 	aiState.queue = append(aiState.queue, aiQueueEntry{path: path, name: name, queuedAt: time.Now()})
 	aiState.mu.Unlock()
-	log.Printf("🕒 Queued receipt %q (%d waiting).", name, GetAIStatus().Queued)
+	log.Printf("Queued receipt %q (%d waiting).", name, GetAIStatus().Queued)
 	aiState.notify(true)
 }
 
@@ -755,7 +755,7 @@ func (t *aiTracker) poll(ctx context.Context) {
 		go t.pullMissing(ctx, base)
 	}
 	if becameReady {
-		log.Println("✅ Local AI is ready; processing queued receipts.")
+		log.Println("Local AI is ready; processing queued receipts.")
 		t.notify(true)
 		go drainAIQueue()
 		return
@@ -796,7 +796,7 @@ func (t *aiTracker) pullMissing(ctx context.Context, base string) {
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("⚠️ Pulling model %s failed: %v (will retry)", m.state.Name, err)
+			log.Printf("Pulling model %s failed: %v (will retry)", m.state.Name, err)
 			t.mu.Lock()
 			t.lastError = fmt.Sprintf("Downloading %s failed: %v", m.state.Name, err)
 			t.nextPullAt = time.Now().Add(aiPullRetryBackoff)

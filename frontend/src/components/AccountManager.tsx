@@ -398,7 +398,7 @@ export default function AccountManager({ isOpen, suspended = false, onClose, acc
                               )}
                               {acc.scheduleCLine && (
                                 <span className="text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/20 px-1.5 py-0.2 rounded font-medium truncate max-w-44" title={`IRS Schedule C: ${acc.scheduleCLine}`}>
-                                  📋 {acc.scheduleCLine.split("-")[0].trim()}
+                                  {acc.scheduleCLine.split("-")[0].trim()}
                                 </span>
                               )}
                               {!acc.active && (

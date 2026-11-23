@@ -607,7 +607,7 @@ func callOllama(reqBody OllamaRequest) (string, error) {
 func writeValidatedAIResponse(ctx *fasthttp.RequestCtx, response, label string, categories []CategoryItem, sourceImagePath string) {
 	validJSON, err := ValidateOllamaJSON(response)
 	if err != nil {
-		log.Printf("⚠️ %s model returned invalid JSON: %v", label, err)
+		log.Printf("%s model returned invalid JSON: %v", label, err)
 		ctx.Error(fmt.Sprintf("%s model returned invalid JSON — please review the receipt manually", label), fasthttp.StatusInternalServerError)
 		return
 	}
@@ -632,7 +632,7 @@ func writeValidatedAIResponse(ctx *fasthttp.RequestCtx, response, label string, 
 				ext = MergePass2Verification(ext, pass2Ext)
 				payload, _ = VerifyAndBuildPayload(ext, categories)
 			} else {
-				log.Printf("⚠️ Pass 2 verification skipped/failed: %v", p2Err)
+				log.Printf("Pass 2 verification skipped/failed: %v", p2Err)
 			}
 		}
 		if hasNewKey && len(categories) > 0 && len(purchasedItems(ext.Items)) > 0 {
@@ -640,7 +640,7 @@ func writeValidatedAIResponse(ctx *fasthttp.RequestCtx, response, label string, 
 				ext.CategoryCode = catCode
 				payload, _ = VerifyAndBuildPayload(ext, categories)
 			} else {
-				log.Printf("⚠️ Category classification skipped/failed: %v", cErr)
+				log.Printf("Category classification skipped/failed: %v", cErr)
 			}
 		}
 		if out, mErr := json.Marshal(payload); mErr == nil {
@@ -729,7 +729,7 @@ func parseCategoriesFormField(raw string) []CategoryItem {
 	}
 	var cats []CategoryItem
 	if err := json.Unmarshal([]byte(raw), &cats); err != nil {
-		log.Printf("⚠️ Failed to unmarshal categories form field: %v", err)
+		log.Printf("Failed to unmarshal categories form field: %v", err)
 		return nil
 	}
 	return cats
@@ -783,11 +783,11 @@ func process(ctx *fasthttp.RequestCtx) {
 		// Check if pdftotext produced enough meaningful content
 		if countAlphanum(extracted) < 20 {
 			// pdftotext produced too little text — render pages and try vision model fallback
-			log.Printf("⚠️ PDF pdftotext produced only %d alphanum chars, falling back to vision model", countAlphanum(extracted))
+			log.Printf("PDF pdftotext produced only %d alphanum chars, falling back to vision model", countAlphanum(extracted))
 
 			pages, err := convertPDFToImages(pdfName, baseFileName)
 			if err != nil {
-				log.Printf("⚠️ PDF conversion failed: %v", err)
+				log.Printf("PDF conversion failed: %v", err)
 				ctx.Error(fmt.Sprintf("PDF conversion failed: %v", err), fasthttp.StatusInternalServerError)
 				return
 			}
@@ -810,12 +810,12 @@ func process(ctx *fasthttp.RequestCtx) {
 				resized := baseFileName + fmt.Sprintf("-p%d.jpg", i)
 				defer os.Remove(resized)
 				if err := resizeImage(p, resized); err != nil {
-					log.Printf("⚠️ PDF page %d resize failed: %v", i+1, err)
+					log.Printf("PDF page %d resize failed: %v", i+1, err)
 					continue
 				}
 				data, readErr := os.ReadFile(resized)
 				if readErr != nil {
-					log.Printf("⚠️ PDF page %d read failed: %v", i+1, readErr)
+					log.Printf("PDF page %d read failed: %v", i+1, readErr)
 					continue
 				}
 				images = append(images, base64.StdEncoding.EncodeToString(data))
@@ -889,7 +889,7 @@ func process(ctx *fasthttp.RequestCtx) {
 
 		resizedName := baseFileName + "_resized.jpg"
 		if err := resizeImage(imgName, resizedName); err != nil {
-			log.Printf("⚠️ Image resize failed: %v", err)
+			log.Printf("Image resize failed: %v", err)
 			ctx.Error(fmt.Sprintf("Image resize failed: %v", err), fasthttp.StatusInternalServerError)
 			return
 		}

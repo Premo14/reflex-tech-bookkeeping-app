@@ -37,12 +37,12 @@ export function AllocationProgressBar({
         </div>
         {remainingCents > 0 && (
           <p className="text-amber-400 text-xs font-medium font-mono tabular-nums">
-            ⚠️ {formatCents(remainingCents)} remaining to allocate.
+            {formatCents(remainingCents)} remaining to allocate.
           </p>
         )}
         {remainingCents < 0 && (
           <p className="text-red-400 text-xs font-medium font-mono tabular-nums">
-            🚨 Over-allocated by {formatCents(Math.abs(remainingCents))}.
+            Over-allocated by {formatCents(Math.abs(remainingCents))}.
           </p>
         )}
       </div>

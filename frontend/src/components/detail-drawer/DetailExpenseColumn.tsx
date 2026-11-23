@@ -744,7 +744,7 @@ export function DetailExpenseColumn({
                     className="text-amber-300 border-amber-500/30 hover:bg-amber-500/10 font-medium text-xs touch-glow-amber"
                     title="Split receipt into multiple items (e.g. personal vs business)"
                   >
-                    ✂ Split Receipt
+                    Split Receipt
                   </Button>
                   <Button variant="ghost" size="sm" onClick={onStartEditExpense} className="text-emerald-400 touch-glow-emerald">
                     Edit

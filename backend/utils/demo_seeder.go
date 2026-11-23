@@ -473,7 +473,7 @@ func SeedDemoDataset() (DemoDatasetStatus, error) {
 			AccountLabel: catLabel,
 		})
 		if err != nil {
-			log.Printf("⚠️ Failed creating demo receipt PNG: %v", err)
+			log.Printf("Failed creating demo receipt PNG: %v", err)
 			return
 		}
 		rec.DocumentURI = path
@@ -1014,6 +1014,6 @@ func SeedDemoDataset() (DemoDatasetStatus, error) {
 	// Final recompute of all allocation statuses
 	UpdateAllocationStatuses()
 
-	log.Println("✅ Rich Jan–Nov 2026 demo dataset seeded successfully!")
+	log.Println("Rich Jan–Nov 2026 demo dataset seeded successfully!")
 	return GetDemoDatasetStatus()
 }

@@ -136,7 +136,7 @@ func debounceEvent(filePath string, delay time.Duration) {
 
 		// Verify file is stable before dispatching OCR work
 		if !isFileStable(filePath) {
-			log.Printf("⚠️ File '%s' is not stable (may still be writing), skipping.\n", filePath)
+			log.Printf("File '%s' is not stable (may still be writing), skipping.\n", filePath)
 			return
 		}
 
@@ -174,7 +174,7 @@ func debounceEvent(filePath string, delay time.Duration) {
 
 		// Acquire in-flight lock to prevent concurrent processing
 		if !acquireInFlight(filePath) {
-			log.Printf("⚠️ File '%s' already in-flight, skipping duplicate.\n", filePath)
+			log.Printf("File '%s' already in-flight, skipping duplicate.\n", filePath)
 			return
 		}
 
@@ -391,7 +391,7 @@ func processExistingFilesSweep(inboxPath string) error {
 		}
 		if err := processFile(filePath); err != nil {
 			if !errors.Is(err, ErrQueuedForAI) {
-				log.Printf("⚠️ Periodic sweep failed on %s: %v\n", filePath, err)
+				log.Printf("Periodic sweep failed on %s: %v\n", filePath, err)
 			}
 		} else {
 			anyProcessed = true

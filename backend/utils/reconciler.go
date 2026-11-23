@@ -352,11 +352,11 @@ func RunInvoiceReconciliation() {
 			if isMerchantFee {
 				tx.Notes = fmt.Sprintf("Payment for Invoice %s (%s) [Net of $%.2f merchant fee]",
 					inv.InvoiceNumber, inv.ClientName, feeDollars)
-				log.Printf("✅ Inflow Reconciler: auto-matched merchant deposit $%.2f to Invoice %s ($%.2f fee deducted)",
+				log.Printf("Inflow Reconciler: auto-matched merchant deposit $%.2f to Invoice %s ($%.2f fee deducted)",
 					tx.Amount.Dollars(), inv.InvoiceNumber, feeDollars)
 			} else {
 				tx.Notes = fmt.Sprintf("Payment for Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName)
-				log.Printf("✅ Inflow Reconciler: auto-matched deposit $%.2f (%s) to Invoice %s (%s)",
+				log.Printf("Inflow Reconciler: auto-matched deposit $%.2f (%s) to Invoice %s (%s)",
 					tx.Amount.Dollars(), tx.Description, inv.InvoiceNumber, inv.ClientName)
 			}
 			db.DB.Save(tx)

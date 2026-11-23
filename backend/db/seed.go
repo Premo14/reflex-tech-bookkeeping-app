@@ -385,7 +385,7 @@ func SeedDefaultBankRules() {
 
 	var accounts []models.ChartAccount
 	if err := DB.Find(&accounts).Error; err != nil {
-		log.Printf("⚠️ SeedDefaultBankRules: failed to load accounts: %v\n", err)
+		log.Printf("SeedDefaultBankRules: failed to load accounts: %v\n", err)
 		return
 	}
 

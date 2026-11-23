@@ -238,7 +238,7 @@ func resolveOrCreateChartAccount(accountID, _ /* bankID */, accountType, institu
 
 	// Guard against nil DB — if DB is unavailable, return nil (graceful degradation)
 	if db.DB == nil {
-		log.Printf("⚠️ resolveOrCreateChartAccount: DB is nil, cannot resolve account for %s\n", accountID)
+		log.Printf("resolveOrCreateChartAccount: DB is nil, cannot resolve account for %s\n", accountID)
 		return nil
 	}
 

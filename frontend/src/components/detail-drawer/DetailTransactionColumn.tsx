@@ -185,7 +185,7 @@ export function DetailTransactionColumn({
                 className="text-[11px]! py-0.5! px-2! text-indigo-400 hover:text-indigo-300 font-medium touch-glow-indigo"
                 title="Create an automated rule for this merchant"
               >
-                ⚡ Create Rule
+                Create Rule
               </Button>
             )}
           </div>

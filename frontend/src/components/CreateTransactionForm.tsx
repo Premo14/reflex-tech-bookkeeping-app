@@ -122,8 +122,8 @@ export default function CreateTransactionForm({
           }`}
         >
           {isOutgoingTx
-            ? "⬇ Outgoing transaction — automatically recorded as negative"
-            : "⬆ Incoming transaction — automatically recorded as positive"}
+            ? "Outgoing transaction — automatically recorded as negative"
+            : "Incoming transaction — automatically recorded as positive"}
         </p>
       </div>
 

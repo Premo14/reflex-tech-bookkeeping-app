@@ -100,7 +100,7 @@ func cleanCSVAmount(s string) (float64, error) {
 func ParseCsvStatement(filePath string) {
 	f, err := os.Open(filePath)
 	if err != nil {
-		log.Printf("⚠️ CSV Import: cannot open file %s: %v", filePath, err)
+		log.Printf("CSV Import: cannot open file %s: %v", filePath, err)
 		return
 	}
 	defer f.Close()
@@ -111,12 +111,12 @@ func ParseCsvStatement(filePath string) {
 
 	rows, err := reader.ReadAll()
 	if err != nil && err != io.EOF {
-		log.Printf("⚠️ CSV Import: failed to read CSV rows: %v", err)
+		log.Printf("CSV Import: failed to read CSV rows: %v", err)
 		return
 	}
 
 	if len(rows) < 2 {
-		log.Printf("⚠️ CSV Import: file has fewer than 2 rows (no data)")
+		log.Printf("CSV Import: file has fewer than 2 rows (no data)")
 		return
 	}
 
@@ -169,7 +169,7 @@ func ParseCsvStatement(filePath string) {
 	}
 
 	if headerIdx == -1 {
-		log.Printf("⚠️ CSV Import: could not detect required bank statement headers (Date, Description, Amount) in %s", filePath)
+		log.Printf("CSV Import: could not detect required bank statement headers (Date, Description, Amount) in %s", filePath)
 		return
 	}
 
@@ -324,7 +324,7 @@ func ParseCsvStatement(filePath string) {
 	}
 
 	if len(parsedTransactions) == 0 {
-		log.Printf("⚠️ CSV Import: no valid transactions extracted from %s", filePath)
+		log.Printf("CSV Import: no valid transactions extracted from %s", filePath)
 		return
 	}
 
@@ -339,7 +339,7 @@ func ParseCsvStatement(filePath string) {
 	}
 
 	if err := db.DB.Create(&bankStatement).Error; err != nil {
-		log.Printf("⚠️ CSV Import: failed to create BankStatement record: %v", err)
+		log.Printf("CSV Import: failed to create BankStatement record: %v", err)
 		return
 	}
 
@@ -368,13 +368,13 @@ func ParseCsvStatement(filePath string) {
 	}).Create(&parsedTransactions)
 
 	if res.Error != nil {
-		log.Printf("⚠️ CSV Import: error saving transactions: %v", res.Error)
+		log.Printf("CSV Import: error saving transactions: %v", res.Error)
 		return
 	}
 
 	newCount := res.RowsAffected
 	dupCount := int64(len(parsedTransactions)) - newCount
-	log.Printf("✅ CSV Import: successfully processed %d transactions (%d new, %d duplicates skipped) from %s into ChartAccount %v",
+	log.Printf("CSV Import: successfully processed %d transactions (%d new, %d duplicates skipped) from %s into ChartAccount %v",
 		len(parsedTransactions), newCount, dupCount, baseName, chartAccountID)
 
 	// Trigger real-time live events and auto-reconciliation

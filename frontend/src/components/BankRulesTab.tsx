@@ -543,7 +543,7 @@ export default function BankRulesTab({
         <div className="surface-glass p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 space-y-2 mb-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-indigo-300 flex items-center gap-1.5">
-              <span aria-hidden="true">💡</span> Smart Rule Suggestions ({suggestions.length})
+              <span aria-hidden="true"></span> Smart Rule Suggestions ({suggestions.length})
             </span>
             <span className="text-[11px] text-zinc-400">
               Detected recurring categorizations
@@ -594,7 +594,7 @@ export default function BankRulesTab({
       {!isEditing && rules.length > 0 && (
         <div className="flex items-center justify-between text-xs text-zinc-400 bg-zinc-950/50 border border-white/5 rounded-lg px-3 py-2 gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-emerald-400 font-semibold shrink-0">⚡ Always Automated:</span>
+            <span className="text-emerald-400 font-semibold shrink-0">Always Automated:</span>
             <span className="truncate">Active rules evaluate automatically on every bank feed, receipt upload, and manual entry.</span>
           </div>
           <div className="text-[11px] text-zinc-500 shrink-0 hidden sm:flex items-center gap-1">
@@ -640,7 +640,7 @@ export default function BankRulesTab({
             </div>
           ) : rules.length === 0 ? (
             <div className="p-8 text-center rounded-xl bg-zinc-900/50 border border-white/10 space-y-2">
-              <div className="text-zinc-500 text-3xl">⚡</div>
+              <div className="text-zinc-500 text-3xl"></div>
               <p className="text-sm font-semibold text-zinc-300">No Bank Rules Created Yet</p>
               <p className="text-xs text-zinc-400 max-w-md mx-auto">
                 Create rules to automatically categorize recurring charges like software subscriptions, utility bills, and payroll transfers as soon as they hit your account.

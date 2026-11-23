@@ -229,7 +229,7 @@ export default function SettingsModal({ isOpen, suspended = false, onClose, refr
                 {(preflight.uncategorizedTxCount > 0 || preflight.uncategorizedExpCount > 0) && (
                   <li className="flex flex-col gap-1.5 pt-1 border-t border-amber-500/20 text-amber-300">
                     <div className="flex items-start gap-1.5">
-                      <span className="mt-0.5">⚠️</span>
+                      <span className="mt-0.5"></span>
                       <span>
                         {preflight.uncategorizedTxCount > 0 && `${preflight.uncategorizedTxCount} transaction(s)`}
                         {preflight.uncategorizedTxCount > 0 && preflight.uncategorizedExpCount > 0 && " and "}

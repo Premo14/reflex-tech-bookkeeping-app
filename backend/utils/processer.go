@@ -74,7 +74,7 @@ func processFile(filePath string) error {
 
 	// Is it supported?
 	if !constants.IsAllowedReceiptExt(fileExt) && !constants.IsAllowedBankStatementExt(fileExt) {
-		log.Printf("⚠️ File '%s' with extension '%s' is not supported. Retaining in inbox without processing.", filepath.Base(filePath), fileExt)
+		log.Printf("File '%s' with extension '%s' is not supported. Retaining in inbox without processing.", filepath.Base(filePath), fileExt)
 		return fmt.Errorf("file extension %s not allowed", fileExt)
 	}
 
@@ -203,7 +203,7 @@ func processFile(filePath string) error {
 	db.DB.Save(&receipt)
 
 	if err := sendReceiptToScript(processedPath, &receipt); err != nil {
-		log.Printf("⚠️ sendReceiptToScript failed (%v). Creating fallback expense with ReviewStatus=PENDING for manual review.\n", err)
+		log.Printf("sendReceiptToScript failed (%v). Creating fallback expense with ReviewStatus=PENDING for manual review.\n", err)
 		fallbackExpense := models.Expense{
 			Timestamp:        time.Time{},
 			Vendor:           fmt.Sprintf("Receipt %d", receipt.ID),
@@ -406,7 +406,7 @@ func ParseExtractedTimestampStrict(raw string) (time.Time, bool) {
 		}
 	}
 
-	log.Printf("⚠️ Could not parse extracted timestamp '%s', leaving date unset (zero)\n", raw)
+	log.Printf("Could not parse extracted timestamp '%s', leaving date unset (zero)\n", raw)
 	return time.Time{}, false
 }
 
@@ -469,20 +469,20 @@ func ValidateExtractedCategory(accountID *uint) *uint {
 	}
 	// Guard against nil DB — if DB is unavailable, log and return nil (graceful degradation)
 	if db.DB == nil {
-		log.Printf("⚠️ ValidateExtractedCategory: DB is nil, cannot validate account ID %d. Setting to uncategorized.\n", *accountID)
+		log.Printf("ValidateExtractedCategory: DB is nil, cannot validate account ID %d. Setting to uncategorized.\n", *accountID)
 		return nil
 	}
 	var account models.ChartAccount
 	if err := db.DB.First(&account, *accountID).Error; err != nil {
-		log.Printf("⚠️ AI auto-categorization suggested account ID %d, but account does not exist. Setting to uncategorized.\n", *accountID)
+		log.Printf("AI auto-categorization suggested account ID %d, but account does not exist. Setting to uncategorized.\n", *accountID)
 		return nil
 	}
 	if !account.Active {
-		log.Printf("⚠️ AI auto-categorization suggested account ID %d ('%s'), but account is deactivated/archived. Setting to uncategorized.\n", *accountID, account.Name)
+		log.Printf("AI auto-categorization suggested account ID %d ('%s'), but account is deactivated/archived. Setting to uncategorized.\n", *accountID, account.Name)
 		return nil
 	}
 	if account.Type != "EXPENSE" {
-		log.Printf("⚠️ AI auto-categorization suggested account ID %d ('%s') with type %s (expected EXPENSE). Setting to uncategorized.\n", *accountID, account.Name, account.Type)
+		log.Printf("AI auto-categorization suggested account ID %d ('%s') with type %s (expected EXPENSE). Setting to uncategorized.\n", *accountID, account.Name, account.Type)
 		return nil
 	}
 	return accountID
@@ -562,7 +562,7 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
-			log.Printf("⏳ Retrying AI receipt processing (attempt %d/%d) after error: %v", attempt, maxRetries, err)
+			log.Printf("Retrying AI receipt processing (attempt %d/%d) after error: %v", attempt, maxRetries, err)
 			time.Sleep(3 * time.Second)
 		}
 

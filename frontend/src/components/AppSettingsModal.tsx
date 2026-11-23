@@ -425,7 +425,7 @@ export default function AppSettingsModal({
 
                 {/* Current path bar */}
                 <div className="flex items-center gap-2 p-2 rounded bg-black/60 border border-white/5 font-mono text-xs text-zinc-300 break-all">
-                  <span className="text-zinc-500 select-none" aria-hidden="true">📁</span>
+                  <span className="text-zinc-500 select-none" aria-hidden="true"></span>
                   <span className="text-white font-semibold flex-1">{browserPath}</span>
                   {browserParent && (
                     <button
@@ -433,7 +433,7 @@ export default function AppSettingsModal({
                       onClick={() => navigateBrowser(browserParent)}
                       className="px-2 py-0.5 text-[11px] rounded bg-white/10 hover:bg-white/20 text-zinc-300 shrink-0 cursor-pointer"
                     >
-                      ⬆ Up
+                      Up
                     </button>
                   )}
                 </div>
@@ -453,7 +453,7 @@ export default function AppSettingsModal({
                         className="w-full text-left px-3 py-2 text-xs text-zinc-300 hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group cursor-pointer"
                       >
                         <span className="flex items-center gap-2 font-mono">
-                          <span className="text-amber-400/80" aria-hidden="true">📁</span>
+                          <span className="text-amber-400/80" aria-hidden="true"></span>
                           <span>{dir}</span>
                         </span>
                         <span className="text-[10px] text-zinc-500 group-hover:text-emerald-400">Open ➔</span>
@@ -530,7 +530,7 @@ export default function AppSettingsModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
             <div className="p-2.5 bg-zinc-900 border border-white/5 rounded-lg space-y-1">
               <span className="block text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
-                📥 Incoming Folder
+                Incoming Folder
               </span>
               <p className="font-mono text-xs text-zinc-200">
                 /inbox
@@ -541,7 +541,7 @@ export default function AppSettingsModal({
             </div>
             <div className="p-2.5 bg-zinc-900 border border-white/5 rounded-lg space-y-1">
               <span className="block text-[10px] font-bold text-blue-400 uppercase tracking-wider">
-                📦 Archive Folder
+                Archive Folder
               </span>
               <p className="font-mono text-xs text-zinc-200">
                 /processed

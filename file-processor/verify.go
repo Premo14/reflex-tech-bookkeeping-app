@@ -92,7 +92,7 @@ func CleanVendor(vendor, merchantAddress string) (string, string) {
 		}
 	}
 	if looksLikeAddressOrStoreNumber(v) {
-		log.Printf("⚠️ vendor %q looks like an address/store number — marking unknown", v)
+		log.Printf("vendor %q looks like an address/store number — marking unknown", v)
 		return "", fmt.Sprintf("vendor %q rejected as address/store number", v)
 	}
 	return v, ""
