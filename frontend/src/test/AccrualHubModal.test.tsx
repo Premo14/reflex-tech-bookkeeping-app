@@ -30,8 +30,8 @@ const sampleAccounts: ChartAccount[] = [
   { id: 3, code: "4010", name: "Sales Revenue", type: "REVENUE", active: true } as ChartAccount,
 ];
 
-describe("Phase 3 Accrual Hub Modal (Prepaids, Fixed Assets, Loans)", () => {
-  beforeEach(() => {
+describe("AccrualHubModal", () => {
+beforeEach(() => {
     vi.clearAllMocks();
     mockedApi.getAccrualSchedules.mockResolvedValue({
       schedules: [
@@ -161,8 +161,7 @@ describe("Phase 3 Accrual Hub Modal (Prepaids, Fixed Assets, Loans)", () => {
       },
     });
   });
-
-  it("renders Accruals waterfall, posts due accruals, runs monthly depreciation, and posts loan payments", async () => {
+it("renders Accruals waterfall, posts due accruals, runs monthly depreciation, and posts loan payments", async () => {
     const user = userEvent.setup();
     render(
       <ConfirmationProvider>
@@ -184,5 +183,5 @@ describe("Phase 3 Accrual Hub Modal (Prepaids, Fixed Assets, Loans)", () => {
     await user.click(screen.getByRole("button", { name: "Schedule" }));
     await user.click(await screen.findByRole("button", { name: /Post Payment/i }));
     await waitFor(() => expect(mockedApi.recordLoanPayment).toHaveBeenCalledWith(101, {}));
-  });
-});
+  })
+})

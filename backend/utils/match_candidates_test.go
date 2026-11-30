@@ -240,7 +240,7 @@ func TestIsReviewStatusInBooks(t *testing.T) {
 		{"DELETED", false},
 		{"UNKNOWN", false},
 		{" approved ", false},  // not lowercased by the function
-		{"  APPROVED  ", true},  // whitespace trimmed, exact match
+		{"  APPROVED  ", true}, // whitespace trimmed, exact match
 	}
 
 	for _, tt := range tests {

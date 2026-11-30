@@ -3,14 +3,13 @@ package controllers
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/gofiber/fiber/v3"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
-
-	"github.com/gofiber/fiber/v3"
 )
 
 func TestGetSystemHealth_Endpoint(t *testing.T) {
@@ -210,5 +209,38 @@ func TestCheckFileProcessorHealth_CustomURL(t *testing.T) {
 	result := checkFileProcessorHealth()
 	if result["status"] != "unavailable" {
 		t.Logf("file processor status: %v (expected 'unavailable')", result["status"])
+	}
+}
+
+func TestGetSystemHealth(t *testing.T) {
+	app := fiber.New()
+	app.Get("/api/health", GetSystemHealth)
+
+	req := httptest.NewRequest("GET", "/api/health", nil)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("Failed to execute test request: %v", err)
+	}
+
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("Expected status 200 OK, got %d", resp.StatusCode)
+	}
+
+	var result map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("Failed to decode health response: %v", err)
+	}
+
+	if result["status"] == nil {
+		t.Errorf("Expected health status field")
+	}
+	if result["company"] == nil {
+		t.Errorf("Expected company name in health response")
+	}
+	if result["database"] == nil {
+		t.Errorf("Expected database status in health response")
+	}
+	if result["storage"] == nil {
+		t.Errorf("Expected storage status in health response")
 	}
 }

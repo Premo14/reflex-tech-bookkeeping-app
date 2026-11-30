@@ -2,20 +2,17 @@ package utils
 
 import (
 	"fmt"
+	"reflex-tech-bookkeeping-app-api/models"
 	"testing"
 	"time"
-
-	"reflex-tech-bookkeeping-app-api/models"
 )
-
-// ── CalculateMerchantFee comprehensive ─────────────────────────────────
 
 func TestCalculateMerchantFeeComprehensive(t *testing.T) {
 	tests := []struct {
-		name       string
-		grossDoll  float64
-		wantFee    int64
-		wantNet    int64
+		name      string
+		grossDoll float64
+		wantFee   int64
+		wantNet   int64
 	}{
 		{"$1,000.00 → fee $29.30", 1000.00, 2930, 97070},
 		{"$100.00 → fee $3.20", 100.00, 320, 9680},
@@ -53,12 +50,12 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Exact match with client name", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           1,
-			ClientName:   "Acme Roofing",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(1250.00),
-			BalanceDue:   models.NewMoney(1250.00),
-			Status:       "SENT",
+			ID:          1,
+			ClientName:  "Acme Roofing",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(1250.00),
+			BalanceDue:  models.NewMoney(1250.00),
+			Status:      "SENT",
 		}
 		tx := &models.BankTransaction{
 			ID:          10,
@@ -74,13 +71,13 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Exact match with invoice number", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:             2,
-			InvoiceNumber:  "INV-001",
-			ClientName:     "",
-			IssueDate:      issue,
-			TotalAmount:    models.NewMoney(500.00),
-			BalanceDue:     models.NewMoney(500.00),
-			Status:         "SENT",
+			ID:            2,
+			InvoiceNumber: "INV-001",
+			ClientName:    "",
+			IssueDate:     issue,
+			TotalAmount:   models.NewMoney(500.00),
+			BalanceDue:    models.NewMoney(500.00),
+			Status:        "SENT",
 		}
 		tx := &models.BankTransaction{
 			ID:          11,
@@ -96,17 +93,17 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Sole open invoice (no name/number match required)", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           3,
-			ClientName:   "Unknown Client",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(300.00),
-			BalanceDue:   models.NewMoney(300.00),
-			Status:       "SENT",
+			ID:          3,
+			ClientName:  "Unknown Client",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(300.00),
+			BalanceDue:  models.NewMoney(300.00),
+			Status:      "SENT",
 		}
 		tx := &models.BankTransaction{
-			ID:       12,
-			Date:     issue,
-			Amount:   models.NewMoney(300.00),
+			ID:     12,
+			Date:   issue,
+			Amount: models.NewMoney(300.00),
 		}
 		m, _, _ := EvaluateInvoiceDepositMatch(inv, tx, 1)
 		if !m {
@@ -116,13 +113,13 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Merchant fee net deposit match", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           4,
-			ClientName:   "Beta Corp",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(500.00),
-			AmountPaid:   models.NewMoney(200.00),
-			BalanceDue:   models.NewMoney(300.00),
-			Status:       "PARTIALLY_PAID",
+			ID:          4,
+			ClientName:  "Beta Corp",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(500.00),
+			AmountPaid:  models.NewMoney(200.00),
+			BalanceDue:  models.NewMoney(300.00),
+			Status:      "PARTIALLY_PAID",
 		}
 		// Net of $300 = $291.10
 		tx := &models.BankTransaction{
@@ -158,12 +155,12 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("DRAFT invoice not matched", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           6,
-			ClientName:   "Draft Co",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(400.00),
-			BalanceDue:   models.NewMoney(400.00),
-			Status:       "DRAFT",
+			ID:          6,
+			ClientName:  "Draft Co",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(400.00),
+			BalanceDue:  models.NewMoney(400.00),
+			Status:      "DRAFT",
 		}
 		tx := &models.BankTransaction{Amount: models.NewMoney(400.00)}
 		if m, _, _ := EvaluateInvoiceDepositMatch(inv, tx, 1); m {
@@ -173,12 +170,12 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("PAID invoice not matched", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           7,
-			ClientName:   "Paid Co",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(200.00),
-			BalanceDue:   models.NewMoney(0),
-			Status:       "PAID",
+			ID:          7,
+			ClientName:  "Paid Co",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(200.00),
+			BalanceDue:  models.NewMoney(0),
+			Status:      "PAID",
 		}
 		tx := &models.BankTransaction{Amount: models.NewMoney(200.00)}
 		if m, _, _ := EvaluateInvoiceDepositMatch(inv, tx, 1); m {
@@ -188,18 +185,18 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Deposit outside proximity window", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           8,
-			ClientName:   "Far Corp",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(600.00),
-			BalanceDue:   models.NewMoney(600.00),
-			Status:       "SENT",
+			ID:          8,
+			ClientName:  "Far Corp",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(600.00),
+			BalanceDue:  models.NewMoney(600.00),
+			Status:      "SENT",
 		}
 		// 91 days after issue
 		tx := &models.BankTransaction{
-			ID:       14,
-			Date:     issue.AddDate(0, 0, 91),
-			Amount:   models.NewMoney(600.00),
+			ID:     14,
+			Date:   issue.AddDate(0, 0, 91),
+			Amount: models.NewMoney(600.00),
 		}
 		if m, _, _ := EvaluateInvoiceDepositMatch(inv, tx, 1); m {
 			t.Fatal("outside 90-day window should not match")
@@ -208,12 +205,12 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Negative deposit amount not matched", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           9,
-			ClientName:   "Neg Corp",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(100.00),
-			BalanceDue:   models.NewMoney(100.00),
-			Status:       "SENT",
+			ID:          9,
+			ClientName:  "Neg Corp",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(100.00),
+			BalanceDue:  models.NewMoney(100.00),
+			Status:      "SENT",
 		}
 		tx := &models.BankTransaction{Amount: models.NewMoney(-100.00)}
 		if m, _, _ := EvaluateInvoiceDepositMatch(inv, tx, 1); m {
@@ -223,12 +220,12 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Balance due is zero not matched", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           10,
-			ClientName:   "Zero Corp",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(100.00),
-			BalanceDue:   models.NewMoney(0),
-			Status:       "SENT",
+			ID:          10,
+			ClientName:  "Zero Corp",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(100.00),
+			BalanceDue:  models.NewMoney(0),
+			Status:      "SENT",
 		}
 		tx := &models.BankTransaction{Amount: models.NewMoney(100.00)}
 		if m, _, _ := EvaluateInvoiceDepositMatch(inv, tx, 1); m {
@@ -245,11 +242,11 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Nil transaction", func(t *testing.T) {
 		inv := &models.Invoice{
-			ClientName: "Test Corp",
-			IssueDate:  issue,
+			ClientName:  "Test Corp",
+			IssueDate:   issue,
 			TotalAmount: models.NewMoney(100.00),
-			BalanceDue: models.NewMoney(100.00),
-			Status:     "SENT",
+			BalanceDue:  models.NewMoney(100.00),
+			Status:      "SENT",
 		}
 		if m, _, _ := EvaluateInvoiceDepositMatch(inv, nil, 1); m {
 			t.Fatal("nil transaction should not match")
@@ -258,18 +255,18 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Merchant fee with no name/number match, but within 7 days", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           11,
-			ClientName:   "",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(50.00),
-			BalanceDue:   models.NewMoney(50.00),
-			Status:       "SENT",
+			ID:          11,
+			ClientName:  "",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(50.00),
+			BalanceDue:  models.NewMoney(50.00),
+			Status:      "SENT",
 		}
 		// Net of $50 = $48.25
 		tx := &models.BankTransaction{
-			ID:       15,
-			Date:     issue.AddDate(0, 0, 5), // within 7 days
-			Amount:   models.NewMoney(48.25),
+			ID:     15,
+			Date:   issue.AddDate(0, 0, 5), // within 7 days
+			Amount: models.NewMoney(48.25),
 		}
 		m, f, _ := EvaluateInvoiceDepositMatch(inv, tx, 5)
 		if !m || !f {
@@ -279,18 +276,18 @@ func TestEvaluateInvoiceDepositMatchComprehensive(t *testing.T) {
 
 	t.Run("Amount too small for merchant fee path (< $5.00)", func(t *testing.T) {
 		inv := &models.Invoice{
-			ID:           12,
-			ClientName:   "Small Corp",
-			IssueDate:    issue,
-			TotalAmount:  models.NewMoney(3.00),
-			BalanceDue:   models.NewMoney(3.00),
-			Status:       "SENT",
+			ID:          12,
+			ClientName:  "Small Corp",
+			IssueDate:   issue,
+			TotalAmount: models.NewMoney(3.00),
+			BalanceDue:  models.NewMoney(3.00),
+			Status:      "SENT",
 		}
 		// $3.00 → fee = $0.19 → net = $2.81
 		tx := &models.BankTransaction{
-			ID:       16,
-			Date:     issue,
-			Amount:   models.NewMoney(2.81),
+			ID:     16,
+			Date:   issue,
+			Amount: models.NewMoney(2.81),
 		}
 		m, _, _ := EvaluateInvoiceDepositMatch(inv, tx, 1)
 		if m {
@@ -521,5 +518,69 @@ func TestUpdateAllocationStatusesIntegerCents(t *testing.T) {
 	sum3 := calculateExpenseSum([]models.Expense{exp1, exp2, exp2})
 	if sum3 != 3500 {
 		t.Errorf("expected over sum = 3500, got %d", sum3)
+	}
+}
+
+func TestCleanForVendorMatch(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{"", ""},
+		{"STARBUCKS", "starbucks"},
+		{"WALMART SUPERCENTER", "walmart supercenter"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := cleanForVendorMatch(tt.input)
+			if got != tt.expected {
+				t.Errorf("cleanForVendorMatch(%q) = %q, want %q", tt.input, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestVendorMatchesDescription(t *testing.T) {
+	tests := []struct {
+		vendor string
+		desc   string
+		want   bool
+	}{
+		{"STARBUCKS", "Starbucks Store #1234", true},
+		{"WALMART", "WALMART SUPERCENTER #1980", true},
+		{"WALMART", "Target Store 555", false},
+		{"UBER", "UBER TRIP 08/15/2026", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.vendor+"|"+tt.desc, func(t *testing.T) {
+			got := vendorMatchesDescription(tt.vendor, tt.desc)
+			if got != tt.want {
+				t.Errorf("vendorMatchesDescription(%q, %q) = %v, want %v", tt.vendor, tt.desc, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeString(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{"Hello World", "hello world"},
+		{"  SPACES  ", "spaces"},
+		{"UPPERCASE", "uppercase"},
+		{"mixed CASE", "mixed case"},
+		{"", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			got := normalizeString(tt.input)
+			if got != tt.expected {
+				t.Errorf("normalizeString(%q) = %q, want %q", tt.input, got, tt.expected)
+			}
+		})
 	}
 }

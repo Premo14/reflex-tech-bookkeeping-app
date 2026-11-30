@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -126,31 +125,45 @@ func TestResolveTaxAndTotal(t *testing.T) {
 	}
 }
 
-func TestBuildReceiptJSONSchema_AndPrompt(t *testing.T) {
-	cats := []CategoryItem{
-		{ID: 5, Code: "5050", Name: "Office Supplies", Description: "Stationery and office materials"},
-		{ID: 9, Code: "5090", Name: "Meals & Entertainment", Description: "Client meals"},
+func TestVerifyAndBuildPayload_CategoryRequiresUnanimousItems(t *testing.T) {
+	cats := []CategoryItem{{ID: 26, Code: "5050", Name: "Office Supplies"}, {ID: 27, Code: "5060", Name: "Supplies & Materials"}}
+
+	mixed := AIReceiptExtraction{
+		Vendor: "Walmart", Total: "26.60", DateAsPrinted: "05/04/17",
+		CategoryCode: "5060", // a receipt-level guess must be ignored
+		Items: []ReceiptLineItem{
+			{Name: "Packing tape", Amount: "1.12", CategoryCode: "5060"},
+			{Name: "Dawn dish soap", Amount: "5.97", CategoryCode: ""},
+		},
 	}
-	ocrSchema := BuildReceiptJSONSchema(cats)
-	rawOCR, err := json.Marshal(ocrSchema)
-	if err != nil {
-		t.Fatalf("marshal ocr schema: %v", err)
+	p, _ := VerifyAndBuildPayload(mixed, cats)
+	if p.ChartAccountID != nil || p.ChartAccountCode != "" {
+		t.Errorf("mixed receipt should be uncategorized, got id=%v code=%q", p.ChartAccountID, p.ChartAccountCode)
 	}
-	if !strings.Contains(string(rawOCR), `"items"`) {
-		t.Errorf("OCR schema missing items property: %s", string(rawOCR))
+	if p.Description != "Packing tape, Dawn dish soap" {
+		t.Errorf("description should list items, got %q", p.Description)
 	}
 
-	catSchema := BuildCategoryClassifySchema(cats)
-	rawCat, err := json.Marshal(catSchema)
-	if err != nil {
-		t.Fatalf("marshal classify schema: %v", err)
-	}
-	if !strings.Contains(string(rawCat), `"5050"`) || !strings.Contains(string(rawCat), `"5090"`) {
-		t.Errorf("classify schema enum missing category codes: %s", string(rawCat))
+	uniform := mixed
+	uniform.Items = []ReceiptLineItem{{Name: "Copy paper", Amount: "9.99", CategoryCode: "5050"}, {Name: "Pens", Amount: "3.49", CategoryCode: "5050"}}
+	p, _ = VerifyAndBuildPayload(uniform, cats)
+	if p.ChartAccountCode != "5050" || p.ChartAccountID != uint(26) {
+		t.Errorf("uniform receipt should be 5050/26, got id=%v code=%q", p.ChartAccountID, p.ChartAccountCode)
 	}
 
-	catPrompt := BuildCategoryClassifyPrompt("Staples", []ReceiptLineItem{{Name: "Copy paper", Amount: "9.99"}}, cats)
-	if !strings.Contains(catPrompt, "5050: Office Supplies -- Stationery and office materials") {
-		t.Errorf("classify prompt missing formatted COA entry: %s", catPrompt)
+	unknownCode := mixed
+	unknownCode.Items = []ReceiptLineItem{{Name: "Thing", Amount: "1.00", CategoryCode: "9999"}}
+	p, _ = VerifyAndBuildPayload(unknownCode, cats)
+	if p.ChartAccountID != nil || p.ChartAccountCode != "" {
+		t.Errorf("unknown code should be uncategorized, got id=%v code=%q", p.ChartAccountID, p.ChartAccountCode)
+	}
+}
+
+func TestNormalizeExtractedTender_EFTIsCard(t *testing.T) {
+	if got := normalizeExtractedTender("EFT"); got != "CARD" {
+		t.Errorf("EFT: got %q want CARD", got)
+	}
+	if got := normalizeExtractedTender(""); got != "" {
+		t.Errorf("blank tender must stay blank, got %q", got)
 	}
 }

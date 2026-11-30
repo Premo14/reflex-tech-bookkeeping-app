@@ -3,7 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom/vitest";
 import ReportsModal from "@/components/ReportsModal";
-import PeriodLockTab from "@/components/PeriodLockTab";
+
 import { ConfirmationProvider } from "@/components/ui/ConfirmDialog";
 import * as api from "@/services/api";
 
@@ -31,8 +31,8 @@ vi.mock("@/services/api", () => ({
 
 const mockedApi = vi.mocked(api);
 
-describe("Phase 1 GL Reports & Year-End Close UI", () => {
-  beforeEach(() => {
+describe("ReportsModal", () => {
+beforeEach(() => {
     vi.clearAllMocks();
     mockedApi.getTieOutDiagnostics.mockResolvedValue({
       asOfDate: "2026-12-31",
@@ -139,8 +139,7 @@ describe("Phase 1 GL Reports & Year-End Close UI", () => {
       },
     });
   });
-
-  it("displays Tie-Out Diagnostics, Gross Profit, Explain This Number drilldown, and GAAP Indirect Cash Flow", async () => {
+it("displays Tie-Out Diagnostics, Gross Profit, Explain This Number drilldown, and GAAP Indirect Cash Flow", async () => {
     const user = userEvent.setup();
     render(
       <ConfirmationProvider>
@@ -174,43 +173,5 @@ describe("Phase 1 GL Reports & Year-End Close UI", () => {
     });
     expect(screen.getByText(/Cash Flows from Operating Activities/i)).toBeInTheDocument();
     expect(screen.getByText(/Accumulated Depreciation \(1350\)/i)).toBeInTheDocument();
-  });
-
-  it("allows closing a fiscal year in SettingsModal", async () => {
-    const user = userEvent.setup();
-    mockedApi.getSettings.mockResolvedValue({});
-    mockedApi.getAuditLogs.mockResolvedValue([]);
-    mockedApi.executeYearEndClose.mockResolvedValue({
-      status: "success",
-      netClosedTotal: 585,
-      journalEntry: {
-        id: 1,
-        entryNumber: "JE-YEC-2025",
-        entryDate: "2025-12-31",
-        sourceType: "YEAR_END_CLOSE",
-        status: "POSTED",
-        lines: [],
-      },
-    });
-
-    render(
-      <ConfirmationProvider>
-        <PeriodLockTab onClose={vi.fn()} refreshData={vi.fn()} />
-      </ConfirmationProvider>
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText(/Fiscal Year-End Close to Retained Earnings/i)).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole("button", { name: /Post Year-End Close/i }));
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Close 2025/i })).toBeInTheDocument();
-    });
-    await user.click(screen.getByRole("button", { name: /Close 2025/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText(/Posted JE-YEC-2025/i)).toBeInTheDocument();
-    });
-  });
-});
+  })
+})

@@ -5,28 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/models"
 	"reflex-tech-bookkeeping-app-api/utils"
 
 	"github.com/gofiber/fiber/v3"
 )
 
-func seedPhase1Accounts(t *testing.T, gdb interface{}) map[string]models.ChartAccount {
-	t.Helper()
-	db.InitSchemaAndSeed(db.DB)
-	var list []models.ChartAccount
-	if err := db.DB.Find(&list).Error; err != nil {
-		t.Fatalf("failed to load seeded accounts: %v", err)
-	}
-	byCode := make(map[string]models.ChartAccount, len(list))
-	for _, a := range list {
-		byCode[a.Code] = a
-	}
-	return byCode
-}
-
-func TestPhase1_DualBasisAndIndirectCashFlowAndYearEndClose(t *testing.T) {
+func TestDualBasisAndIndirectCashFlowAndYearEndClose(t *testing.T) {
 	testDB := setupTestDB(t)
 	defer teardownTestDB()
 

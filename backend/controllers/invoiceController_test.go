@@ -1,20 +1,50 @@
 package controllers
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
+	"github.com/gofiber/fiber/v3"
 	"net/http"
-	"net/http/httptest"
+	"reflex-tech-bookkeeping-app-api/db"
+	"reflex-tech-bookkeeping-app-api/models"
 	"strings"
 	"testing"
 	"time"
-
-	"reflex-tech-bookkeeping-app-api/db"
-	"reflex-tech-bookkeeping-app-api/models"
-
-	"github.com/gofiber/fiber/v3"
 )
+
+func TestInvoiceWritePathMoneyArithmetic(t *testing.T) {
+	// 1. Repeated partial payments: 3 payments of $0.10 on a $0.30 invoice
+	inv := models.Invoice{
+		TotalAmount: models.NewMoney(0.30),
+		AmountPaid:  models.NewMoney(0),
+		BalanceDue:  models.NewMoney(0.30),
+		Status:      "SENT",
+	}
+
+	payment := models.NewMoney(0.10)
+	for i := 1; i <= 3; i++ {
+		inv.AmountPaid = inv.AmountPaid.Add(payment)
+		inv.BalanceDue = inv.TotalAmount.Sub(inv.AmountPaid)
+	}
+
+	if inv.BalanceDue.Cents != 0 {
+		t.Errorf("Expected BalanceDue to be exactly 0 cents after 3x$0.10 payments, got %d cents", inv.BalanceDue.Cents)
+	}
+	if inv.AmountPaid.Cents != 30 {
+		t.Errorf("Expected AmountPaid to be exactly 30 cents, got %d cents", inv.AmountPaid.Cents)
+	}
+
+	// 2. Tax rate calculation via PercentOf
+	subtotal := models.NewMoney(100.00) // 10000 cents
+	taxRate := 8.25                     // 8.25%
+	tax := subtotal.PercentOf(taxRate)
+	if tax.Cents != 825 {
+		t.Errorf("Expected tax of 825 cents ($8.25), got %d cents", tax.Cents)
+	}
+	total := subtotal.Add(tax)
+	if total.Cents != 10825 {
+		t.Errorf("Expected total of 10825 cents ($108.25), got %d cents", total.Cents)
+	}
+}
 
 func setupInvoiceRulesRoutes(app *fiber.App) {
 	api := app.Group("/api")
@@ -38,29 +68,6 @@ func setupInvoiceRulesRoutes(app *fiber.App) {
 	api.Post("/rules/reorder", ReorderRules)
 	api.Post("/rules/apply-all", ApplyAllRules)
 	api.Post("/rules/preview", TestRulePreview)
-}
-
-func doJSONMap(t *testing.T, app *fiber.App, method, path string, body interface{}) (int, map[string]interface{}) {
-	t.Helper()
-	var buf bytes.Buffer
-	if body != nil {
-		if raw, ok := body.(string); ok {
-			buf.WriteString(raw)
-		} else if err := json.NewEncoder(&buf).Encode(body); err != nil {
-			t.Fatalf("encode request body: %v", err)
-		}
-	}
-	req := httptest.NewRequest(method, path, &buf)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
-	if err != nil {
-		t.Fatalf("%s %s failed: %v", method, path, err)
-	}
-	defer resp.Body.Close()
-
-	var out map[string]interface{}
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	return resp.StatusCode, out
 }
 
 func TestInvoiceDateAndOverdueHelpers(t *testing.T) {
@@ -637,216 +644,5 @@ func TestInvoicePaymentMatchCashUnmatchAndCandidates(t *testing.T) {
 	// Unmatch 404 check
 	if code, _ = doJSONMap(t, app, "POST", "/api/invoices/999999/unmatch-payment", nil); code != 404 {
 		t.Fatalf("expected 404 unmatch missing invoice, got %d", code)
-	}
-}
-
-func TestRulesControllerFullLifecycle(t *testing.T) {
-	testDB := setupTestDB(t)
-	defer teardownTestDB()
-
-	app := fiber.New()
-	setupInvoiceRulesRoutes(app)
-
-	expCat := models.ChartAccount{Code: "5010", Name: "Software & SaaS", Type: "EXPENSE", Active: true}
-	inactiveCat := models.ChartAccount{Code: "5099", Name: "Retired Cat", Type: "EXPENSE", Active: false}
-	bankAcc := models.ChartAccount{Code: "1010", Name: "Checking", Type: "ASSET", Active: true}
-	testDB.Create(&expCat)
-	testDB.Create(&inactiveCat)
-	testDB.Create(&bankAcc)
-
-	// Create unmatched transactions + recurring categorized payee (including long unicode description)
-	txDate := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
-	testDB.Create(&models.BankTransaction{Date: txDate, Description: "VERCEL PRO PLAN", Amount: models.NewMoney(-20.00), FITID: "R-1", ChartAccountID: &bankAcc.ID, ReviewStatus: "PENDING", AllocationStatus: "UNLINKED"})
-	testDB.Create(&models.BankTransaction{Date: txDate, Description: "VERCEL HOBBY", Amount: models.NewMoney(-10.00), FITID: "R-2", ChartAccountID: &bankAcc.ID, ReviewStatus: "PENDING", AllocationStatus: "UNLINKED"})
-
-	longPayee := "SUPER LONG CLOUD INFRASTRUCTURE VENDOR NAME EXCEEDING 24 CHARS"
-	testDB.Create(&models.BankTransaction{Date: txDate, Description: longPayee, Amount: models.NewMoney(-99.00), FITID: "S-1", ChartAccountID: &bankAcc.ID, CategoryAccountID: &expCat.ID, ReviewStatus: "APPROVED"})
-	testDB.Create(&models.BankTransaction{Date: txDate, Description: longPayee, Amount: models.NewMoney(-99.00), FITID: "S-2", ChartAccountID: &bankAcc.ID, CategoryAccountID: &expCat.ID, ReviewStatus: "APPROVED"})
-
-	// CreateRule validation errors
-	if code, _ := doJSONMap(t, app, "POST", "/api/rules", "{bad"); code != 400 {
-		t.Fatalf("expected 400 bad JSON, got %d", code)
-	}
-	if code, _ := doJSONMap(t, app, "POST", "/api/rules", map[string]interface{}{"name": " ", "conditions": []models.RuleCondition{{Field: "description", Operator: "contains", Value: "x"}}}); code != 400 {
-		t.Fatalf("expected 400 empty name, got %d", code)
-	}
-	if code, _ := doJSONMap(t, app, "POST", "/api/rules", map[string]interface{}{"name": "EmptyCond"}); code != 400 {
-		t.Fatalf("expected 400 no conditions, got %d", code)
-	}
-	if code, _ := doJSONMap(t, app, "POST", "/api/rules", map[string]interface{}{
-		"name":       "EmptyRegex",
-		"conditions": []models.RuleCondition{{Field: "description", Operator: "regex", Value: "  "}},
-	}); code != 400 {
-		t.Fatalf("expected 400 empty regex, got %d", code)
-	}
-	if code, _ := doJSONMap(t, app, "POST", "/api/rules", map[string]interface{}{
-		"name":       "BadRegex",
-		"conditions": []models.RuleCondition{{Field: "description", Operator: "regex", Value: "[unclosed"}},
-	}); code != 400 {
-		t.Fatalf("expected 400 invalid regex, got %d", code)
-	}
-	if code, _ := doJSONMap(t, app, "POST", "/api/rules", map[string]interface{}{
-		"name":              "InactiveCat",
-		"conditions":        []models.RuleCondition{{Field: "description", Operator: "contains", Value: "VERCEL"}},
-		"categoryAccountId": inactiveCat.ID,
-	}); code != 400 {
-		t.Fatalf("expected 400 inactive category, got %d", code)
-	}
-
-	// CreateRule with OR logic + applyImmediately
-	code, cr1 := doJSONMap(t, app, "POST", "/api/rules", map[string]interface{}{
-		"name":              "Vercel Hosting",
-		"matchLogic":        "OR",
-		"conditions":        []models.RuleCondition{{Field: "description", Operator: "contains", Value: "VERCEL"}},
-		"categoryAccountId": expCat.ID,
-		"renamedVendor":     "Vercel Inc.",
-		"autoConfirm":       true,
-		"notes":             "Cloud hosting",
-		"applyImmediately":  true,
-	})
-	if code != 201 {
-		t.Fatalf("expected 201 CreateRule, got %d %v", code, cr1)
-	}
-	if cr1["appliedCount"].(float64) < 1 {
-		t.Fatalf("expected appliedCount >= 1, got %v", cr1["appliedCount"])
-	}
-	rule1ID := uint(cr1["rule"].(map[string]interface{})["id"].(float64))
-
-	// Create second rule with explicit priority & active=false
-	prio := 5
-	actFalse := false
-	code, cr2 := doJSONMap(t, app, "POST", "/api/rules", map[string]interface{}{
-		"name":       "Secondary Rule",
-		"priority":   &prio,
-		"active":     &actFalse,
-		"conditions": []models.RuleCondition{{Field: "description", Operator: "regex", Value: "^ACME.*"}},
-	})
-	if code != 201 {
-		t.Fatalf("expected 201 second rule, got %d", code)
-	}
-	rule2ID := uint(cr2["rule"].(map[string]interface{})["id"].(float64))
-
-	// GetRules & GetRule (200, 400, 404)
-	req := httptest.NewRequest("GET", "/api/rules", nil)
-	resp, _ := app.Test(req)
-	if resp.StatusCode != 200 {
-		t.Fatalf("expected 200 GET /rules, got %d", resp.StatusCode)
-	}
-	resp.Body.Close()
-	if code, _ = doJSONMap(t, app, "GET", "/api/rules/abc", nil); code != 400 {
-		t.Fatalf("expected 400 non-numeric GetRule, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "GET", "/api/rules/999999", nil); code != 404 {
-		t.Fatalf("expected 404 missing GetRule, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "GET", "/api/rules/"+itoa(rule1ID), nil); code != 200 {
-		t.Fatalf("expected 200 GetRule, got %d", code)
-	}
-
-	// UpdateRule errors & full patch + clearCategory + applyImmediately
-	if code, _ = doJSONMap(t, app, "PATCH", "/api/rules/abc", map[string]interface{}{}); code != 400 {
-		t.Fatalf("expected 400 bad id, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "PATCH", "/api/rules/999999", map[string]interface{}{}); code != 404 {
-		t.Fatalf("expected 404 missing rule, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "PATCH", "/api/rules/"+itoa(rule1ID), "{bad"); code != 400 {
-		t.Fatalf("expected 400 bad JSON update, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "PATCH", "/api/rules/"+itoa(rule1ID), map[string]interface{}{"conditions": []models.RuleCondition{}}); code != 400 {
-		t.Fatalf("expected 400 empty conditions update, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "PATCH", "/api/rules/"+itoa(rule1ID), map[string]interface{}{"conditions": []models.RuleCondition{{Field: "description", Operator: "regex", Value: "("}}}); code != 400 {
-		t.Fatalf("expected 400 invalid regex update, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "PATCH", "/api/rules/"+itoa(rule1ID), map[string]interface{}{"categoryAccountId": inactiveCat.ID}); code != 400 {
-		t.Fatalf("expected 400 inactive category update, got %d", code)
-	}
-
-	actTrue := true
-	newPrio := 2
-	code, upd := doJSONMap(t, app, "PATCH", "/api/rules/"+itoa(rule1ID), map[string]interface{}{
-		"name":             "Vercel Updated",
-		"priority":         &newPrio,
-		"active":           &actTrue,
-		"matchLogic":       "AND",
-		"conditions":       []models.RuleCondition{{Field: "description", Operator: "contains", Value: "VERCEL"}},
-		"clearCategory":    true,
-		"renamedVendor":    "Vercel Cloud",
-		"autoConfirm":      false,
-		"autoExclude":      false,
-		"exclusionReason":  "",
-		"notes":            "Updated note",
-		"applyImmediately": true,
-	})
-	if code != 200 || upd["rule"].(map[string]interface{})["name"] != "Vercel Updated" {
-		t.Fatalf("expected 200 UpdateRule, got %d %v", code, upd)
-	}
-	// Restore category via PATCH
-	if code, _ = doJSONMap(t, app, "PATCH", "/api/rules/"+itoa(rule1ID), map[string]interface{}{"categoryAccountId": expCat.ID}); code != 200 {
-		t.Fatalf("expected 200 UpdateRule categoryAccountId, got %d", code)
-	}
-
-	// ReorderRules
-	if code, _ = doJSONMap(t, app, "POST", "/api/rules/reorder", "{bad"); code != 400 {
-		t.Fatalf("expected 400 ReorderRules bad body, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "POST", "/api/rules/reorder", []uint{rule2ID, rule1ID}); code != 200 {
-		t.Fatalf("expected 200 ReorderRules, got %d", code)
-	}
-	var checkRule models.BankRule
-	testDB.First(&checkRule, rule2ID)
-	if checkRule.Priority != 1 {
-		t.Fatalf("expected rule2 priority=1 after reorder, got %d", checkRule.Priority)
-	}
-
-	// ApplyAllRules
-	testDB.Create(&models.BankTransaction{Date: txDate, Description: "VERCEL TEAM", Amount: models.NewMoney(-40.00), FITID: "R-3", ChartAccountID: &bankAcc.ID, ReviewStatus: "PENDING", AllocationStatus: "UNLINKED"})
-	if code, applyResp := doJSONMap(t, app, "POST", "/api/rules/apply-all", nil); code != 200 || applyResp["appliedCount"].(float64) < 1 {
-		t.Fatalf("expected ApplyAllRules >= 1 match, got %d %v", code, applyResp)
-	}
-
-	// TestRulePreview (bad JSON, empty conditions, invalid regex, valid match)
-	if code, _ = doJSONMap(t, app, "POST", "/api/rules/preview", "{bad"); code != 400 {
-		t.Fatalf("expected 400 preview bad JSON, got %d", code)
-	}
-	if code, emptyPrev := doJSONMap(t, app, "POST", "/api/rules/preview", map[string]interface{}{"conditions": []models.RuleCondition{}}); code != 200 || emptyPrev["matchCount"].(float64) != 0 {
-		t.Fatalf("expected 0 matchCount on empty conditions, got %d %v", code, emptyPrev)
-	}
-	if code, _ = doJSONMap(t, app, "POST", "/api/rules/preview", map[string]interface{}{
-		"conditions": []models.RuleCondition{{Field: "description", Operator: "regex", Value: "["}},
-	}); code != 400 {
-		t.Fatalf("expected 400 preview invalid regex, got %d", code)
-	}
-	if code, validPrev := doJSONMap(t, app, "POST", "/api/rules/preview", map[string]interface{}{
-		"matchLogic": "AND",
-		"conditions": []models.RuleCondition{{Field: "description", Operator: "contains", Value: "VERCEL"}},
-	}); code != 200 || validPrev["matchCount"].(float64) < 2 {
-		t.Fatalf("expected >= 2 matches in TestRulePreview, got %d %v", code, validPrev)
-	}
-
-	// GetRuleSuggestions (suggests longPayee truncated to 24 runes, skips VERCEL covered by active rule)
-	code, suggResp := doJSONMap(t, app, "GET", "/api/rules/suggestions", nil)
-	if code != 200 {
-		t.Fatalf("expected 200 suggestions, got %d", code)
-	}
-	suggs := suggResp["suggestions"].([]interface{})
-	if len(suggs) == 0 {
-		t.Fatalf("expected at least 1 rule suggestion, got %v", suggResp)
-	}
-	firstSugg := suggs[0].(map[string]interface{})
-	if len([]rune(firstSugg["payeeKeyword"].(string))) != 24 {
-		t.Fatalf("expected 24-rune truncated keyword, got %q", firstSugg["payeeKeyword"])
-	}
-
-	// DeleteRule checks (400, 404, 200)
-	if code, _ = doJSONMap(t, app, "DELETE", "/api/rules/abc", nil); code != 400 {
-		t.Fatalf("expected 400 DeleteRule bad id, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "DELETE", "/api/rules/999999", nil); code != 404 {
-		t.Fatalf("expected 404 DeleteRule missing, got %d", code)
-	}
-	if code, _ = doJSONMap(t, app, "DELETE", "/api/rules/"+itoa(rule2ID), nil); code != 200 {
-		t.Fatalf("expected 200 DeleteRule, got %d", code)
 	}
 }

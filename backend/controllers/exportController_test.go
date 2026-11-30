@@ -7,21 +7,19 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/gofiber/fiber/v3"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
-	"testing"
-	"time"
-
 	"reflex-tech-bookkeeping-app-api/constants"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/models"
-
-	"github.com/gofiber/fiber/v3"
+	"strings"
+	"testing"
+	"time"
 )
 
 func setupExportRoutes(app *fiber.App) {
@@ -36,15 +34,15 @@ func setupExportRoutes(app *fiber.App) {
 
 func TestExportSanitizersAndNilDBGuards(t *testing.T) {
 	csvCases := map[string]string{
-		"":              "",
-		"Normal Text":   "Normal Text",
+		"":               "",
+		"Normal Text":    "Normal Text",
 		"=CMD|'/C calc'": "'=CMD|'/C calc'",
-		"  =SUM(A1:A2)": "'  =SUM(A1:A2)",
-		"+1+1":          "'+1+1",
-		"-2+3":          "'-2+3",
-		"@SUM(1,2)":     "'@SUM(1,2)",
-		"\t=1+1":        "'\t=1+1",
-		"\r=1+1":        "'\r=1+1",
+		"  =SUM(A1:A2)":  "'  =SUM(A1:A2)",
+		"+1+1":           "'+1+1",
+		"-2+3":           "'-2+3",
+		"@SUM(1,2)":      "'@SUM(1,2)",
+		"\t=1+1":         "'\t=1+1",
+		"\r=1+1":         "'\r=1+1",
 	}
 	for in, want := range csvCases {
 		if got := sanitizeCSVCell(in); got != want {
@@ -513,5 +511,70 @@ func TestExportTrialBalanceAndTaxPackBasisAndVoidExclusion(t *testing.T) {
 	}
 	if !checkedFullGL || !checkedSchedC || !checkedTB {
 		t.Fatalf("expected FullGL=%v SchedC=%v TB=%v in tax pack zip", checkedFullGL, checkedSchedC, checkedTB)
+	}
+}
+
+func TestExportSystemBackupJSON(t *testing.T) {
+	app := fiber.New()
+	app.Get("/api/system/backup", ExportSystemBackupJSON)
+
+	req := httptest.NewRequest("GET", "/api/system/backup", nil)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("Failed to execute test request: %v", err)
+	}
+
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("Expected status 200 OK, got %d", resp.StatusCode)
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	if contentType != "application/json; charset=utf-8" {
+		t.Errorf("Expected Content-Type application/json; charset=utf-8, got %s", contentType)
+	}
+
+	var result map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("Failed to decode response JSON: %v", err)
+	}
+
+	if result["company"] != "Reflex Technologies LLC (Utica, NY)" {
+		t.Errorf("Expected company 'Reflex Technologies LLC (Utica, NY)', got %v", result["company"])
+	}
+
+	if result["version"] == nil {
+		t.Errorf("Expected backup version to be set")
+	}
+
+	if result["data"] == nil {
+		t.Errorf("Expected backup data map to be present")
+	}
+
+	if result["counts"] == nil {
+		t.Errorf("Expected backup counts map to be present")
+	}
+}
+
+func TestRestoreSystemBackupJSON_InvalidFormat(t *testing.T) {
+	app := fiber.New()
+	app.Post("/api/system/backup/restore", RestoreSystemBackupJSON)
+
+	// Test with invalid format
+	invalidPayload := map[string]interface{}{
+		"format":  "invalid_format",
+		"version": "1.0",
+		"data":    map[string]interface{}{},
+	}
+	body, _ := json.Marshal(invalidPayload)
+
+	req := httptest.NewRequest("POST", "/api/system/backup/restore", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("Failed to execute test request: %v", err)
+	}
+
+	if resp.StatusCode != fiber.StatusBadRequest {
+		t.Errorf("Expected status 400 Bad Request for invalid format, got %d", resp.StatusCode)
 	}
 }
