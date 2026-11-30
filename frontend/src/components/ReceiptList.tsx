@@ -2,12 +2,10 @@ import React from "react";
 import type { Expense } from "../types/models";
 import { Card } from "./ui/Card";
 import { Badge } from "./ui/Badge";
-import { getSubClassForAccount } from "../utils/accountHierarchy";
 import { formatDate } from "../utils/dateUtils";
 import { formatCurrency, toCents } from "../utils/formatCurrency";
 import { AllocationStatusBadge } from "./AllocationStatusBadge";
 import {
-  getAllocationProblemPriority,
   matchesAmountQuery,
   matchesLedgerFilter,
   normalizeAllocationStatus,
@@ -56,21 +54,6 @@ export default function ReceiptList({
   });
 
   const sortedExpenses = [...filteredExpenses].sort((a, b) => {
-    const statusA = normalizeAllocationStatus(
-      a.allocationStatus,
-      a.linkStatus,
-      a.tender?.toLowerCase() === "cash"
-    );
-    const statusB = normalizeAllocationStatus(
-      b.allocationStatus,
-      b.linkStatus,
-      b.tender?.toLowerCase() === "cash"
-    );
-    const pDiff =
-      getAllocationProblemPriority(statusA, a.hasSuggestions, a.reviewStatus) -
-      getAllocationProblemPriority(statusB, b.hasSuggestions, b.reviewStatus);
-    if (pDiff !== 0) return pDiff;
-
     let cmp: number;
     if (sortField === "amount") {
       cmp = toCents(a.amount) - toCents(b.amount);
@@ -98,7 +81,7 @@ export default function ReceiptList({
 
   return (
     <div className="space-y-3">
-      {sortedExpenses.map((exp, index) => {
+      {sortedExpenses.map((exp) => {
         const status = normalizeAllocationStatus(
           exp.allocationStatus,
           exp.linkStatus,
@@ -120,7 +103,7 @@ export default function ReceiptList({
           detailItems.push({
             key: "desc",
             node: (
-              <span className="text-zinc-400 truncate max-w-[180px]">
+              <span className="text-zinc-400 truncate max-w-[140px] sm:max-w-[220px] xl:max-w-xs">
                 {exp.description}
               </span>
             ),
@@ -142,33 +125,27 @@ export default function ReceiptList({
           });
         }
 
-        if (exp.chartAccount && exp.chartAccount.id) {
-          const subClass = getSubClassForAccount(
-            exp.chartAccount.type,
-            exp.chartAccount.code
+        if (exp.lineItems && exp.lineItems.length > 0) {
+          const hasUnknown = exp.lineItems.some((li) => li.isUnknownItem);
+          const hasUncategorized = exp.lineItems.some(
+            (li) => !li.chartAccountId && !li.isPersonal && !li.isUnknownItem
           );
           detailItems.push({
-            key: "account",
+            key: "line-items",
             node: (
-              <span
-                className="flex items-center gap-1.5 flex-wrap"
-                title={`Category: ${exp.chartAccount.code} — ${exp.chartAccount.name}${subClass ? ` (${subClass.name})` : ""}${!exp.chartAccount.active ? " (Archived)" : ""}`}
-              >
-                <span className="text-emerald-400 font-mono tracking-tight">
-                  {exp.chartAccount.code}
+              <span className="inline-flex items-center gap-1 flex-wrap">
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                  {exp.lineItems.length} {exp.lineItems.length === 1 ? "line item" : "line items"}
                 </span>
-                <span className="text-zinc-300 truncate max-w-[150px]">
-                  {exp.chartAccount.name}
-                </span>
-                {subClass && (
-                  <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9px] font-medium bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 whitespace-nowrap">
-                    {subClass.name}
+                {hasUnknown && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                    Unknown Item
                   </span>
                 )}
-                {!exp.chartAccount.active && (
-                  <Badge variant="danger" size="sm">
-                    Archived
-                  </Badge>
+                {hasUncategorized && (
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-800 text-zinc-400 border border-zinc-700/60 italic">
+                    Needs Category
+                  </span>
                 )}
               </span>
             ),
@@ -179,9 +156,9 @@ export default function ReceiptList({
             node: (
               <span
                 className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-800 text-zinc-400 border border-zinc-700/60 italic"
-                title="Uncategorized expense"
+                title="No line items"
               >
-                Uncategorized
+                0 line items
               </span>
             ),
           });
@@ -190,9 +167,7 @@ export default function ReceiptList({
         return (
           <Card
             key={exp.id}
-            glowColor="emerald"
-            className="relative animate-card-cascade motion-reduce:animate-none flex-col items-stretch gap-2.5 p-3.5 group hover:border-emerald-500/35 motion-safe:hover:-translate-y-0.5"
-            style={{ animationDelay: `${Math.min(index, 10) * 45}ms` }}
+            className="relative flex-col items-stretch gap-2.5 p-3.5 group bg-[#0a0c10] border-white/[0.08] hover:border-white/20"
           >
             {/* Row 1: Dedicated Title (stretched focus/click target) with Amount */}
             <div className="flex items-start justify-between gap-3 w-full min-w-0">

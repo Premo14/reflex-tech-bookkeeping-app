@@ -262,6 +262,20 @@ func TestInvoiceCRUDFiltersAndDelete(t *testing.T) {
 	if code != 200 || len(filtered["invoices"].([]interface{})) != 1 {
 		t.Fatalf("expected 1 filtered overdue invoice, got code=%d resp=%v", code, filtered)
 	}
+	// Search by invoice amount (both integer and formatted currency)
+	code, amtFiltered := doJSONMap(t, app, "GET", "/api/invoices?search=$1,350.00", nil)
+	if code != 200 || len(amtFiltered["invoices"].([]interface{})) != 1 {
+		t.Fatalf("expected 1 invoice matching $1,350.00, got code=%d resp=%v", code, amtFiltered)
+	}
+	code, amtFiltered2 := doJSONMap(t, app, "GET", "/api/invoices?search=400", nil)
+	if code != 200 || len(amtFiltered2["invoices"].([]interface{})) != 1 {
+		t.Fatalf("expected 1 invoice matching amount 400, got code=%d resp=%v", code, amtFiltered2)
+	}
+	// Date range filter (April 10–30, 2026 includes inv2 issued 2026-04-12 and excludes inv1 on 2026-04-05 & 2025 VOID)
+	code, dateFiltered := doJSONMap(t, app, "GET", "/api/invoices?startDate=2026-04-10&endDate=2026-04-30", nil)
+	if code != 200 || len(dateFiltered["invoices"].([]interface{})) != 1 {
+		t.Fatalf("expected 1 invoice in 2026-04-10..2026-04-30 date range, got code=%d resp=%v", code, dateFiltered)
+	}
 
 	// GetInvoice 200 & 404
 	if code, _ = doJSONMap(t, app, "GET", "/api/invoices/"+itoa(inv1ID), nil); code != 200 {
@@ -278,6 +292,66 @@ func TestInvoiceCRUDFiltersAndDelete(t *testing.T) {
 	if code, _ = doJSONMap(t, app, "PATCH", "/api/invoices/"+itoa(inv1ID), "{bad"); code != 400 {
 		t.Fatalf("expected 400 UpdateInvoice bad JSON, got %d", code)
 	}
+
+	// Invoice number INV-{...} normalization, validation & uniqueness checks
+	code, normResp := doJSONMap(t, app, "POST", "/api/invoices", map[string]interface{}{
+		"invoiceNumber": "2026-77",
+		"clientName":    "Norm Client",
+		"issueDate":     "2026-05-01",
+		"status":        "DRAFT",
+		"items":         []map[string]interface{}{{"description": "Audit", "amount": 100.0}},
+	})
+	if code != 201 {
+		t.Fatalf("expected 201 normalized create, got %d: %v", code, normResp)
+	}
+	normInv := normResp["invoice"].(map[string]interface{})
+	normID := uint(normInv["id"].(float64))
+	if normInv["invoiceNumber"] != "INV-2026-77" {
+		t.Fatalf("expected INV-2026-77, got %v", normInv["invoiceNumber"])
+	}
+
+	code, normResp2 := doJSONMap(t, app, "POST", "/api/invoices", map[string]interface{}{
+		"invoiceNumber": "  #inv_custom 09 ",
+		"clientName":    "Norm Client 2",
+		"issueDate":     "2026-05-01",
+		"status":        "DRAFT",
+		"items":         []map[string]interface{}{{"description": "Setup", "amount": 50.0}},
+	})
+	if code != 201 || normResp2["invoice"].(map[string]interface{})["invoiceNumber"] != "INV-CUSTOM-09" {
+		t.Fatalf("expected INV-CUSTOM-09, got code=%d resp=%v", code, normResp2)
+	}
+	if code, _ = doJSONMap(t, app, "POST", "/api/invoices", map[string]interface{}{
+		"invoiceNumber": "INV-",
+		"clientName":    "Bad Inv",
+		"items":         []map[string]interface{}{{"description": "Bad", "amount": 10.0}},
+	}); code != 400 {
+		t.Fatalf("expected 400 for bare INV-, got %d", code)
+	}
+	if code, _ = doJSONMap(t, app, "POST", "/api/invoices", map[string]interface{}{
+		"invoiceNumber": "2026-77",
+		"clientName":    "Dup Client",
+		"items":         []map[string]interface{}{{"description": "Dup", "amount": 10.0}},
+	}); code != 400 {
+		t.Fatalf("expected 400 for duplicate normalized INV-2026-77, got %d", code)
+	}
+	if code, putResp := doJSONMap(t, app, "PATCH", "/api/invoices/"+itoa(normID), map[string]interface{}{
+		"invoiceNumber": "8801",
+	}); code != 200 || putResp["invoice"].(map[string]interface{})["invoiceNumber"] != "INV-8801" {
+		t.Fatalf("expected PATCH to normalize invoiceNumber to INV-8801, got code=%d resp=%v", code, putResp)
+	}
+	if code, _ = doJSONMap(t, app, "PATCH", "/api/invoices/"+itoa(normID), map[string]interface{}{
+		"invoiceNumber": "INV-",
+	}); code != 400 {
+		t.Fatalf("expected 400 for PATCH with bare INV-, got %d", code)
+	}
+	if code, _ = doJSONMap(t, app, "PATCH", "/api/invoices/"+itoa(normID), map[string]interface{}{
+		"invoiceNumber": "INV-CUSTOM-09",
+	}); code != 400 {
+		t.Fatalf("expected 400 for PATCH duplicate invoiceNumber, got %d", code)
+	}
+	_, _ = doJSONMap(t, app, "DELETE", "/api/invoices/"+itoa(normID), nil)
+	norm2ID := uint(normResp2["invoice"].(map[string]interface{})["id"].(float64))
+	_, _ = doJSONMap(t, app, "DELETE", "/api/invoices/"+itoa(norm2ID), nil)
 	if code, _ = doJSONMap(t, app, "PATCH", "/api/invoices/"+itoa(inv1ID), map[string]interface{}{
 		"dueDate": "2026-01-01",
 	}); code != 400 {
@@ -722,8 +796,8 @@ func TestRulesControllerFullLifecycle(t *testing.T) {
 	}
 	var checkRule models.BankRule
 	testDB.First(&checkRule, rule2ID)
-	if checkRule.Priority != 0 {
-		t.Fatalf("expected rule2 priority=0 after reorder, got %d", checkRule.Priority)
+	if checkRule.Priority != 1 {
+		t.Fatalf("expected rule2 priority=1 after reorder, got %d", checkRule.Priority)
 	}
 
 	// ApplyAllRules

@@ -1,256 +1,395 @@
-import { Button } from "../ui/Button";
+import { useState } from "react";
+import { Badge } from "../ui/Badge";
 import { LoadingSpinner } from "../ui/LoadingSpinner";
 import type { ProfitLossReport } from "../../types/models";
 import { formatDateMMDDYYYY } from "../../utils/dateUtils";
 import { formatCurrency } from "../../utils/formatCurrency";
+import { ReportWarningBanner } from "./ReportWarningBanner";
 
 interface ProfitLossTabProps {
   report: ProfitLossReport | null;
   isLoading: boolean;
+  basis?: "ACCRUAL" | "CASH";
   onViewUncategorized?: () => void;
+  onInspectAccount?: (accountCode: string, accountId?: number) => void;
   onClose: () => void;
 }
 
 export function ProfitLossTab({
   report,
   isLoading,
+  basis = "ACCRUAL",
   onViewUncategorized,
+  onInspectAccount,
   onClose,
 }: ProfitLossTabProps) {
-  return (
-    <>
-      <div className="bg-emerald-500/10 border border-emerald-500/20 p-3 sm:p-3.5 rounded-xl flex items-start gap-3 backdrop-blur-md print:hidden">
-        <svg className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+  const [showExcludedDetails, setShowExcludedDetails] = useState(false);
+
+  if (!report && isLoading) {
+    return (
+      <div className="py-12 flex items-center justify-center text-zinc-400 flex-col">
+        <LoadingSpinner size="lg" color="text-emerald-500" className="mb-3" />
+        <p className="text-sm">Generating Profit &amp; Loss statement...</p>
+      </div>
+    );
+  }
+
+  if (!report) {
+    return (
+      <div className="py-10 flex items-center justify-center text-zinc-400 flex-col rounded-xl border border-white/10 bg-[#0a0c10]">
+        <svg className="w-10 h-10 mb-3 opacity-30" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
         </svg>
-        <div>
-          <h5 className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-            What is a Profit &amp; Loss (P&amp;L) Statement?
-          </h5>
-          <p className="text-xs text-emerald-200/80 mt-1 leading-relaxed">
-            The P&amp;L (also known as an Income Statement) summarizes the revenues, costs, and operating expenses incurred during a specific time window.
-            It shows your net profitability—whether your core business model generates more operating income than it spends to stay open.
+        <p className="text-sm">Select dates and generate to view P&amp;L</p>
+      </div>
+    );
+  }
+
+  const effectiveBasis = (report.basis || basis).toUpperCase() === "CASH" ? "CASH" : "ACCRUAL";
+  const hasCogs = Boolean(report.totalCogs && report.totalCogs !== 0);
+  const opExLines =
+    hasCogs && report.operatingExpenses?.length ? report.operatingExpenses : report.expenses ?? [];
+  const opExTotal =
+    hasCogs && report.totalOperatingExpenses !== undefined ? report.totalOperatingExpenses : report.totalExpenses;
+
+  const totalUncatCount = (report.uncategorizedTxCount || 0) + (report.uncategorizedExpCount || 0);
+  const suspenseRev = (report.revenue ?? []).find((r) => r.accountCode === "9998");
+  const suspenseExp = (report.expenses ?? []).find((e) => e.accountCode === "9999");
+  const topExpense = [...(report.expenses ?? [])].sort((a, b) => b.total - a.total)[0];
+  const excludedCount = (report.excludedTxCount || 0) + (report.excludedExpCount || 0);
+
+  return (
+    <div className={`space-y-4 transition-opacity duration-200 ${isLoading ? "opacity-50 pointer-events-none" : ""}`}>
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-1 min-[340px]:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+        <div className="cq-card rounded-xl border border-white/10 bg-[#0a0c10] p-2.5 sm:p-3.5 min-w-0">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Total Revenue</span>
+          <p className="fluid-kpi-xl font-black text-emerald-400 mt-1 font-mono tabular-nums whitespace-nowrap">
+            {formatCurrency(report.totalRevenue)}
           </p>
+          <span className="text-[10px] text-zinc-500">
+            {(report.revenue ?? []).length} revenue accounts
+          </span>
+        </div>
+
+        <div className="cq-card rounded-xl border border-white/10 bg-[#0a0c10] p-2.5 sm:p-3.5 min-w-0">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+            {hasCogs ? "Gross Profit" : "Operating Expenses"}
+          </span>
+          <p className={`fluid-kpi-xl font-black mt-1 font-mono tabular-nums whitespace-nowrap ${hasCogs ? "text-emerald-300" : "text-rose-400"}`}>
+            {formatCurrency(hasCogs ? report.grossProfit ?? 0 : report.totalExpenses)}
+          </p>
+          <span className="text-[10px] text-zinc-500 font-mono">
+            {hasCogs && report.grossMarginPercent !== undefined
+              ? `${report.grossMarginPercent.toFixed(1)}% gross margin`
+              : `${opExLines.length} expense accounts`}
+          </span>
+        </div>
+
+        <div className="cq-card rounded-xl border border-white/10 bg-[#0a0c10] p-2.5 sm:p-3.5 min-w-0">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Total Expenses</span>
+          <p className="fluid-kpi-xl font-black text-rose-400 mt-1 font-mono tabular-nums whitespace-nowrap">
+            {formatCurrency(report.totalExpenses)}
+          </p>
+          <span className="text-[10px] text-zinc-500">
+            {hasCogs ? `Includes ${formatCurrency(report.totalCogs ?? 0)} COGS` : "Deductible operating spend"}
+          </span>
+        </div>
+
+        <div
+          className={`cq-card rounded-xl border p-2.5 sm:p-3.5 min-w-0 ${
+            report.netIncome >= 0
+              ? "bg-emerald-500/10 border-emerald-500/30"
+              : "bg-rose-500/10 border-rose-500/30"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-300">Net Income</span>
+            <Badge variant={report.netIncome >= 0 ? "success" : "danger"} size="sm">
+              {effectiveBasis === "CASH" ? "Cash" : "Accrual"}
+            </Badge>
+          </div>
+          <p
+            className={`fluid-kpi-xl font-black mt-1 font-mono tabular-nums whitespace-nowrap ${
+              report.netIncome >= 0 ? "text-emerald-300" : "text-rose-300"
+            }`}
+          >
+            {formatCurrency(report.netIncome)}
+          </p>
+          <span className="text-[10px] text-zinc-400 font-mono">
+            {report.netMarginPercent !== undefined ? `${report.netMarginPercent.toFixed(1)}% net margin` : "Operating bottom line"}
+          </span>
         </div>
       </div>
 
-      {!report && isLoading ? (
-        <div className="py-12 flex items-center justify-center text-zinc-400 flex-col">
-          <LoadingSpinner size="lg" color="text-emerald-500" className="mb-3" />
-          <p className="text-sm">Generating Profit &amp; Loss statement...</p>
-        </div>
-      ) : !report ? (
-        <div className="py-10 flex items-center justify-center text-zinc-400 flex-col">
-          <svg className="w-12 h-12 mb-4 opacity-20" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          </svg>
-          <p>Select dates and generate to view P&amp;L</p>
-        </div>
-      ) : (
-        <div
-          className={`max-w-3xl mx-auto w-full space-y-5 surface-glass border border-white/5 p-4 sm:p-6 rounded-xl shadow-inner print:bg-white print:text-black print:border-none print:shadow-none print:p-0 transition-opacity duration-200 ${
-            isLoading ? "opacity-50 pointer-events-none" : ""
-          }`}
-        >
-          <div className="text-center border-b border-white/10 print:border-black/20 pb-4">
-            <h3 className="text-xl font-bold uppercase tracking-wider text-white print:text-black">
+      {/* Actionable Warnings */}
+      {totalUncatCount > 0 && (
+        <ReportWarningBanner
+          severity="warning"
+          title="Uncategorized Items in Suspense"
+          badgeText={`${totalUncatCount} Uncategorized`}
+          message={
+            <>
+              There are {report.uncategorizedTxCount} transactions and {report.uncategorizedExpCount} expenses
+              without an assigned category in this period (booked to Suspense 9998 / 9999).
+            </>
+          }
+          actions={[
+            ...(onInspectAccount && suspenseExp
+              ? [
+                  {
+                    label: "Inspect Suspense 9999",
+                    onClick: () => onInspectAccount("9999", suspenseExp.accountId),
+                    variant: "warning" as const,
+                  },
+                ]
+              : []),
+            ...(onInspectAccount && suspenseRev
+              ? [
+                  {
+                    label: "Inspect Suspense 9998",
+                    onClick: () => onInspectAccount("9998", suspenseRev.accountId),
+                    variant: "warning" as const,
+                  },
+                ]
+              : []),
+            ...(onViewUncategorized
+              ? [
+                  {
+                    label: "Filter Uncategorized in Ledger →",
+                    onClick: () => {
+                      onViewUncategorized();
+                      onClose();
+                    },
+                    variant: "warning" as const,
+                  },
+                ]
+              : []),
+          ]}
+        />
+      )}
+
+      {report.netIncome < 0 && (
+        <ReportWarningBanner
+          severity="error"
+          title="Operating Loss in Period"
+          badgeText={formatCurrency(report.netIncome)}
+          message={
+            <>
+              Expenses exceeded revenue on {effectiveBasis.toLowerCase()} basis.
+              {topExpense && (
+                <>
+                  {" "}
+                  Largest cost driver: <strong>{topExpense.accountName}</strong> ({formatCurrency(topExpense.total)}).
+                </>
+              )}
+            </>
+          }
+          actions={
+            onInspectAccount && topExpense
+              ? [
+                  {
+                    label: `Inspect ${topExpense.accountCode} ${topExpense.accountName} →`,
+                    onClick: () => onInspectAccount(topExpense.accountCode, topExpense.accountId),
+                    variant: "danger",
+                  },
+                ]
+              : []
+          }
+        />
+      )}
+
+      {/* Statement Table */}
+      <div className="rounded-xl border border-white/10 bg-[#0a0c10] p-4 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3.5">
+          <div>
+            <h3 className="text-base font-bold uppercase tracking-wider text-white">
               Profit and Loss Statement
             </h3>
-            <p className="text-xs text-zinc-400 print:text-zinc-600 mt-1.5 font-medium font-mono tabular-nums">
+            <p className="text-xs text-zinc-400 mt-0.5 font-mono tabular-nums">
               {report.startDate || report.endDate
                 ? `${formatDateMMDDYYYY(report.startDate) || "Beginning"} – ${formatDateMMDDYYYY(report.endDate) || "Present"}`
                 : "All Time (Open Books)"}
             </p>
           </div>
-
-          <div>
-            <h4 className="text-xs font-bold text-zinc-400 print:text-zinc-700 uppercase tracking-wider mb-2">
-              Revenue
-            </h4>
-            <div className="space-y-0.5">
-              {(report.revenue ?? []).map((line) => (
-                <div
-                  key={line.accountCode}
-                  className="flex justify-between items-center gap-3 py-1.5 border-b border-white/5 print:border-zinc-200 min-w-0 text-xs"
-                >
-                  <span className="text-zinc-300 print:text-zinc-800 truncate min-w-0 flex-1">
-                    {line.accountName}{" "}
-                    <span className="text-zinc-400 print:text-zinc-500 text-[11px] ml-2 font-mono">
-                      {line.accountCode}
-                    </span>
-                  </span>
-                  <span className="font-medium font-mono tabular-nums text-right shrink-0 print:text-black ml-2">
-                    {formatCurrency(line.total)}
-                  </span>
-                </div>
-              ))}
-              {(report.revenue ?? []).length === 0 && (
-                <div className="text-xs text-zinc-400 py-2 italic">No revenue recorded</div>
-              )}
-            </div>
-            <div className="flex justify-between items-center gap-3 py-2 mt-1 border-t border-white/10 print:border-black/30 min-w-0 text-xs">
-              <span className="font-bold print:text-black truncate">Total Revenue</span>
-              <span className="font-bold font-mono tabular-nums text-right shrink-0 text-emerald-400 print:text-emerald-700">
-                {formatCurrency(report.totalRevenue)}
-              </span>
-            </div>
+          <div className="flex items-center gap-2">
+            <Badge variant={effectiveBasis === "CASH" ? "info" : "success"} size="sm">
+              {effectiveBasis === "CASH" ? "Cash Basis" : "Accrual Basis"}
+            </Badge>
+            <span className="text-[11px] text-zinc-500">Click any line to inspect GL entries</span>
           </div>
-
-          <div>
-            <h4 className="text-xs font-bold text-zinc-400 print:text-zinc-700 uppercase tracking-wider mb-2">
-              Operating Expenses
-            </h4>
-            <div className="space-y-0.5">
-              {(report.expenses ?? []).map((line) => (
-                <div
-                  key={line.accountCode}
-                  className="flex justify-between items-center gap-3 py-1.5 border-b border-white/5 print:border-zinc-200 min-w-0 text-xs"
-                >
-                  <span className="text-zinc-300 print:text-zinc-800 truncate min-w-0 flex-1">
-                    {line.accountName}{" "}
-                    <span className="text-zinc-400 print:text-zinc-500 text-[11px] ml-2 font-mono">
-                      {line.accountCode}
-                    </span>
-                  </span>
-                  <span className="font-medium font-mono tabular-nums text-right shrink-0 print:text-black ml-2">
-                    {formatCurrency(line.total)}
-                  </span>
-                </div>
-              ))}
-              {(report.expenses ?? []).length === 0 && (
-                <div className="text-xs text-zinc-400 py-2 italic">No expenses recorded</div>
-              )}
-            </div>
-            <div className="flex justify-between items-center gap-3 py-2 mt-1 border-t border-white/10 print:border-black/30 min-w-0 text-xs">
-              <span className="font-bold print:text-black truncate">Total Operating Expenses</span>
-              <span className="font-bold font-mono tabular-nums text-right shrink-0 text-red-400 print:text-red-700">
-                {formatCurrency(report.totalExpenses)}
-              </span>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t-2 border-white/10 print:border-black">
-            <div className="flex justify-between items-center">
-              <div>
-                <span className="text-base font-bold uppercase tracking-wider print:text-black">Net Income</span>
-                {report.netMarginPercent !== undefined && (
-                  <span className="block text-[11px] text-zinc-400 print:text-zinc-600 mt-0.5">
-                    Net Profit Margin:{" "}
-                    <strong
-                      className={`font-mono tabular-nums font-bold ${
-                        report.netIncome >= 0
-                          ? "text-emerald-400 print:text-emerald-700"
-                          : "text-rose-400 print:text-rose-700"
-                      }`}
-                    >
-                      {report.netMarginPercent.toFixed(1)}%
-                    </strong>
-                  </span>
-                )}
-              </div>
-              <span
-                className={`text-xl font-black font-mono tabular-nums ${
-                  report.netIncome >= 0
-                    ? "text-emerald-400 print:text-emerald-700"
-                    : "text-red-400 print:text-red-700"
-                }`}
-              >
-                {formatCurrency(report.netIncome)}
-              </span>
-            </div>
-          </div>
-
-          {Boolean(report.totalTax && report.totalTax > 0) && (
-            <div className="pt-3 border-t border-white/5 print:border-zinc-200 flex justify-between items-center text-xs text-zinc-400 print:text-zinc-600">
-              <span>Cumulative Sales Tax Paid (Extracted from Receipts):</span>
-              <span className="font-semibold font-mono tabular-nums text-zinc-200 print:text-black">
-                {formatCurrency(report.totalTax ?? 0)}
-              </span>
-            </div>
-          )}
-
-          {(report.uncategorizedExpCount > 0 || report.uncategorizedTxCount > 0) && (
-            <div className="mt-8 bg-amber-500/10 border border-amber-500/20 p-4 rounded-xl flex items-start gap-3 backdrop-blur-md print:border-amber-400 print:bg-amber-50">
-              <svg
-                className="w-5 h-5 text-amber-500 shrink-0 mt-0.5 print:hidden"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"
-                />
-              </svg>
-              <div>
-                <h5 className="text-sm font-bold text-amber-500 print:text-amber-800">
-                  Uncategorized Items in Suspense
-                </h5>
-                <p className="text-sm text-amber-200/80 print:text-amber-900 mt-1">
-                  There are {report.uncategorizedTxCount} transactions and {report.uncategorizedExpCount} expenses
-                  without an assigned category in this period. These are currently included under Suspense (Accounts
-                  9998 / 9999).
-                </p>
-                {onViewUncategorized && (
-                  <Button
-                    variant="warning"
-                    size="sm"
-                    glow
-                    onClick={() => {
-                      onViewUncategorized();
-                      onClose();
-                    }}
-                    className="mt-2.5 print:hidden"
-                  >
-                    Filter Uncategorized in Ledger →
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {(report.excludedExpCount > 0 || report.excludedTxCount > 0) && (
-            <div className="mt-4 bg-zinc-500/10 border border-zinc-500/20 p-4 rounded-xl flex items-start gap-3 backdrop-blur-md print:border-zinc-300 print:bg-zinc-50">
-              <svg
-                className="w-5 h-5 text-zinc-400 shrink-0 mt-0.5 print:hidden"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
-              <div>
-                <h5 className="text-sm font-bold text-zinc-400 print:text-zinc-800">Excluded Items Footnote</h5>
-                <p className="text-sm text-zinc-400 print:text-zinc-700 mt-1">
-                  This period contains intentionally excluded items (duplicates or personal expenses) omitted from the
-                  operating calculations above:
-                </p>
-                <ul className="text-sm text-zinc-400 print:text-zinc-700 mt-1 list-disc list-inside">
-                  {report.excludedTxCount > 0 && (
-                    <li>
-                      {report.excludedTxCount} Excluded Transactions ({formatCurrency(report.excludedTxTotal)})
-                    </li>
-                  )}
-                  {report.excludedExpCount > 0 && (
-                    <li>
-                      {report.excludedExpCount} Excluded Expenses ({formatCurrency(report.excludedExpTotal)})
-                    </li>
-                  )}
-                </ul>
-              </div>
-            </div>
-          )}
         </div>
-      )}
-    </>
+
+        {/* Revenue Section */}
+        <div>
+          <h4 className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider mb-2">
+            I. Operating Revenue
+          </h4>
+          <div className="divide-y divide-white/[0.06] border-y border-white/10">
+            {(report.revenue ?? []).map((line) => {
+              const pct = report.totalRevenue > 0 ? (line.total / report.totalRevenue) * 100 : 0;
+              return (
+                <button
+                  type="button"
+                  key={line.accountCode}
+                  onClick={() => onInspectAccount?.(line.accountCode, line.accountId)}
+                  className={`w-full text-left flex justify-between items-center gap-3 py-2 px-2 rounded transition-colors min-w-0 text-xs ${
+                    onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer" : ""
+                  }`}
+                >
+                  <span className="text-zinc-200 truncate min-w-0 flex-1 flex items-center gap-2">
+                    <span className="text-zinc-400 text-[11px] font-mono shrink-0">{line.accountCode}</span>
+                    <span className="truncate">{line.accountName}</span>
+                    {line.accountCode === "9998" && (
+                      <Badge variant="warning" size="sm">Suspense</Badge>
+                    )}
+                  </span>
+                  <span className="hidden min-[380px]:inline-block font-mono text-[11px] text-zinc-500 shrink-0 w-12 sm:w-14 text-right">
+                    {pct.toFixed(1)}%
+                  </span>
+                  <span className="font-semibold font-mono tabular-nums text-right shrink-0 whitespace-nowrap text-white min-w-[5.5rem] sm:w-28">
+                    {formatCurrency(line.total)}
+                  </span>
+                </button>
+              );
+            })}
+            {(report.revenue ?? []).length === 0 && (
+              <div className="text-xs text-zinc-400 py-3 px-2 italic">No revenue recorded</div>
+            )}
+          </div>
+          <div className="flex justify-between items-center gap-3 py-2.5 px-2 text-xs font-bold">
+            <span className="text-white uppercase tracking-wider">Total Revenue</span>
+            <span className="font-mono tabular-nums text-emerald-400">{formatCurrency(report.totalRevenue)}</span>
+          </div>
+        </div>
+
+        {hasCogs && (
+          <div className="bg-zinc-900/50 border border-white/10 rounded-xl px-3.5 py-2.5 space-y-1.5 text-xs">
+            <div className="flex justify-between items-center text-zinc-300">
+              <span>Less: Cost of Goods Sold (COGS)</span>
+              <span className="font-mono tabular-nums text-amber-300">({formatCurrency(report.totalCogs ?? 0)})</span>
+            </div>
+            <div className="flex justify-between items-center font-bold pt-1.5 border-t border-white/10">
+              <span className="text-white">
+                Gross Profit{" "}
+                {report.grossMarginPercent !== undefined && (
+                  <span className="text-[11px] font-normal text-zinc-400 ml-1">
+                    ({report.grossMarginPercent.toFixed(1)}% margin)
+                  </span>
+                )}
+              </span>
+              <span className="font-mono tabular-nums text-emerald-300">{formatCurrency(report.grossProfit ?? 0)}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Expenses Section */}
+        <div>
+          <h4 className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider mb-2">
+            {hasCogs ? "III." : "II."} Operating Expenses
+          </h4>
+          <div className="divide-y divide-white/[0.06] border-y border-white/10">
+            {opExLines.map((line) => {
+              const pct = opExTotal > 0 ? (line.total / opExTotal) * 100 : 0;
+              return (
+                <button
+                  type="button"
+                  key={line.accountCode}
+                  onClick={() => onInspectAccount?.(line.accountCode, line.accountId)}
+                  className={`w-full text-left flex justify-between items-center gap-3 py-2 px-2 rounded transition-colors min-w-0 text-xs ${
+                    onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer" : ""
+                  }`}
+                >
+                  <span className="text-zinc-200 truncate min-w-0 flex-1 flex items-center gap-2">
+                    <span className="text-zinc-400 text-[11px] font-mono shrink-0">{line.accountCode}</span>
+                    <span className="truncate">{line.accountName}</span>
+                    {line.accountCode === "9999" && (
+                      <Badge variant="warning" size="sm">Suspense</Badge>
+                    )}
+                  </span>
+                  <span className="hidden min-[380px]:inline-block font-mono text-[11px] text-zinc-500 shrink-0 w-12 sm:w-14 text-right">
+                    {pct.toFixed(1)}%
+                  </span>
+                  <span className="font-semibold font-mono tabular-nums text-right shrink-0 whitespace-nowrap text-white min-w-[5.5rem] sm:w-28">
+                    {formatCurrency(line.total)}
+                  </span>
+                </button>
+              );
+            })}
+            {opExLines.length === 0 && (
+              <div className="text-xs text-zinc-400 py-3 px-2 italic">No expenses recorded</div>
+            )}
+          </div>
+          <div className="flex justify-between items-center gap-3 py-2.5 px-2 text-xs font-bold">
+            <span className="text-white uppercase tracking-wider">Total Operating Expenses</span>
+            <span className="font-mono tabular-nums text-rose-400">{formatCurrency(opExTotal)}</span>
+          </div>
+        </div>
+
+        {/* Bottom Line */}
+        <div className="pt-4 border-t-2 border-white/15 flex justify-between items-center">
+          <div>
+            <span className="text-base font-bold uppercase tracking-wider text-white">Net Income</span>
+            {report.netMarginPercent !== undefined && (
+              <span className="block text-[11px] text-zinc-400 mt-0.5">
+                Net Profit Margin:{" "}
+                <strong
+                  className={`font-mono tabular-nums font-bold ${
+                    report.netIncome >= 0 ? "text-emerald-400" : "text-rose-400"
+                  }`}
+                >
+                  {report.netMarginPercent.toFixed(1)}%
+                </strong>
+              </span>
+            )}
+          </div>
+          <span
+            className={`text-xl font-black font-mono tabular-nums ${
+              report.netIncome >= 0 ? "text-emerald-400" : "text-rose-400"
+            }`}
+          >
+            {formatCurrency(report.netIncome)}
+          </span>
+        </div>
+
+        {Boolean(report.totalTax && report.totalTax > 0) && (
+          <div className="pt-3 border-t border-white/10 flex justify-between items-center text-xs text-zinc-400">
+            <span>Cumulative Sales Tax Paid (Extracted from Receipts):</span>
+            <span className="font-semibold font-mono tabular-nums text-zinc-200">
+              {formatCurrency(report.totalTax ?? 0)}
+            </span>
+          </div>
+        )}
+
+        {excludedCount > 0 && (
+          <div className="pt-2 border-t border-white/10 text-xs">
+            <button
+              type="button"
+              onClick={() => setShowExcludedDetails((v) => !v)}
+              className="flex items-center justify-between w-full text-left text-zinc-400 hover:text-zinc-200 cursor-pointer py-1"
+            >
+              <span className="font-semibold">
+                Excluded Non-Operating Items Omitted ({excludedCount})
+              </span>
+              <span className="font-mono text-[11px]">{showExcludedDetails ? "Hide ▲" : "Details ▼"}</span>
+            </button>
+            {showExcludedDetails && (
+              <ul className="text-xs text-zinc-400 mt-1.5 list-disc list-inside space-y-0.5 pl-1">
+                {report.excludedTxCount > 0 && (
+                  <li>
+                    {report.excludedTxCount} Excluded Transactions ({formatCurrency(report.excludedTxTotal)})
+                  </li>
+                )}
+                {report.excludedExpCount > 0 && (
+                  <li>
+                    {report.excludedExpCount} Excluded Expenses ({formatCurrency(report.excludedExpTotal)})
+                  </li>
+                )}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

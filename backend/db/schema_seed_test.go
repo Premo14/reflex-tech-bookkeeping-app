@@ -61,8 +61,8 @@ func TestInitSchemaAndSeed_FreshAndIdempotent(t *testing.T) {
 		t.Fatalf("seeded %d bank rules, want %d", len(rules), len(defaultBankRules))
 	}
 	for _, r := range rules {
-		if r.CategoryAccountID == nil || *r.CategoryAccountID == 0 {
-			t.Errorf("rule %q missing mapped CategoryAccountID", r.Name)
+		if r.CategoryAccountID == nil && !r.ContinueMatching {
+			t.Errorf("rule %q missing mapped CategoryAccountID and ContinueMatching=false", r.Name)
 		}
 		var conds []models.RuleCondition
 		if err := json.Unmarshal([]byte(r.ConditionsJSON), &conds); err != nil || len(conds) == 0 {
@@ -251,6 +251,9 @@ func TestSeedDefaultBankRules_ValidAccountCodes(t *testing.T) {
 	}
 
 	for _, rule := range defaultBankRules {
+		if rule.AccountCode == "" && rule.ContinueMatching {
+			continue
+		}
 		if !accountCodes[rule.AccountCode] {
 			t.Errorf("Rule %q references non-existent account code %s", rule.Name, rule.AccountCode)
 		}
@@ -263,7 +266,7 @@ func TestDefaultAccounts_Count(t *testing.T) {
 	if len(defaultAccounts) == 0 {
 		t.Fatal("defaultAccounts is empty")
 	}
-	expected := 41
+	expected := 54
 	if len(defaultAccounts) != expected {
 		t.Errorf("defaultAccounts count = %d, want %d", len(defaultAccounts), expected)
 	}
@@ -273,7 +276,7 @@ func TestDefaultBankRules_Count(t *testing.T) {
 	if len(defaultBankRules) == 0 {
 		t.Fatal("defaultBankRules is empty")
 	}
-	expected := 216
+	expected := 226
 	if len(defaultBankRules) != expected {
 		t.Errorf("defaultBankRules count = %d, want %d", len(defaultBankRules), expected)
 	}
@@ -283,6 +286,9 @@ func TestDefaultBankRules_Count(t *testing.T) {
 
 func TestDefaultBankRules_Categories(t *testing.T) {
 	for _, entry := range defaultBankRules {
+		if entry.AccountCode == "" && entry.ContinueMatching {
+			continue
+		}
 		found := false
 		for _, acct := range defaultAccounts {
 			if acct.Code == entry.AccountCode {
@@ -396,7 +402,7 @@ func TestDefaultAccounts_Types(t *testing.T) {
 	for _, entry := range defaultAccounts {
 		types[entry.Type]++
 	}
-	expectedTypes := map[string]int{"ASSET": 6, "LIABILITY": 5, "EQUITY": 3, "REVENUE": 4, "EXPENSE": 23}
+	expectedTypes := map[string]int{"ASSET": 12, "LIABILITY": 9, "EQUITY": 4, "REVENUE": 5, "EXPENSE": 24}
 	for wantType, wantCount := range expectedTypes {
 		if got := types[wantType]; got != wantCount {
 			t.Errorf("Type %s count = %d, want %d", wantType, got, wantCount)
@@ -416,8 +422,8 @@ func TestDefaultAccounts_ScheduleCLines(t *testing.T) {
 			}
 		}
 	}
-	if revenueAndExpense != 27 {
-		t.Errorf("Expected 27 REVENUE+EXPENSE accounts, got %d", revenueAndExpense)
+	if revenueAndExpense != 29 {
+		t.Errorf("Expected 29 REVENUE+EXPENSE accounts, got %d", revenueAndExpense)
 	}
 }
 
@@ -500,7 +506,7 @@ func TestDefaultAccounts_NonTaxAccountsNoScheduleC(t *testing.T) {
 // ---- defaultBankRules: account codes span valid ranges ----
 
 func TestDefaultBankRules_AccountCodeRanges(t *testing.T) {
-	// Bank rules should only reference expense accounts (5xxx)
+	// Categorizing bank rules should only reference expense accounts (5xxx)
 	expenseCodes := make(map[string]bool)
 	for _, entry := range defaultAccounts {
 		if entry.Type == "EXPENSE" {
@@ -508,6 +514,9 @@ func TestDefaultBankRules_AccountCodeRanges(t *testing.T) {
 		}
 	}
 	for _, rule := range defaultBankRules {
+		if rule.AccountCode == "" && rule.ContinueMatching {
+			continue
+		}
 		if !expenseCodes[rule.AccountCode] {
 			t.Errorf("Rule %q references non-expense account code %s", rule.Name, rule.AccountCode)
 		}

@@ -16,10 +16,18 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [uploadMode, setUploadMode] = useState<"separate" | "batch">("separate");
+  const [stagedBatchFiles, setStagedBatchFiles] = useState<File[]>([]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
-      await processUpload(Array.from(e.target.files));
+      const picked = Array.from(e.target.files);
+      if (uploadMode === "batch") {
+        setStagedBatchFiles((prev) => [...prev, ...picked]);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        return;
+      }
+      await processUpload(picked);
     }
   };
 
@@ -47,11 +55,31 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
     setIsDragging(false);
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await processUpload(Array.from(e.dataTransfer.files));
+      const dropped = Array.from(e.dataTransfer.files);
+      if (uploadMode === "batch") {
+        setStagedBatchFiles((prev) => [...prev, ...dropped]);
+        return;
+      }
+      await processUpload(dropped);
     }
   };
 
-  const processUpload = async (files: File[]) => {
+  const moveBatchFile = (index: number, delta: -1 | 1) => {
+    setStagedBatchFiles((prev) => {
+      const nextIdx = index + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  };
+
+  const removeBatchFile = (index: number) => {
+    setStagedBatchFiles((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const processUpload = async (files: File[], batchGroupId?: string) => {
     setIsUploading(true);
     setError(null);
     let successCount = 0;
@@ -68,7 +96,7 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
     try {
       for (const file of uploadList) {
         try {
-          const res = await uploadFile(file);
+          const res = await uploadFile(file, batchGroupId);
           successCount++;
           if (res?.queued) {
             queuedCount++;
@@ -109,6 +137,41 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
   return (
     <div className="space-y-4">
       <AIStatusDisplay aiStatus={aiStatus} variant="uploader" onRefresh={() => void refreshAIStatus()} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-900/60 border border-white/10 rounded-xl p-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setUploadMode("separate");
+              setStagedBatchFiles([]);
+            }}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer border ${
+              uploadMode === "separate"
+                ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-sm"
+                : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/[0.08] hover:text-white"
+            }`}
+          >
+            Separate Receipts
+          </button>
+          <button
+            type="button"
+            onClick={() => setUploadMode("batch")}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer border ${
+              uploadMode === "batch"
+                ? "bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm"
+                : "bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/[0.08] hover:text-white"
+            }`}
+          >
+            Single Multi-Photo Receipt
+          </button>
+        </div>
+        <span className="text-[11px] text-zinc-400 px-1">
+          {uploadMode === "batch"
+            ? "All staged photos will be stitched sequentially into 1 expense"
+            : "Each file creates its own expense or bank import"}
+        </span>
+      </div>
 
       <div
         role="button"
@@ -174,6 +237,79 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
           </p>
         )}
       </div>
+
+      {uploadMode === "batch" && stagedBatchFiles.length > 0 && (
+        <div className="bg-zinc-900/70 border border-amber-500/30 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-sm font-semibold text-amber-300">
+              Staged Receipt Photos ({stagedBatchFiles.length} {stagedBatchFiles.length === 1 ? "part" : "parts"})
+            </h4>
+            <button
+              type="button"
+              onClick={() => setStagedBatchFiles([])}
+              className="text-xs text-zinc-400 hover:text-rose-300"
+            >
+              Clear
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+            {stagedBatchFiles.map((f, idx) => (
+              <div
+                key={`${f.name}-${idx}`}
+                className="flex items-center justify-between gap-2 bg-zinc-950/70 border border-white/10 rounded-lg px-3 py-1.5 text-xs"
+              >
+                <span className="text-zinc-200 truncate">
+                  <span className="text-amber-400 font-mono mr-2">Part {idx + 1}</span>
+                  {f.name}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={idx === 0}
+                    onClick={() => moveBatchFile(idx, -1)}
+                    className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 disabled:opacity-30"
+                    title="Move up"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    disabled={idx === stagedBatchFiles.length - 1}
+                    onClick={() => moveBatchFile(idx, 1)}
+                    className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 disabled:opacity-30"
+                    title="Move down"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeBatchFile(idx)}
+                    className="px-1.5 py-0.5 rounded bg-rose-950/60 text-rose-300 hover:bg-rose-900/70"
+                    title="Remove"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={isUploading}
+            onClick={async () => {
+              const groupId = `batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+              const filesToSend = [...stagedBatchFiles];
+              setStagedBatchFiles([]);
+              await processUpload(filesToSend, groupId);
+            }}
+            className="w-full py-2 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-sm transition-colors disabled:opacity-50"
+          >
+            {isUploading
+              ? "Uploading & Stitching..."
+              : `Upload & Stitch ${stagedBatchFiles.length} ${stagedBatchFiles.length === 1 ? "Photo" : "Photos"} Into 1 Expense`}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

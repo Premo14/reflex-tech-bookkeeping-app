@@ -138,8 +138,8 @@ export function DetailLinkPicker({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full">
-          <div className="flex items-center gap-1.5">
-            <label htmlFor="detail-link-start" className="text-xs text-zinc-400 font-medium">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 min-[380px]:flex-initial">
+            <label htmlFor="detail-link-start" className="text-xs text-zinc-400 font-medium shrink-0">
               From
             </label>
             <Input
@@ -147,12 +147,12 @@ export function DetailLinkPicker({
               type="date"
               value={linkStartDate}
               onChange={(e) => onLinkStartDateChange(e.target.value)}
-              className="text-xs py-1 w-32"
+              className="text-xs py-1 w-full min-[380px]:w-32"
               title="Start Date"
             />
           </div>
-          <div className="flex items-center gap-1.5">
-            <label htmlFor="detail-link-end" className="text-xs text-zinc-400 font-medium">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 min-[380px]:flex-initial">
+            <label htmlFor="detail-link-end" className="text-xs text-zinc-400 font-medium shrink-0">
               To
             </label>
             <Input
@@ -160,7 +160,7 @@ export function DetailLinkPicker({
               type="date"
               value={linkEndDate}
               onChange={(e) => onLinkEndDateChange(e.target.value)}
-              className="text-xs py-1 w-32"
+              className="text-xs py-1 w-full min-[380px]:w-32"
               title="End Date"
             />
           </div>
@@ -170,7 +170,7 @@ export function DetailLinkPicker({
             placeholder={isInvoiceMode ? "Search Client / Invoice #..." : "Search Amount / Text..."}
             value={linkSearch}
             onChange={(e) => onLinkSearchChange(e.target.value)}
-            className="w-full sm:w-44 text-xs py-1 flex-1"
+            className="text-xs py-1 min-w-[160px] flex-1 sm:w-44"
           />
         </div>
       </div>
@@ -245,8 +245,8 @@ export function DetailLinkPicker({
                     onClick={() => onSelectLinkId(e.id)}
                     className="flex-col! items-start! gap-1 rounded-none! border-0!"
                   >
-                    <div className="w-full flex justify-between items-center gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
+                    <div className="w-full flex flex-wrap justify-between items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
                         <span className="font-semibold text-white font-mono tabular-nums">
                           {formatCurrency(e.amount)}
                         </span>
@@ -254,12 +254,12 @@ export function DetailLinkPicker({
                           <Badge variant="warning">Under-Allocated</Badge>
                         )}
                         {e.chartAccount && (
-                          <Badge variant="purple" className="font-mono">
+                          <Badge variant="purple" className="font-mono max-w-full truncate">
                             {e.chartAccount.code} {e.chartAccount.name}
                           </Badge>
                         )}
                       </div>
-                      <span className="text-xs text-zinc-400">{formatDate(e.timestamp)}</span>
+                      <span className="text-xs text-zinc-400 shrink-0">{formatDate(e.timestamp)}</span>
                     </div>
                     <div className="text-sm text-zinc-400 truncate w-full">
                       {e.vendor} — {e.description}
@@ -278,8 +278,8 @@ export function DetailLinkPicker({
                     onClick={() => onSelectLinkId(t.id)}
                     className="flex-col! items-start! gap-1 rounded-none! border-0!"
                   >
-                    <div className="w-full flex justify-between items-center gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
+                    <div className="w-full flex flex-wrap justify-between items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
                         <span className="font-semibold text-white font-mono tabular-nums">
                           {formatCurrency(t.amount)}
                         </span>
@@ -287,12 +287,12 @@ export function DetailLinkPicker({
                           <Badge variant="warning">Under-Allocated</Badge>
                         )}
                         {t.chartAccount && (
-                          <Badge variant="info" className="font-mono">
+                          <Badge variant="info" className="font-mono max-w-full truncate">
                             {t.chartAccount.code} {t.chartAccount.name}
                           </Badge>
                         )}
                       </div>
-                      <span className="text-xs text-zinc-400">{formatDate(t.date)}</span>
+                      <span className="text-xs text-zinc-400 shrink-0">{formatDate(t.date)}</span>
                     </div>
                     <div className="text-sm text-zinc-400 truncate w-full">{t.description}</div>
                   </Card>

@@ -9,18 +9,18 @@ import (
 // ---- SeedChartOfAccounts: defaultAccounts data integrity ----
 
 func TestDefaultAccounts(t *testing.T) {
-	// Verify all 41 expected accounts are defined
-	if len(defaultAccounts) != 41 {
-		t.Errorf("expected 41 default accounts, got %d", len(defaultAccounts))
+	// Verify all 54 expected accounts are defined
+	if len(defaultAccounts) != 54 {
+		t.Errorf("expected 54 default accounts, got %d", len(defaultAccounts))
 	}
 
 	// Check required types exist
 	expectedTypes := map[string]int{
-		"ASSET":     6,
-		"LIABILITY": 5,
-		"EQUITY":    3,
-		"REVENUE":   4,
-		"EXPENSE":   23,
+		"ASSET":     12,
+		"LIABILITY": 9,
+		"EQUITY":    4,
+		"REVENUE":   5,
+		"EXPENSE":   24,
 	}
 
 	typeCount := make(map[string]int)
@@ -71,9 +71,9 @@ func TestDefaultAccounts(t *testing.T) {
 // ---- SeedDefaultBankRules: defaultBankRules data integrity ----
 
 func TestDefaultBankRules(t *testing.T) {
-	// Verify rules count (216 rules across business categories)
-	if len(defaultBankRules) != 216 {
-		t.Errorf("expected 216 default bank rules, got %d", len(defaultBankRules))
+	// Verify starter rules count (226 rules across business categories)
+	if len(defaultBankRules) != 226 {
+		t.Errorf("expected 226 default bank rules, got %d", len(defaultBankRules))
 	}
 
 	// Check each rule has required fields
@@ -84,7 +84,7 @@ func TestDefaultBankRules(t *testing.T) {
 		if len(r.Keywords) == 0 {
 			t.Errorf("rule %d (%s) has no keywords", i, r.Name)
 		}
-		if r.AccountCode == "" {
+		if r.AccountCode == "" && !r.ContinueMatching {
 			t.Errorf("rule %d (%s) has empty AccountCode", i, r.Name)
 		}
 	}

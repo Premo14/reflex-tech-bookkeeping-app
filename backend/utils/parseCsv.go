@@ -211,23 +211,68 @@ func ParseCsvStatement(filePath string) {
 	baseName := filepath.Base(filePath)
 	var accountID string
 	var chartAccountID *uint
-
 	if preambleAccountID != "" {
 		accountID = "CSV-" + preambleAccountID
-		chartAccountID = resolveOrCreateChartAccount(accountID, "", accountType, accountLabel, subType)
-	} else {
-		// Stable default account mapping: reuse primary 1010 Checking (or 2020 Credit Card)
-		targetCode := "1010"
-		if isCreditCard {
-			targetCode = "2020"
+	}
+
+	// Evaluate Tier 1 BANK_FEED rules before Smart Adoption / default fallback
+	matchedFeedRule := MatchBankFeedRule(db.DB, BankFeedMatchContext{
+		AccountID:      accountID,
+		Institution:    accountLabel,
+		AccountSubType: subType,
+		Filename:       baseName,
+	})
+	invertCSVSign := false
+	if matchedFeedRule != nil {
+		invertCSVSign = matchedFeedRule.InvertCSVSign
+		if matchedFeedRule.TargetChartAccountID != nil {
+			var targetAcc models.ChartAccount
+			if err := db.DB.Where("id = ? AND active = ?", *matchedFeedRule.TargetChartAccountID, true).First(&targetAcc).Error; err == nil {
+				updates := map[string]interface{}{}
+				if cleanName := strings.TrimSpace(matchedFeedRule.NormalizedAccountName); cleanName != "" && targetAcc.Name != cleanName {
+					updates["name"] = cleanName
+				}
+				if (targetAcc.OfxAccountID == nil || *targetAcc.OfxAccountID == "") && accountID != "" {
+					updates["ofx_account_id"] = accountID
+				}
+				if len(updates) > 0 {
+					db.DB.Model(&targetAcc).Updates(updates)
+					events.Broadcast("ACCOUNTS_UPDATED", nil)
+				}
+				recordRuleApplyMetric(db.DB, matchedFeedRule.ID)
+				idCopy := targetAcc.ID
+				chartAccountID = &idCopy
+				if accountID == "" {
+					accountID = fmt.Sprintf("CSV-%s", targetAcc.Code)
+				}
+			}
 		}
-		var targetAccount models.ChartAccount
-		if err := db.DB.Where("code = ?", targetCode).First(&targetAccount).Error; err == nil {
-			chartAccountID = &targetAccount.ID
-			accountID = fmt.Sprintf("CSV-%s", targetAccount.Code)
-		} else {
-			accountID = "CSV-DEFAULT"
+	}
+
+	if chartAccountID == nil {
+		if preambleAccountID != "" {
 			chartAccountID = resolveOrCreateChartAccount(accountID, "", accountType, accountLabel, subType)
+		} else {
+			// Stable default account mapping: reuse primary 1010 Checking (or 2020 Credit Card)
+			targetCode := "1010"
+			if isCreditCard {
+				targetCode = "2020"
+			}
+			var targetAccount models.ChartAccount
+			if err := db.DB.Where("code = ?", targetCode).First(&targetAccount).Error; err == nil {
+				chartAccountID = &targetAccount.ID
+				accountID = fmt.Sprintf("CSV-%s", targetAccount.Code)
+			} else {
+				accountID = "CSV-DEFAULT"
+				chartAccountID = resolveOrCreateChartAccount(accountID, "", accountType, accountLabel, subType)
+			}
+		}
+		if chartAccountID != nil && matchedFeedRule != nil {
+			if cleanName := strings.TrimSpace(matchedFeedRule.NormalizedAccountName); cleanName != "" {
+				db.DB.Model(&models.ChartAccount{}).Where("id = ?", *chartAccountID).Update("name", cleanName)
+				events.Broadcast("ACCOUNTS_UPDATED", nil)
+			}
+			recordRuleApplyMetric(db.DB, matchedFeedRule.ID)
 		}
 	}
 
@@ -284,6 +329,9 @@ func ParseCsvStatement(filePath string) {
 		if amount == 0 {
 			continue
 		}
+		if invertCSVSign {
+			amount = -amount
+		}
 
 		// FITID generation: use column value or deterministic SHA256 invariant to row position
 		fitID := ""
@@ -316,6 +364,7 @@ func ParseCsvStatement(filePath string) {
 		parsedTransactions = append(parsedTransactions, models.BankTransaction{
 			Date:            txDate,
 			Description:     desc,
+			RawDescription:  desc,
 			Amount:          models.NewMoney(amount),
 			TransactionType: txType,
 			FITID:           fitID,
@@ -333,6 +382,8 @@ func ParseCsvStatement(filePath string) {
 		DocumentURI:    filePath,
 		FileExt:        ".csv",
 		AccountID:      accountID,
+		Institution:    accountLabel,
+		AccountSubType: subType,
 		StartDate:      minDate,
 		EndDate:        maxDate,
 		ChartAccountID: chartAccountID,

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"reflex-tech-bookkeeping-app-api/constants"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/events"
@@ -17,16 +18,31 @@ import (
 	"gorm.io/gorm"
 )
 
+var (
+	hexColorRe = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
+	iconDataRe = regexp.MustCompile(`^data:image/(png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$`)
+)
+
 // allowedSettingsKeys defines the set of settings that can be updated via UpdateSettings.
 // This prevents accidental or malicious overwrites of internal/unknown keys.
 var allowedSettingsKeys = map[string]bool{
-	"CompanyDefaultName":  true,
-	"DocumentDropboxPath": true,
-	"BooksClosedDate":     true,
-	"HostHomePath":        true,
-	"CompanyName":         true,
-	"Currency":            true,
-	"FiscalYearStart":     true,
+	"CompanyDefaultName":     true,
+	"DocumentDropboxPath":    true,
+	"BooksClosedDate":        true,
+	"HostHomePath":           true,
+	"CompanyName":            true,
+	"CompanyEmail":           true,
+	"CompanyPhone":           true,
+	"CompanyAddress":         true,
+	"CompanyIcon":            true,
+	"AppTheme":               true,
+	"BrandPalette":           true,
+	"BrandCustomHex":         true,
+	"Currency":               true,
+	"FiscalYearStart":        true,
+	"DefaultAccountingBasis": true,
+	"EntityType":             true,
+	"TaxAccountingMethod":    true,
 }
 
 // GetSettings retrieves all global settings.
@@ -70,6 +86,24 @@ func GetSettings(c fiber.Ctx) error {
 	}
 	settingsMap["HostHomePath"] = constants.DetectHostHomeDir()
 	settingsMap["DefaultDocumentDropboxPath"] = constants.DefaultDropboxHostPath()
+	if strings.TrimSpace(settingsMap["EntityType"]) == "" {
+		settingsMap["EntityType"] = "SOLE_PROP"
+	}
+	if strings.TrimSpace(settingsMap["TaxAccountingMethod"]) == "" {
+		settingsMap["TaxAccountingMethod"] = "CASH"
+	}
+	if strings.TrimSpace(settingsMap["DefaultAccountingBasis"]) == "" {
+		settingsMap["DefaultAccountingBasis"] = "ACCRUAL"
+	}
+	if strings.TrimSpace(settingsMap["FiscalYearStart"]) == "" {
+		settingsMap["FiscalYearStart"] = "01"
+	}
+	if strings.TrimSpace(settingsMap["AppTheme"]) == "" {
+		settingsMap["AppTheme"] = "obsidian"
+	}
+	if strings.TrimSpace(settingsMap["BrandPalette"]) == "" {
+		settingsMap["BrandPalette"] = "emerald"
+	}
 
 	return c.JSON(settingsMap)
 }
@@ -138,6 +172,100 @@ func UpdateSettings(c fiber.Ctx) error {
 		}
 	}
 
+	// Normalize & validate EntityType and TaxAccountingMethod
+	if input.Key == "EntityType" {
+		et := strings.ToUpper(strings.TrimSpace(input.Value))
+		switch et {
+		case "SOLE_PROP", "PARTNERSHIP", "S_CORP", "C_CORP":
+			input.Value = et
+		default:
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "EntityType must be one of SOLE_PROP, PARTNERSHIP, S_CORP, or C_CORP",
+			})
+		}
+	}
+	if input.Key == "TaxAccountingMethod" {
+		tm := strings.ToUpper(strings.TrimSpace(input.Value))
+		if tm != "CASH" && tm != "ACCRUAL" {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "TaxAccountingMethod must be CASH or ACCRUAL",
+			})
+		}
+		input.Value = tm
+	}
+	if input.Key == "DefaultAccountingBasis" {
+		ab := strings.ToUpper(strings.TrimSpace(input.Value))
+		if ab != "CASH" && ab != "ACCRUAL" {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "DefaultAccountingBasis must be CASH or ACCRUAL",
+			})
+		}
+		input.Value = ab
+	}
+	if input.Key == "FiscalYearStart" {
+		fy := strings.TrimSpace(input.Value)
+		if len(fy) == 1 {
+			fy = "0" + fy
+		}
+		validMonths := map[string]bool{
+			"01": true, "02": true, "03": true, "04": true, "05": true, "06": true,
+			"07": true, "08": true, "09": true, "10": true, "11": true, "12": true,
+		}
+		if !validMonths[fy] {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "FiscalYearStart must be a month 01 through 12",
+			})
+		}
+		input.Value = fy
+	}
+	if input.Key == "AppTheme" {
+		theme := strings.ToLower(strings.TrimSpace(input.Value))
+		switch theme {
+		case "obsidian", "slate", "graphite", "daylight":
+			input.Value = theme
+		default:
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "AppTheme must be one of obsidian, slate, graphite, or daylight",
+			})
+		}
+	}
+	if input.Key == "BrandPalette" {
+		pal := strings.ToLower(strings.TrimSpace(input.Value))
+		switch pal {
+		case "emerald", "cobalt", "violet", "amber", "rose", "cyan", "custom":
+			input.Value = pal
+		default:
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "BrandPalette must be emerald, cobalt, violet, amber, rose, cyan, or custom",
+			})
+		}
+	}
+	if input.Key == "BrandCustomHex" {
+		hexVal := strings.TrimSpace(input.Value)
+		if hexVal != "" && !hexColorRe.MatchString(hexVal) {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+				"error": "BrandCustomHex must be a valid #RRGGBB hex color",
+			})
+		}
+		input.Value = hexVal
+	}
+	if input.Key == "CompanyIcon" {
+		iconVal := strings.TrimSpace(input.Value)
+		if iconVal != "" {
+			if len(iconVal) > 1000000 {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+					"error": "CompanyIcon exceeds maximum size (1 MB)",
+				})
+			}
+			if !iconDataRe.MatchString(iconVal) {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+					"error": "CompanyIcon must be a valid base64 image data URL (PNG, JPEG, WebP, or SVG)",
+				})
+			}
+		}
+		input.Value = iconVal
+	}
+
 	// Fetch previous setting to determine action
 	var prevSetting models.AppSetting
 	prevValue := ""
@@ -156,6 +284,25 @@ func UpdateSettings(c fiber.Ctx) error {
 	if err := tx.Save(&setting).Error; err != nil {
 		tx.Rollback()
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update setting"})
+	}
+
+	// Auto-configure Equity COA labels (3010 & 3110) when EntityType changes
+	if input.Key == "EntityType" {
+		capName := "Owner's Capital"
+		drawName := "Owner's Draw"
+		switch input.Value {
+		case "PARTNERSHIP":
+			capName = "Partner Capital"
+			drawName = "Partner Distributions"
+		case "S_CORP":
+			capName = "Common Stock & APIC"
+			drawName = "Shareholder Distributions"
+		case "C_CORP":
+			capName = "Common Stock & Paid-In Capital"
+			drawName = "Dividends Declared"
+		}
+		_ = tx.Model(&models.ChartAccount{}).Where("code = ?", "3010").Update("name", capName).Error
+		_ = tx.Model(&models.ChartAccount{}).Where("code = ?", "3110").Update("name", drawName).Error
 	}
 
 	// Insert Audit Log if BooksClosedDate changed
@@ -257,6 +404,9 @@ type ClosePreflight struct {
 	ExcludedExpTotal      models.Money `json:"excludedExpTotal"`
 	UncategorizedTxCount  int64        `json:"uncategorizedTxCount"`
 	UncategorizedExpCount int64        `json:"uncategorizedExpCount"`
+	TieOutErrorCount      int          `json:"tieOutErrorCount"`
+	TieOutWarningCount    int          `json:"tieOutWarningCount"`
+	TieOutChecks          []TieOutCheck `json:"tieOutChecks,omitempty"`
 }
 
 const unresolvedCondition = "(review_status IS NULL OR review_status = '' OR review_status = 'APPROVED') AND (allocation_status IS NULL OR allocation_status != 'BALANCED')"
@@ -335,16 +485,32 @@ func computeClosePreflight(dateStr string) (ClosePreflight, error) {
 		Where("NOT (amount > 0 AND chart_account_id IN (SELECT id FROM chart_accounts WHERE type = 'LIABILITY'))").
 		Count(&pf.UncategorizedTxCount)
 
-	db.DB.Model(&models.Expense{}).
-		Where("timestamp < ?", before).
-		Where(inBooksClause).
-		Where("chart_account_id IS NULL").
-		Count(&pf.UncategorizedExpCount)
+	if db.DB.Migrator().HasTable(&models.ExpenseLineItem{}) {
+		db.DB.Model(&models.Expense{}).
+			Where("timestamp < ?", before).
+			Where(inBooksClause).
+			Where("(ledger_status = 'UNCATEGORIZED' OR (chart_account_id IS NULL AND id NOT IN (SELECT expense_id FROM expense_line_items WHERE chart_account_id IS NOT NULL)))").
+			Count(&pf.UncategorizedExpCount)
+	} else {
+		db.DB.Model(&models.Expense{}).
+			Where("timestamp < ?", before).
+			Where(inBooksClause).
+			Where("chart_account_id IS NULL").
+			Count(&pf.UncategorizedExpCount)
+	}
 
 	if !earliest.IsZero() {
 		pf.EarliestBlockerDate = earliest.Format("2006-01-02")
 	}
-	pf.CanClose = pf.UnlinkedTxCount == 0 && pf.UnlinkedExpCount == 0 && pf.PendingCount == 0
+
+	if db.DB.Migrator().HasTable(&models.JournalEntry{}) && db.DB.Migrator().HasTable(&models.JournalLine{}) {
+		diag := computeTieOutDiagnostics(db.DB, dateStr, "ACCRUAL")
+		pf.TieOutErrorCount = diag.ErrorCount
+		pf.TieOutWarningCount = diag.WarningCount
+		pf.TieOutChecks = diag.Checks
+	}
+
+	pf.CanClose = pf.UnlinkedTxCount == 0 && pf.UnlinkedExpCount == 0 && pf.PendingCount == 0 && pf.TieOutErrorCount == 0
 	return pf, nil
 }
 
@@ -385,15 +551,6 @@ func BrowseDirectories(c fiber.Ctx) error {
 		cleaned = "/" + cleaned
 	}
 
-	// Sandboxing: confine browsing strictly to the host user's home directory
-	// Append "/" to prefix to prevent /Users/aj matching /Users/aj2
-	if defaultHome != "" && defaultHome != "/" {
-		safePrefix := defaultHome + "/"
-		if cleaned != defaultHome && !strings.HasPrefix(cleaned, safePrefix) {
-			cleaned = defaultHome
-		}
-	}
-
 	containerPath := constants.ResolveHostToContainer(cleaned)
 
 	fi, err := os.Stat(containerPath)
@@ -403,7 +560,7 @@ func BrowseDirectories(c fiber.Ctx) error {
 		containerPath = constants.ResolveHostToContainer(cleaned)
 		fi, err = os.Stat(containerPath)
 		if err != nil || !fi.IsDir() {
-			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot access user directory"})
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot access directory"})
 		}
 	}
 
@@ -422,13 +579,8 @@ func BrowseDirectories(c fiber.Ctx) error {
 	sort.Strings(dirs)
 
 	parent := filepath.Dir(cleaned)
-	if parent == cleaned || cleaned == defaultHome || len(parent) < len(defaultHome) {
+	if parent == cleaned {
 		parent = ""
-	} else {
-		// Also guard against prefix-suffix collision
-		if !strings.HasPrefix(parent, defaultHome+"/") {
-			parent = ""
-		}
 	}
 
 	return c.JSON(fiber.Map{

@@ -8,6 +8,10 @@ export type OverlayType =
   | "period_lock"
   | "account_manager"
   | "upload"
+  | "directory"
+  | "bill_pay"
+  | "statement_reconcile"
+  | "accrual_hub"
   | "drawer";
 
 export interface OverlayEntry {

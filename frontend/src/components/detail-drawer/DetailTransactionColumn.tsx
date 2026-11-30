@@ -1,5 +1,6 @@
 import React from "react";
-import type { BankTransaction, ChartAccount, Expense } from "../../types/models";
+import type { BankTransaction, ChartAccount, Expense, InheritedLineItem, JournalEntry } from "../../types/models";
+import { JournalPostingInspector } from "./JournalPostingInspector";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
@@ -40,7 +41,15 @@ export interface DetailTransactionColumnProps {
   onRestoreTxWarnings: (txId: number) => void;
   showSplitCategories: boolean;
   onToggleSplitCategories: () => void;
-  onCreateRule?: (data: { name: string; descriptionKeyword: string; categoryAccountId?: number | null }) => void;
+  onCreateRule?: (data: {
+    name: string;
+    descriptionKeyword: string;
+    categoryAccountId?: number | null;
+    ruleScope?: "BANK_FEED" | "TRANSACTION_EXPENSE" | "EXPENSE_LINE_ITEM";
+    normalizedItemName?: string;
+    vendorFilter?: string;
+    ofxAccountId?: string;
+  }) => void;
   showLinkPanel: boolean;
   onToggleTxLinkPanel: () => void;
   canAddMoreTransactions: boolean;
@@ -48,6 +57,8 @@ export interface DetailTransactionColumnProps {
   linkPickerNode: React.ReactNode;
   onAllowTxClosed: (target: AllowConfirmState) => void;
   onCardAction: (action: "EXCLUDE" | "IGNORE", targetType: ActionTarget["type"], targetId: number) => void;
+  inheritedLineItems?: InheritedLineItem[];
+  journalEntries?: JournalEntry[];
 }
 
 const labelCls = "block text-[11px] font-medium text-zinc-400 mb-0.5 uppercase tracking-wider";
@@ -87,6 +98,8 @@ export function DetailTransactionColumn({
   linkPickerNode,
   onAllowTxClosed,
   onCardAction,
+  inheritedLineItems,
+  journalEntries,
 }: DetailTransactionColumnProps) {
   const isCashExpense = activeExpense?.tender?.toLowerCase() === "cash";
 
@@ -180,6 +193,7 @@ export function DetailTransactionColumn({
                     name: clean || t.description,
                     descriptionKeyword: clean || t.description,
                     categoryAccountId: t.categoryAccountId || null,
+                    ruleScope: "TRANSACTION_EXPENSE",
                   });
                 }}
                 className="text-[11px]! py-0.5! px-2! text-indigo-400 hover:text-indigo-300 font-medium touch-glow-indigo"
@@ -201,7 +215,7 @@ export function DetailTransactionColumn({
           )}
         </div>
 
-        <div className="flex gap-6">
+        <div className="flex flex-col min-[380px]:flex-row gap-3 sm:gap-6">
           <div>
             <label htmlFor="detail-tx-date" className={labelCls}>
               Date
@@ -248,7 +262,7 @@ export function DetailTransactionColumn({
               )}
             </Select>
           ) : t.chartAccount && t.chartAccount.id > 0 ? (
-            <p className="text-zinc-300 text-sm flex items-center gap-2 flex-wrap">
+            <p className="text-zinc-300 text-xs flex items-center gap-2 flex-wrap">
               <span>
                 {t.chartAccount.code} — {t.chartAccount.name}
               </span>
@@ -261,91 +275,142 @@ export function DetailTransactionColumn({
               )}
             </p>
           ) : (
-            <p className="text-red-400 italic text-sm">No Bank Account</p>
+            <p className="text-red-400 italic text-xs">No Bank Account</p>
           )}
         </div>
 
         <div>
           <label htmlFor="detail-tx-category" className={labelCls}>
-            Category
+            Categories
           </label>
-          {expensesList.length > 1 ? (
-            <div className="rounded-xl border border-purple-500/30 glow-border-purple bg-purple-500/10 overflow-hidden text-xs mt-1 shadow-sm">
-              <button
-                type="button"
-                aria-expanded={showSplitCategories}
-                onClick={onToggleSplitCategories}
-                className="w-full flex items-center justify-between p-2.5 hover:bg-purple-500/15 transition-colors text-purple-300 text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60"
-              >
-                <div className="flex items-center gap-2">
-                  <Badge variant="purple">Split</Badge>
-                  <span className="font-medium text-white">{expensesList.length} Linked Categories</span>
-                </div>
-                <svg
-                  className={`w-4 h-4 text-purple-400 transition-transform duration-200 ${
-                    showSplitCategories ? "rotate-180" : ""
-                  }`}
-                  fill="none"
-                  stroke="currentColor"
-                  viewBox="0 0 24 24"
-                  aria-hidden="true"
-                >
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
-                </svg>
-              </button>
+          {expensesList.length > 0 ? (
+            (() => {
+              const attachedCategoryRows = expensesList.flatMap((exp, expIdx) => {
+                const items = exp.lineItems ?? [];
+                if (items.length === 0) {
+                  return [
+                    {
+                      key: `exp-${exp.id}-empty`,
+                      expIdx,
+                      expAmount: exp.amount,
+                      description: exp.description || exp.vendor || "No line items",
+                      chartAccount: null as ChartAccount | null | undefined,
+                      amount: exp.amount,
+                      isUnknownItem: false,
+                    },
+                  ];
+                }
+                return items.map((li, liIdx) => ({
+                  key: `exp-${exp.id}-li-${li.id ?? liIdx}`,
+                  expIdx,
+                  expAmount: exp.amount,
+                  description: li.description,
+                  chartAccount: li.chartAccount,
+                  amount: li.amount,
+                  isUnknownItem: Boolean(li.isUnknownItem),
+                }));
+              });
+              const totalAttachedTax = expensesList.reduce(
+                (sum, exp) => sum + (Number(exp.taxAmount) || 0),
+                0
+              );
 
-              {showSplitCategories && (
-                <div className="border-t border-purple-500/20 divide-y divide-purple-500/15 bg-zinc-950/60">
-                  {expensesList.map((exp, idx) => (
-                    <button
-                      type="button"
-                      key={exp.id}
-                      onClick={() => onSelectActiveExpenseIdx(idx)}
-                      className={`w-full p-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60 ${
-                        activeExpenseIdx === idx
-                          ? "bg-purple-500/20 text-white"
-                          : "hover:bg-purple-500/10 text-zinc-300"
-                      }`}
-                      title={`Click to view Expense #${idx + 1} (${formatCurrency(exp.amount)}) in left panel`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
-                            activeExpenseIdx === idx
-                              ? "bg-purple-400 text-zinc-950 font-bold"
-                              : "bg-purple-500/20 text-purple-300 border border-purple-500/30"
-                          }`}
-                        >
-                          #{idx + 1}
-                        </span>
-                        <div className="min-w-0">
-                          {exp.chartAccount ? (
-                            <div className="flex items-center gap-1.5 truncate">
-                              <span className="font-mono text-purple-300 text-xs font-semibold">
-                                {exp.chartAccount.code}
-                              </span>
-                              <span className="text-zinc-200 text-xs truncate">{exp.chartAccount.name}</span>
-                              {!exp.chartAccount.active && <Badge variant="danger">Archived</Badge>}
-                            </div>
-                          ) : (
-                            <span className="text-zinc-400 italic text-xs">Uncategorized</span>
-                          )}
-                          {exp.description && (
-                            <span className="text-[11px] text-zinc-400 truncate block">{exp.description}</span>
-                          )}
-                        </div>
-                      </div>
-                      <span className="font-semibold text-white text-xs shrink-0 font-mono tabular-nums">
-                        {formatCurrency(exp.amount)}
+              return (
+                <div className="rounded-xl border border-purple-500/30 glow-border-purple bg-purple-500/10 overflow-hidden text-xs mt-1 shadow-sm">
+                  <button
+                    type="button"
+                    aria-expanded={showSplitCategories}
+                    onClick={onToggleSplitCategories}
+                    className="w-full flex items-center justify-between p-2.5 hover:bg-purple-500/15 transition-colors text-purple-300 text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Badge variant="purple">{attachedCategoryRows.length > 1 ? "Split" : "Linked"}</Badge>
+                      <span className="font-medium text-white">
+                        {attachedCategoryRows.length}{" "}
+                        {attachedCategoryRows.length === 1 ? "Line Item Category" : "Line Item Categories"}
                       </span>
-                    </button>
-                  ))}
-                  <div className="p-2 text-[10px] text-zinc-400 bg-zinc-900/40 text-center italic">
-                    Click a category row to view its receipt details on the left.
-                  </div>
+                    </div>
+                    <svg
+                      className={`w-4 h-4 text-purple-400 transition-transform duration-200 ${
+                        showSplitCategories ? "rotate-180" : ""
+                      }`}
+                      fill="none"
+                      stroke="currentColor"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </button>
+
+                  {showSplitCategories && (
+                    <div className="border-t border-purple-500/20 divide-y divide-purple-500/15 bg-zinc-950/60">
+                      {attachedCategoryRows.map((row) => (
+                        <button
+                          type="button"
+                          key={row.key}
+                          onClick={() => onSelectActiveExpenseIdx(row.expIdx)}
+                          className={`w-full p-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60 ${
+                            activeExpenseIdx === row.expIdx
+                              ? "bg-purple-500/20 text-white"
+                              : "hover:bg-purple-500/10 text-zinc-300"
+                          }`}
+                          title={`Click to view Expense #${row.expIdx + 1} (${formatCurrency(row.expAmount)}) in left panel`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                                activeExpenseIdx === row.expIdx
+                                  ? "bg-purple-400 text-zinc-950 font-bold"
+                                  : "bg-purple-500/20 text-purple-300 border border-purple-500/30"
+                              }`}
+                            >
+                              #{row.expIdx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              {row.chartAccount ? (
+                                <div className="flex items-center gap-1.5 truncate">
+                                  <span className="font-mono text-purple-300 text-xs font-semibold">
+                                    {row.chartAccount.code}
+                                  </span>
+                                  <span className="text-zinc-200 text-xs truncate">{row.chartAccount.name}</span>
+                                  {!row.chartAccount.active && <Badge variant="danger">Archived</Badge>}
+                                  {row.isUnknownItem && <Badge variant="warning">Unknown</Badge>}
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-zinc-400 italic text-xs">Uncategorized</span>
+                                  {row.isUnknownItem && <Badge variant="warning">Unknown</Badge>}
+                                </div>
+                              )}
+                              {row.description && (
+                                <span className="text-[11px] text-zinc-400 truncate block">{row.description}</span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="font-semibold text-white text-xs shrink-0 font-mono tabular-nums">
+                            {formatCurrency(row.amount)}
+                          </span>
+                        </button>
+                      ))}
+                      {totalAttachedTax > 0 && (
+                        <div className="px-2.5 py-2 flex items-center justify-between gap-3 bg-zinc-900/60 text-zinc-300">
+                          <span className="text-[11px] font-medium">
+                            Receipt Sales Tax <span className="text-zinc-500">(included in total)</span>
+                          </span>
+                          <span className="font-semibold text-zinc-200 text-xs shrink-0 font-mono tabular-nums">
+                            {formatCurrency(totalAttachedTax)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="p-2 text-[10px] text-zinc-400 bg-zinc-900/40 text-center italic">
+                        Click a line item row to view its receipt details on the left.
+                      </div>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()
           ) : isEditingTx ? (
             <Select
               id="detail-tx-category"
@@ -371,7 +436,7 @@ export function DetailTransactionColumn({
               ))}
             </Select>
           ) : t.category && t.category.id > 0 ? (
-            <p className="text-zinc-300 text-sm flex items-center gap-2 flex-wrap">
+            <p className="text-zinc-300 text-xs flex items-center gap-2 flex-wrap">
               <span>
                 {t.category.code} — {t.category.name}
               </span>
@@ -384,7 +449,7 @@ export function DetailTransactionColumn({
               )}
             </p>
           ) : (
-            <p className="text-zinc-400 italic text-sm">Uncategorized</p>
+            <p className="text-zinc-400 italic text-xs">Uncategorized</p>
           )}
         </div>
 
@@ -406,6 +471,44 @@ export function DetailTransactionColumn({
             </p>
           )}
         </div>
+
+        {inheritedLineItems && inheritedLineItems.length > 0 && !isEditingTx && (
+          <div className="space-y-2 border border-white/10 rounded-xl p-3 bg-zinc-950/50">
+            <div className="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">
+              Inherited Line Items ({inheritedLineItems.length})
+            </div>
+            <div className="space-y-1.5">
+              {inheritedLineItems.map((li, idx) => (
+                <div
+                  key={idx}
+                  className={`p-2 rounded-lg border text-xs flex items-start justify-between gap-2 ${
+                    li.isUnknownItem
+                      ? "bg-amber-500/10 border-amber-500/35 text-amber-200"
+                      : li.sourceType === "UNALLOCATED_REMAINDER"
+                      ? "bg-orange-500/10 border-orange-500/30 text-orange-200"
+                      : "bg-zinc-900/60 border-white/10 text-zinc-200"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium truncate">{li.description}</div>
+                    <div className="text-[11px] text-zinc-400">
+                      {li.chartAccount
+                        ? `${li.chartAccount.code} — ${li.chartAccount.name}`
+                        : "Uncategorized"}
+                      {li.sourceExpenseVendor ? ` • From ${li.sourceExpenseVendor}` : ""}
+                      {li.sourceInvoiceNumber ? ` • Invoice ${li.sourceInvoiceNumber}` : ""}
+                    </div>
+                  </div>
+                  <div className="font-mono tabular-nums font-semibold text-white shrink-0">
+                    {formatCurrency(li.totalAmount)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <JournalPostingInspector entries={journalEntries} />
       </div>
     );
   };
@@ -488,8 +591,8 @@ export function DetailTransactionColumn({
 
   return (
     <div
-      className={`surface-glass rounded-xl p-4 sm:p-5 shadow-lg flex flex-col relative z-10 transition-colors duration-200 ${
-        isEditingTx ? "glow-border-blue ring-1 ring-blue-500/20" : "border border-white/5"
+      className={`bg-[#0a0c10] rounded-xl p-4 sm:p-5 flex flex-col relative z-10 transition-colors duration-200 border text-xs ${
+        isEditingTx ? "border-emerald-500/40 ring-1 ring-emerald-500/20" : "border-white/10"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3 border-b border-zinc-800 pb-2.5">

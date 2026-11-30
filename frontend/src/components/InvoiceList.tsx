@@ -117,7 +117,7 @@ export default function InvoiceList({
 
   return (
     <div className="space-y-2.5">
-      {sortedInvoices.map((inv, index) => {
+      {sortedInvoices.map((inv) => {
         const isPaid = inv.status === "PAID";
         const hasDepositLink = !!inv.bankTransactionId;
 
@@ -125,12 +125,10 @@ export default function InvoiceList({
           <Card
             key={inv.id}
             onClick={() => onSelect(inv.id)}
-            glowColor="emerald"
-            className="p-3.5 animate-card-cascade motion-reduce:animate-none hover:border-emerald-500/40 group bg-zinc-900/60 border-white/5 relative overflow-hidden"
-            style={{ animationDelay: `${Math.min(index, 10) * 45}ms` }}
+            className="p-3.5 group bg-[#0a0c10] border-white/[0.08] hover:border-white/20 relative overflow-hidden"
           >
-            <div className="flex justify-between items-start gap-3 w-full">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-col min-[360px]:flex-row justify-between items-start gap-2 sm:gap-3 w-full">
+              <div className="min-w-0 w-full min-[360px]:flex-1">
                 <div className="flex items-center gap-2 mb-1 flex-wrap">
                   <span className="font-mono text-xs font-bold text-zinc-300 group-hover:text-emerald-400 transition-colors">
                     {inv.invoiceNumber || `INV-${inv.id}`}
@@ -186,7 +184,7 @@ export default function InvoiceList({
                 </div>
               </div>
 
-              <div className="text-right shrink-0">
+              <div className="w-full min-[360px]:w-auto min-[360px]:text-right shrink-0 flex min-[360px]:block items-baseline justify-between gap-2 pt-1 min-[360px]:pt-0 border-t border-white/[0.06] min-[360px]:border-t-0">
                 <div className="text-sm font-bold font-mono tabular-nums text-white tracking-tight">
                   {formatCurrency(inv.totalAmount || 0)}
                 </div>

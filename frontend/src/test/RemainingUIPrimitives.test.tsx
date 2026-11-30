@@ -240,6 +240,70 @@ describe('TooltipProvider and Tooltip', () => {
       vi.useRealTimers()
     }
   })
+
+  it('refines scaled tooltips at most once near viewport edge without infinite loop and skips focusin right after pointerdown', () => {
+    vi.useFakeTimers()
+    const protoRectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    try {
+      protoRectSpy.mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute('role') === 'tooltip') {
+          const left = parseFloat(this.style.left || '0')
+          const w = Math.max(40, (window.innerWidth - 8 - left) * 0.96)
+          return {
+            top: 100,
+            left,
+            bottom: 132,
+            right: left + w,
+            width: w,
+            height: 30,
+            x: left,
+            y: 100,
+            toJSON: () => {},
+          } as DOMRect
+        }
+        return {
+          top: 500,
+          left: window.innerWidth - 130,
+          bottom: 530,
+          right: window.innerWidth - 10,
+          width: 120,
+          height: 30,
+          x: window.innerWidth - 130,
+          y: 500,
+          toJSON: () => {},
+        } as DOMRect
+      })
+
+      render(
+        <TooltipProvider defaultDelay={0}>
+          <button
+            type="button"
+            title="Open full review modal for batch categorization, bulk exclude, or bulk restore"
+          >
+            Bulk Review Tools
+          </button>
+        </TooltipProvider>
+      )
+
+      const btn = screen.getByRole('button', { name: 'Bulk Review Tools' })
+
+      // Hover near right edge -> triggers show + 1 layout measurement pass without Maximum update depth exceeded
+      fireEvent(btn, new MouseEvent('pointermove', { bubbles: true }))
+      act(() => {
+        vi.advanceTimersByTime(50)
+      })
+      expect(screen.getByRole('tooltip')).toBeInTheDocument()
+
+      // pointerdown hides tooltip, and immediate focusin within 150ms does not flash it back open on click
+      fireEvent(document, new MouseEvent('pointerdown', { bubbles: true }))
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+      fireEvent.focusIn(btn)
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    } finally {
+      protoRectSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('ConfirmationProvider & ConfirmModal', () => {

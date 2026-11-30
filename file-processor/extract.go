@@ -44,23 +44,46 @@ type AIReceiptExtraction struct {
 // from these items (see DeriveCategoryFromItems / BuildItemsDescription) rather than
 // trusting a free-form model summary.
 type ReceiptLineItem struct {
-	Name         string `json:"name"`
-	Amount       any    `json:"amount"`
-	CategoryCode string `json:"categoryCode"`
+	Name         string  `json:"name"`
+	Quantity     float64 `json:"quantity,omitempty"`
+	UnitPrice    any     `json:"unitPrice,omitempty"`
+	Amount       any     `json:"amount"`
+	TaxFlag      string  `json:"taxFlag,omitempty"`
+	CategoryCode string  `json:"categoryCode"`
+	IsPersonal   bool    `json:"isPersonal,omitempty"`
+	IsTaxExempt  bool    `json:"isTaxExempt,omitempty"`
+	IsUnknown    bool    `json:"isUnknown,omitempty"`
+}
+
+// OutputLineItem is a normalized, verified line item returned to the backend for persistence in expense_line_items.
+type OutputLineItem struct {
+	Description      string  `json:"description"`
+	Quantity         float64 `json:"quantity"`
+	UnitPrice        float64 `json:"unitPrice"`
+	Amount           float64 `json:"amount"`
+	IsTaxExempt      bool    `json:"isTaxExempt,omitempty"`
+	IsPersonal       bool    `json:"isPersonal,omitempty"`
+	IsUnknownItem    bool    `json:"isUnknownItem,omitempty"`
+	ChartAccountID   any     `json:"chartAccountId"`
+	ChartAccountCode string  `json:"chartAccountCode,omitempty"`
 }
 
 // ExpenseOutputPayload is the simple expense JSON returned by file-processor to the backend.
 type ExpenseOutputPayload struct {
-	Timestamp        string   `json:"timestamp"`
-	Vendor           string   `json:"vendor"`
-	Description      string   `json:"description"`
-	Amount           float64  `json:"amount"`
-	TaxAmount        float64  `json:"taxAmount"`
-	CurrencyCode     string   `json:"currencyCode"`
-	Tender           string   `json:"tender"`
-	ChartAccountID   any      `json:"chartAccountId"`
-	ChartAccountCode string   `json:"chartAccountCode,omitempty"`
-	Warnings         []string `json:"warnings,omitempty"`
+	Timestamp        string           `json:"timestamp"`
+	Vendor           string           `json:"vendor"`
+	Description      string           `json:"description"`
+	Subtotal         float64          `json:"subtotal,omitempty"`
+	Amount           float64          `json:"amount"`
+	TaxAmount        float64          `json:"taxAmount"`
+	TipAmount        float64          `json:"tipAmount,omitempty"`
+	DiscountAmount   float64          `json:"discountAmount,omitempty"`
+	CurrencyCode     string           `json:"currencyCode"`
+	Tender           string           `json:"tender"`
+	ChartAccountID   any              `json:"chartAccountId"`
+	ChartAccountCode string           `json:"chartAccountCode,omitempty"`
+	LineItems        []OutputLineItem `json:"lineItems,omitempty"`
+	Warnings         []string         `json:"warnings,omitempty"`
 }
 
 // BuildReceiptJSONSchema generates the strict Ollama structured output JSON schema for OCR extraction.
@@ -142,13 +165,25 @@ func BuildCategoryClassifySchema(categories []CategoryItem) map[string]any {
 		"properties": map[string]any{
 			"reason":       map[string]any{"type": "string"},
 			"categoryCode": categoryProp,
+			"lineCategories": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"index":        map[string]any{"type": "integer"},
+						"categoryCode": categoryProp,
+						"isPersonal":   map[string]any{"type": "boolean"},
+					},
+					"required": []string{"index", "categoryCode"},
+				},
+			},
 		},
 		"required": []string{"reason", "categoryCode"},
 	}
 }
 
 // BuildCategoryClassifyPrompt builds the conservative bookkeeping prompt for the
-// post-OCR categorization pass.
+// post-OCR categorization pass, classifying both individual line items and the overall receipt.
 func BuildCategoryClassifyPrompt(vendor string, items []ReceiptLineItem, categories []CategoryItem) string {
 	var coaBuilder strings.Builder
 	for _, c := range categories {
@@ -163,29 +198,35 @@ func BuildCategoryClassifyPrompt(vendor string, items []ReceiptLineItem, categor
 	}
 
 	var itemNames []string
-	for _, it := range purchasedItems(items) {
+	var indexedItems strings.Builder
+	for idx, it := range purchasedItems(items) {
 		n := strings.TrimSpace(it.Name)
 		if n != "" {
 			itemNames = append(itemNames, n)
+		} else {
+			n = "Unknown Item"
 		}
+		indexedItems.WriteString(fmt.Sprintf("  [%d] %s\n", idx, n))
 	}
 
-	return fmt.Sprintf(`You are a conservative bookkeeper. Classify this receipt into ONE Chart of Accounts code ONLY if you are 95 percent sure EVERY purchased item on the receipt belongs to that single business expense account.
+	return fmt.Sprintf(`You are a conservative bookkeeper. Classify each purchased line item on this receipt into its appropriate Chart of Accounts code (in "lineCategories"), and set top-level "categoryCode" ONLY if you are 95 percent sure EVERY purchased item on the receipt belongs to that single business expense account.
 
 STRICT RULES:
-- Return "" (uncategorized) for ANY grocery store, supermarket, or general retailer receipt (e.g. Walmart, Target, Costco, Whole Foods, Trader Joe's, WinCo, SPAR) that contains food, groceries, drinks, personal care, clothing, shoes, toys, medicine, household/cleaning items, or a mix of different item types.
-- If even ONE item on the receipt is food, groceries, personal care, toiletries, dish soap/cleaning, clothing, toys, or an unclear abbreviation, return "" — EVERY item must clearly belong to the same business account.
+- For any line item named "Unknown Item" or any unclear/ambiguous abbreviation, set its categoryCode to "" (uncategorized). Never guess a category for an unknown item.
+- For top-level "categoryCode": return "" (uncategorized) for ANY grocery store, supermarket, or general retailer receipt (e.g. Walmart, Target, Costco, Whole Foods, Trader Joe's, WinCo, SPAR) that contains food, groceries, drinks, personal care, clothing, shoes, toys, medicine, household/cleaning items, or a mix of different item types.
+- If even ONE item on the receipt is food, groceries, personal care, toiletries, dish soap/cleaning, clothing, toys, or an unclear abbreviation, top-level "categoryCode" MUST be "" — EVERY item must clearly belong to the same business account.
 - NEVER use 5060 (Supplies & Materials), 5000 (Cost of Goods Sold), or 5050 (Office Supplies) as a catch-all for groceries, household goods, cleaning products, or mixed retail purchases.
-- Only return a category code if ALL items clearly and unambiguously belong to that single business account (for example: all items are restaurant/cafe food & drinks -> Meals & Entertainment; all items are office stationery/printer supplies -> Office Supplies; all items are fuel/auto -> Vehicle & Mileage).
-- When in doubt, or when items span multiple categories, ALWAYS return "".
+- Only return a top-level "categoryCode" if ALL items clearly and unambiguously belong to that single business account (for example: all items are restaurant/cafe food & drinks -> Meals & Entertainment; all items are office stationery/printer supplies -> Office Supplies; all items are fuel/auto -> Vehicle & Mileage).
+- In "lineCategories", classify each individual item [index] with its specific business categoryCode (or "" if unknown/personal/ambiguous).
 
 CHART OF ACCOUNTS:
 %s
 RECEIPT:
 Vendor: %s
 Items: %s
-
-Return JSON with "reason" first, then "categoryCode".`, coaBuilder.String(), strings.TrimSpace(vendor), strings.Join(itemNames, ", "))
+Indexed Line Items:
+%s
+Return JSON with "reason" first, then "categoryCode" and "lineCategories".`, coaBuilder.String(), strings.TrimSpace(vendor), strings.Join(itemNames, ", "), indexedItems.String())
 }
 
 // BuildFocusedVerifySchema builds a minimal JSON schema for Pass 2 arithmetic/date verification.
@@ -257,8 +298,8 @@ FIELD RULES:
   * "TENDERED Nedbank", "NEDBANK", "ACH", "BANK TRANSFER", "WIRE" -> "TRANSFER"
   * "VISA", "MASTERCARD", "MCARD TEND", "AMEX", "DISCOVER", "DEBIT", "CREDIT", "EFT DEBIT", "US DEBIT", "VISA TEND", "DEBIT TEND" -> "CARD"
   * If no payment tender line is printed on the receipt (for example, the receipt only shows items and TOTAL / Balance Due), tender MUST be "". Do NOT guess "CARD" or "CASH".
-- items: Purchased line items printed on the receipt, top to bottom (up to 15 items; do NOT repeat items). Do NOT include SUBTOTAL, TAX, TOTAL, TENDER, CHANGE, payment, or account lines.
-  * name: a short plain-English name for the item (without UPC/barcode numbers). Expand an abbreviation ONLY when it is obvious (e.g. "GV OATMEAL" -> "Oatmeal", "50YD PKGTAPE" -> "Packing tape", "TIDEHEORG107" -> "Tide detergent"). If you are not sure what an abbreviation means, copy the item name without the barcode. Never invent or repeat items.
+- items: EVERY purchased line item printed on the receipt, top to bottom (include ALL items; do NOT cap or drop items, and DO include repeated identical items if printed on separate lines). Do NOT include SUBTOTAL, TAX, TOTAL, TENDER, CHANGE, payment, or account lines.
+  * name: a short plain-English name for the item (without UPC/barcode numbers). Expand an abbreviation ONLY when it is obvious (e.g. "GV OATMEAL" -> "Oatmeal", "50YD PKGTAPE" -> "Packing tape", "TIDEHEORG107" -> "Tide detergent"). CRITICAL: NEVER drop or skip a line item because you cannot determine what it is — if a line item's name is unreadable, blurry, cut off, or an undecipherable code/abbreviation, set name to "Unknown Item" and still record its printed amount.
   * amount: the price printed on that line, digits and decimal point only (e.g. "6.99"). Use a leading "-" for discounts, coupons, voids, or savings lines.
 
 EXPECTED JSON PAYLOAD:

@@ -568,16 +568,40 @@ func VerifyAndBuildPayload(ext AIReceiptExtraction, categories []CategoryItem) (
 		timestampOut = finalDate + "T00:00:00Z"
 	}
 
+	subtotalCents, _ := ParseAmountCents(ext.Subtotal)
+	tipCents, _ := ParseAmountCents(ext.Tip)
+	lineItems, discountCents, itemWarnings := NormalizeExtractedLineItems(
+		ext.Items,
+		categories,
+		subtotalCents,
+		totalCents,
+		taxCents,
+		tipCents,
+		catCode,
+		chartAccountID,
+	)
+	warnings = append(warnings, itemWarnings...)
+	if subtotalCents <= 0 && totalCents > 0 {
+		subtotalCents = totalCents - taxCents - tipCents
+		if subtotalCents < 0 {
+			subtotalCents = 0
+		}
+	}
+
 	payload := ExpenseOutputPayload{
 		Timestamp:        timestampOut,
 		Vendor:           vendor,
 		Description:      desc,
+		Subtotal:         float64(subtotalCents) / 100.0,
 		Amount:           float64(totalCents) / 100.0,
 		TaxAmount:        float64(taxCents) / 100.0,
+		TipAmount:        float64(tipCents) / 100.0,
+		DiscountAmount:   float64(discountCents) / 100.0,
 		CurrencyCode:     currency,
 		Tender:           tender,
 		ChartAccountID:   chartAccountID,
 		ChartAccountCode: catCode,
+		LineItems:        lineItems,
 		Warnings:         warnings,
 	}
 	return payload, needsPass2

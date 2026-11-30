@@ -27,6 +27,99 @@ func NewMoney(dollars float64) Money {
 	return Money{Cents: cents}
 }
 
+// NewMoneyFromCents creates a Money directly from exact integer cents.
+func NewMoneyFromCents(cents int64) Money {
+	return Money{Cents: cents}
+}
+
+// AllocateCentsProportionally distributes totalToAllocate across len(weights) buckets
+// proportionally to their non-negative weights using the Largest Remainder Method.
+// The returned slice is guaranteed to sum to totalToAllocate with zero penny drift.
+func AllocateCentsProportionally(totalToAllocate int64, weights []int64) []int64 {
+	n := len(weights)
+	out := make([]int64, n)
+	if n == 0 || totalToAllocate == 0 {
+		return out
+	}
+
+	sign := int64(1)
+	absTotal := totalToAllocate
+	if absTotal < 0 {
+		sign = -1
+		absTotal = -absTotal
+	}
+
+	var weightSum int64
+	cleanWeights := make([]int64, n)
+	for i, w := range weights {
+		if w < 0 {
+			w = -w
+		}
+		cleanWeights[i] = w
+		weightSum += w
+	}
+
+	// If all weights are zero, distribute evenly across all buckets.
+	if weightSum == 0 {
+		base := absTotal / int64(n)
+		rem := absTotal % int64(n)
+		for i := 0; i < n; i++ {
+			v := base
+			if int64(i) < rem {
+				v++
+			}
+			out[i] = v * sign
+		}
+		return out
+	}
+
+	type remainderEntry struct {
+		idx int
+		rem int64
+	}
+	rems := make([]remainderEntry, n)
+	var allocatedSum int64
+	for i, w := range cleanWeights {
+		num := absTotal * w
+		q := num / weightSum
+		r := num % weightSum
+		out[i] = q
+		allocatedSum += q
+		rems[i] = remainderEntry{idx: i, rem: r}
+	}
+
+	leftover := absTotal - allocatedSum
+	// Deterministic largest-remainder distribution (ties broken by earlier index)
+	for leftover > 0 {
+		bestIdx := -1
+		var bestRem int64 = -1
+		for i := 0; i < n; i++ {
+			if rems[i].rem > bestRem {
+				bestRem = rems[i].rem
+				bestIdx = rems[i].idx
+			}
+		}
+		if bestIdx < 0 {
+			break
+		}
+		out[bestIdx]++
+		for i := 0; i < n; i++ {
+			if rems[i].idx == bestIdx {
+				rems[i].rem = -1
+				break
+			}
+		}
+		leftover--
+	}
+
+	if sign < 0 {
+		for i := range out {
+			out[i] = -out[i]
+		}
+	}
+	return out
+}
+
 // Dollars returns the value as a float64 dollars.  Use only for
 // display or external API output — never for internal arithmetic.
 func (m Money) Dollars() float64 {

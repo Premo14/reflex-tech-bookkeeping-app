@@ -390,3 +390,128 @@ func TestSystemBackupExportAndAtomicRestore(t *testing.T) {
 		t.Fatalf("expected atomic transaction rollback to prevent RollbackCheck setting from persisting, count=%d", rbSettingCount)
 	}
 }
+
+func TestExportTrialBalanceAndTaxPackBasisAndVoidExclusion(t *testing.T) {
+	testDB := setupTestDB(t)
+	defer teardownTestDB()
+
+	app := fiber.New()
+	setupExportRoutes(app)
+
+	checking := models.ChartAccount{Code: "1010", Name: "Checking", Type: "ASSET", Active: true}
+	ar := models.ChartAccount{Code: "1100", Name: "Accounts Receivable", Type: "ASSET", Active: true}
+	rev := models.ChartAccount{Code: "4010", Name: "Consulting", Type: "REVENUE", Active: true}
+	testDB.Create(&checking)
+	testDB.Create(&ar)
+	testDB.Create(&rev)
+
+	d := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+	testDB.Create(&models.JournalEntry{
+		EntryNumber: "JE-EXP-CASH",
+		EntryDate:   d,
+		SourceType:  "MANUAL",
+		Status:      "POSTED",
+		BasisScope:  "BOTH",
+		Memo:        "Cash sale",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: checking.ID, Debit: models.NewMoney(400), Credit: models.NewMoney(0)},
+			{LineOrder: 2, ChartAccountID: rev.ID, Debit: models.NewMoney(0), Credit: models.NewMoney(400)},
+		},
+	})
+	testDB.Create(&models.JournalEntry{
+		EntryNumber: "JE-EXP-ACCR",
+		EntryDate:   d,
+		SourceType:  "INVOICE",
+		Status:      "POSTED",
+		BasisScope:  "ACCRUAL_ONLY",
+		Memo:        "Unpaid AR invoice",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: ar.ID, Debit: models.NewMoney(750), Credit: models.NewMoney(0)},
+			{LineOrder: 2, ChartAccountID: rev.ID, Debit: models.NewMoney(0), Credit: models.NewMoney(750)},
+		},
+	})
+	testDB.Create(&models.JournalEntry{
+		EntryNumber: "JE-EXP-VOIDED",
+		EntryDate:   d,
+		SourceType:  "MANUAL",
+		Status:      "VOIDED",
+		BasisScope:  "BOTH",
+		Memo:        "Voided noise",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: checking.ID, Debit: models.NewMoney(999), Credit: models.NewMoney(0)},
+			{LineOrder: 2, ChartAccountID: rev.ID, Debit: models.NewMoney(0), Credit: models.NewMoney(999)},
+		},
+	})
+
+	// 1. Trial Balance CSV respects ?basis=CASH vs ?basis=ACCRUAL and labels Accounting Basis
+	reqCash := httptest.NewRequest("GET", "/api/reports/trial-balance/export?startDate=2026-01-01&endDate=2026-12-31&basis=CASH", nil)
+	respCash, err := app.Test(reqCash)
+	if err != nil || respCash.StatusCode != 200 {
+		t.Fatalf("expected 200 TB cash export, got err=%v resp=%v", err, respCash)
+	}
+	cashBody, _ := io.ReadAll(respCash.Body)
+	respCash.Body.Close()
+	cashStr := string(cashBody)
+	if !strings.Contains(cashStr, "Accounting Basis: Cash Basis") {
+		t.Fatalf("expected Cash Basis header in Trial Balance CSV, got:\n%s", cashStr)
+	}
+	if strings.Contains(cashStr, "Accounts Receivable") {
+		t.Fatalf("expected ACCRUAL_ONLY Accounts Receivable excluded in CASH Trial Balance CSV, got:\n%s", cashStr)
+	}
+
+	reqAccr := httptest.NewRequest("GET", "/api/reports/trial-balance/export?startDate=2026-01-01&endDate=2026-12-31&basis=ACCRUAL", nil)
+	respAccr, err := app.Test(reqAccr)
+	if err != nil || respAccr.StatusCode != 200 {
+		t.Fatalf("expected 200 TB accrual export, got err=%v resp=%v", err, respAccr)
+	}
+	accrBody, _ := io.ReadAll(respAccr.Body)
+	respAccr.Body.Close()
+	accrStr := string(accrBody)
+	if !strings.Contains(accrStr, "Accounting Basis: Accrual Basis") || !strings.Contains(accrStr, "Accounts Receivable") {
+		t.Fatalf("expected Accrual Basis header and Accounts Receivable in ACCRUAL Trial Balance CSV, got:\n%s", accrStr)
+	}
+
+	// 2. Tax Pack ZIP excludes VOIDED JEs from Full_General_Ledger and labels Accounting Basis
+	reqPack := httptest.NewRequest("GET", "/api/reports/tax-pack?year=2026&basis=CASH", nil)
+	respPack, err := app.Test(reqPack)
+	if err != nil || respPack.StatusCode != 200 {
+		t.Fatalf("expected 200 tax pack export, got err=%v", err)
+	}
+	packBytes, _ := io.ReadAll(respPack.Body)
+	respPack.Body.Close()
+	zr, err := zip.NewReader(bytes.NewReader(packBytes), int64(len(packBytes)))
+	if err != nil {
+		t.Fatalf("invalid zip: %v", err)
+	}
+	var checkedFullGL, checkedSchedC, checkedTB bool
+	for _, f := range zr.File {
+		rc, _ := f.Open()
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		s := string(b)
+		if f.Name == "04_General_Ledger_And_Receipts/Full_General_Ledger_2026.csv" {
+			checkedFullGL = true
+			if strings.Contains(s, "JE-EXP-VOIDED") {
+				t.Fatalf("expected VOIDED JE excluded from Full_General_Ledger_2026.csv")
+			}
+			if !strings.Contains(s, "JE-EXP-CASH") {
+				t.Fatalf("expected JE-EXP-CASH present in Full_General_Ledger_2026.csv")
+			}
+		}
+		if strings.HasPrefix(f.Name, "Schedule_C_Tax_Summary_") {
+			checkedSchedC = true
+			if !strings.Contains(s, "Accounting Basis: Cash Basis") {
+				t.Fatalf("expected Accounting Basis label in Schedule C CSV")
+			}
+		}
+		if f.Name == "Trial_Balance_2026.csv" {
+			checkedTB = true
+			if !strings.Contains(s, "Accounting Basis: Cash Basis") {
+				t.Fatalf("expected Accounting Basis label in Tax Pack Trial Balance CSV")
+			}
+		}
+	}
+	if !checkedFullGL || !checkedSchedC || !checkedTB {
+		t.Fatalf("expected FullGL=%v SchedC=%v TB=%v in tax pack zip", checkedFullGL, checkedSchedC, checkedTB)
+	}
+}

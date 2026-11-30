@@ -37,10 +37,15 @@ func RunReconciliation() {
 	// Previously this was "bank_transaction_id IS NULL" — now we check the join table
 	// directly, since the FK field no longer exists on the Expense struct.
 	var unlinkedExpenses []models.Expense
+	hasLineItemsTable := db.DB.Migrator().HasTable(&models.ExpenseLineItem{})
 	// PENDING (closed-period review) and IGNORED (excluded) items never participate in matching.
-	db.DB.Where("id NOT IN (?)",
+	expQuery := db.DB.Where("id NOT IN (?)",
 		db.DB.Table("expense_bank_transactions").Select("expense_id").Where("status = ?", "confirmed"),
-	).Where("review_status IS NULL OR review_status = '' OR review_status IN (?, ?)", "APPROVED", "WARNINGS_IGNORED").Find(&unlinkedExpenses)
+	).Where("review_status IS NULL OR review_status = '' OR review_status IN (?, ?)", "APPROVED", "WARNINGS_IGNORED")
+	if hasLineItemsTable {
+		expQuery = expQuery.Preload("LineItems")
+	}
+	expQuery.Find(&unlinkedExpenses)
 
 	// Fetch all BankTransactions, then manually load each one's confirmed expenses.
 	// We can't use Preload("Expenses") without a status condition here, because that
@@ -123,6 +128,7 @@ func RunReconciliation() {
 				ExpenseID:         expense.ID,
 				BankTransactionID: bestMatch.ID,
 				Status:            "confirmed",
+				AllocatedAmount:   expense.Amount.Abs(),
 			})
 
 			// Mark in-memory so we don't re-process this expense, and update
@@ -135,6 +141,8 @@ func RunReconciliation() {
 				bestMatch.CategoryAccountID = expense.ChartAccountID
 				db.DB.Model(&models.BankTransaction{}).Where("id = ?", bestMatch.ID).Update("category_account_id", expense.ChartAccountID)
 			}
+			_ = SyncExpenseJournalEntry(db.DB, expense.ID)
+			_ = SyncBankTransactionJournalEntry(db.DB, bestMatch.ID)
 
 		} else if len(matches) > 0 {
 			// Not confident enough for a hard link — write suggested rows for all ranked candidates.
@@ -144,9 +152,13 @@ func RunReconciliation() {
 
 	// Re-fetch remaining unconfirmed expenses for Pass 2 (since Pass 1 linked some).
 	var remainingExpenses []models.Expense
-	db.DB.Where("id NOT IN (?)",
+	remQuery := db.DB.Where("id NOT IN (?)",
 		db.DB.Table("expense_bank_transactions").Select("expense_id").Where("status = ?", "confirmed"),
-	).Where("review_status IS NULL OR review_status = '' OR review_status IN (?, ?)", "APPROVED", "WARNINGS_IGNORED").Find(&remainingExpenses)
+	).Where("review_status IS NULL OR review_status = '' OR review_status IN (?, ?)", "APPROVED", "WARNINGS_IGNORED")
+	if hasLineItemsTable {
+		remQuery = remQuery.Preload("LineItems")
+	}
+	remQuery.Find(&remainingExpenses)
 
 	// Track expenses claimed in Pass 2 to prevent double-use across transactions.
 	claimedInPass2 := map[uint]bool{}
@@ -304,6 +316,12 @@ func RunInvoiceReconciliation() {
 	// 2. Fetch all linked deposit IDs to exclude already-matched bank transactions
 	var linkedTxIDs []uint
 	db.DB.Model(&models.Invoice{}).Where("bank_transaction_id IS NOT NULL").Pluck("bank_transaction_id", &linkedTxIDs)
+	hasPaymentsTable := db.DB.Migrator().HasTable(&models.InvoicePayment{})
+	if hasPaymentsTable {
+		var paymentTxIDs []uint
+		db.DB.Model(&models.InvoicePayment{}).Where("bank_transaction_id IS NOT NULL").Pluck("bank_transaction_id", &paymentTxIDs)
+		linkedTxIDs = append(linkedTxIDs, paymentTxIDs...)
+	}
 	linkedMap := make(map[uint]bool, len(linkedTxIDs))
 	for _, id := range linkedTxIDs {
 		linkedMap[id] = true
@@ -337,6 +355,12 @@ func RunInvoiceReconciliation() {
 				continue
 			}
 
+			grossCovered := inv.BalanceDue
+			if grossCovered.Cents <= 0 {
+				grossCovered = inv.TotalAmount
+			}
+			feeCents := int64(math.Round(feeDollars * 100))
+
 			inv.AmountPaid = inv.TotalAmount
 			inv.BalanceDue = models.NewMoney(0)
 			inv.Status = "PAID"
@@ -360,6 +384,23 @@ func RunInvoiceReconciliation() {
 					tx.Amount.Dollars(), tx.Description, inv.InvoiceNumber, inv.ClientName)
 			}
 			db.DB.Save(tx)
+
+			if hasPaymentsTable {
+				db.DB.Create(&models.InvoicePayment{
+					InvoiceID:         inv.ID,
+					BankTransactionID: &tx.ID,
+					DepositAccountID:  tx.ChartAccountID,
+					PaidDate:          tx.Date,
+					GrossAmount:       grossCovered,
+					FeeAmount:         models.Money{Cents: feeCents},
+					NetDepositAmount:  tx.Amount.Abs(),
+					PaymentMethod:     "BANK",
+					Notes:             tx.Notes,
+				})
+			}
+
+			_ = SyncInvoiceJournalEntries(db.DB, inv.ID)
+			_ = SyncBankTransactionJournalEntry(db.DB, tx.ID)
 
 			linkedMap[tx.ID] = true
 			invoicesUpdated = true
@@ -466,8 +507,8 @@ func UpdateAllocationStatuses() {
 		var status string
 		var hasSuggestions bool
 
-		// Deposits/zero-amount memos (amount >= 0) and unlinked Balance Sheet transfers/payments auto-balance
-		if tx.Amount.Cents >= 0 || (len(tx.Expenses) == 0 && tx.CategoryAccountID != nil && balanceSheetAccountIDs[*tx.CategoryAccountID]) {
+		// Deposits/zero-amount memos (amount >= 0), paired inter-account transfers, and unlinked Balance Sheet transfers/payments auto-balance
+		if tx.Amount.Cents >= 0 || tx.PairedTransactionID != nil || (len(tx.Expenses) == 0 && tx.CategoryAccountID != nil && balanceSheetAccountIDs[*tx.CategoryAccountID]) {
 			status = "BALANCED"
 		} else {
 			txCents := tx.Amount.Abs().Cents
@@ -748,12 +789,51 @@ func findSubsetSumDFS(expenses []models.Expense, targetCents int64) []models.Exp
 	return result
 }
 
+// ExpenseConflictsWithTxCategory checks whether an expense's category assignments conflict with a bank transaction's category.
+// Multi-line mixed-category expenses do not conflict if at least one line item matches or is uncategorized.
+func ExpenseConflictsWithTxCategory(expense models.Expense, txCatID *uint) bool {
+	if txCatID == nil {
+		return false
+	}
+	if len(expense.LineItems) > 0 {
+		hasCategorizedLine := false
+		for _, li := range expense.LineItems {
+			if li.ChartAccountID == nil {
+				return false
+			}
+			hasCategorizedLine = true
+			if *li.ChartAccountID == *txCatID {
+				return false
+			}
+		}
+		return hasCategorizedLine
+	}
+	if expense.ChartAccountID != nil && *expense.ChartAccountID != *txCatID {
+		return true
+	}
+	return false
+}
+
+// ExpenseSharesCategoryWithTx reports whether an expense's header or any child line item shares txCatID.
+func ExpenseSharesCategoryWithTx(expense models.Expense, txCatID *uint) bool {
+	if txCatID == nil {
+		return false
+	}
+	if expense.ChartAccountID != nil && *expense.ChartAccountID == *txCatID {
+		return true
+	}
+	for _, li := range expense.LineItems {
+		if li.ChartAccountID != nil && *li.ChartAccountID == *txCatID {
+			return true
+		}
+	}
+	return false
+}
+
 func calculateMatchScore(expense models.Expense, bankTx models.BankTransaction) int {
 	// Guard against conflicting categories
-	if expense.ChartAccountID != nil && bankTx.CategoryAccountID != nil {
-		if *expense.ChartAccountID != *bankTx.CategoryAccountID {
-			return 0
-		}
+	if ExpenseConflictsWithTxCategory(expense, bankTx.CategoryAccountID) {
+		return 0
 	}
 
 	expCents := expense.Amount.Abs().Cents

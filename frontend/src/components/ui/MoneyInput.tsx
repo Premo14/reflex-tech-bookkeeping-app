@@ -106,7 +106,7 @@ export const MoneyInput = ({
       disabled={disabled}
       placeholder={placeholder}
       icon={<span className="font-mono text-xs font-bold text-zinc-400">$</span>}
-      className={`font-mono tabular-nums ${className}`.trim()}
+      className={`font-mono tabular-nums [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${className}`.trim()}
       value={strVal}
       onChange={handleChange}
       onFocus={(e) => {

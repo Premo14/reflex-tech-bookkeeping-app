@@ -28,6 +28,7 @@ setup-guide.md
 
 # env file
 .env
+.ENV
 
 tmp/
 

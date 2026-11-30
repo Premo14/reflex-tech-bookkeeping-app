@@ -26,9 +26,32 @@ func GetExpense(c fiber.Ctx) error {
 	id := c.Params("id")
 	var expense models.Expense
 
-	if err := db.DB.Preload("Receipts").Preload("ChartAccount").Preload("Invoice").Preload("Invoice.CategoryAccount").First(&expense, "id = ?", id).Error; err != nil {
+	if err := db.DB.
+		Preload("Receipts").
+		Preload("ChartAccount").
+		Preload("PaymentAccount").
+		Preload("LineItems", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("LineItems.ChartAccount").
+		Preload("Invoice").
+		Preload("Invoice.CategoryAccount").
+		First(&expense, "id = ?", id).Error; err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Expense not found"})
 	}
+
+	if len(expense.LineItems) == 0 {
+		sys := utils.LoadSystemAccountIDs(db.DB)
+		utils.RecalculateExpenseLineAllocations(&expense, sys.OwnerDrawID)
+	}
+
+	// Attach General Ledger JournalEntries for DetailDrawer inspector
+	db.DB.Preload("Lines", func(gdb *gorm.DB) *gorm.DB {
+		return gdb.Order("line_order ASC, id ASC")
+	}).Preload("Lines.ChartAccount").
+		Where("(source_type = 'EXPENSE' AND source_id = ?) OR id IN (SELECT jl.journal_entry_id FROM journal_lines jl WHERE jl.source_line_type = 'EXPENSE_LINE' AND jl.source_line_id IN (SELECT id FROM expense_line_items WHERE expense_id = ?))", expense.ID, expense.ID).
+		Order("entry_date DESC, id DESC").
+		Find(&expense.JournalEntries)
 
 	// Load confirmed transactions — these are fully reconciled links.
 	var confirmedTransactions []models.BankTransaction
@@ -37,7 +60,7 @@ func GetExpense(c fiber.Ctx) error {
 		Preload("ChartAccount").Preload("Category").Preload("Expenses", func(db *gorm.DB) *gorm.DB {
 			return db.Where("expenses.id IN (SELECT expense_id FROM expense_bank_transactions WHERE status = ?)", "confirmed").
 				Order("expenses.timestamp ASC, expenses.id ASC")
-		}).Preload("Expenses.Receipts").Preload("Expenses.ChartAccount").
+		}).Preload("Expenses.Receipts").Preload("Expenses.ChartAccount").Preload("Expenses.LineItems.ChartAccount").
 		Order("bank_transactions.date ASC, bank_transactions.id ASC").
 		Find(&confirmedTransactions)
 
@@ -67,23 +90,71 @@ func ValidateExpenseCategory(acc *models.ChartAccount) error {
 	return nil
 }
 
-// CreateExpense creates a manually entered expense (no file upload required).
-// Optional chartAccountId can be provided to categorize the expense.
+// ValidateExpenseLineCategory verifies that a line item's account is active and is a valid purchase destination:
+// 5xxx EXPENSE, 1200 Inventory, 1300 Equipment/Fixed Asset, 3110 Owner's Draw, or a non-card LIABILITY.
+func ValidateExpenseLineCategory(acc *models.ChartAccount) error {
+	if acc == nil {
+		return nil
+	}
+	if !acc.Active {
+		return fmt.Errorf("cannot assign deactivated account '%s' (%s)", acc.Name, acc.Code)
+	}
+	if acc.Type == "EXPENSE" {
+		return nil
+	}
+	st := acc.SubType
+	if st == "" {
+		st = models.InferAccountSubType(acc.Code, acc.Type)
+	}
+	switch st {
+	case "INVENTORY", "FIXED_ASSET", "OWNER_DRAW", "LOAN", "SALES_TAX_PAYABLE", "ACCRUED_LIABILITY":
+		return nil
+	}
+	if acc.Code == "1200" || acc.Code == "1300" || acc.Code == "3110" {
+		return nil
+	}
+	return fmt.Errorf("expense line category must be an EXPENSE (5xxx), Fixed Asset (1300), Inventory (1200), or Owner's Draw (3110) account, but '%s' is an %s account (%s)", acc.Name, acc.Type, acc.Code)
+}
+
+type ExpenseLineItemInput struct {
+	ID             uint         `json:"id,omitempty"`
+	Description    string       `json:"description"`
+	Quantity       float64      `json:"quantity"`
+	UnitPrice      models.Money `json:"unitPrice"`
+	Amount         models.Money `json:"amount"`
+	IsTaxExempt    bool         `json:"isTaxExempt"`
+	IsPersonal     bool         `json:"isPersonal"`
+	IsUnknownItem  bool         `json:"isUnknownItem"`
+	ChartAccountID *uint        `json:"chartAccountId"`
+	InvoiceID      *uint        `json:"invoiceId,omitempty"`
+}
+
+// CreateExpense creates a manually entered expense (parent container + 1..N child ExpenseLineItems).
 func CreateExpense(c fiber.Ctx) error {
 	if db.DB == nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
 	}
 
 	type createInput struct {
-		Date           *string `json:"date"`
-		Timestamp      *string `json:"timestamp"`
-		Vendor         string  `json:"vendor"`
-		Description    string  `json:"description"`
-		Amount         models.Money   `json:"amount"`
-		TaxAmount      models.Money   `json:"taxAmount"`
-		Tender         string  `json:"tender"`
-		ChartAccountID *uint   `json:"chartAccountId"`
-		Notes          string  `json:"notes"`
+		Date             *string                `json:"date"`
+		Timestamp        *string                `json:"timestamp"`
+		VendorID         *uint                  `json:"vendorId"`
+		Vendor           string                 `json:"vendor"`
+		Description      string                 `json:"description"`
+		Subtotal         models.Money           `json:"subtotal"`
+		Amount           models.Money           `json:"amount"`
+		TaxAmount        models.Money           `json:"taxAmount"`
+		TipAmount        models.Money           `json:"tipAmount"`
+		DiscountAmount   models.Money           `json:"discountAmount"`
+		PaymentStatus    string                 `json:"paymentStatus"`
+		DueDate          *string                `json:"dueDate"`
+		PaymentAccountID *uint                  `json:"paymentAccountId"`
+		CurrencyCode     string                 `json:"currencyCode"`
+		Tender           string                 `json:"tender"`
+		IsRefund         bool                   `json:"isRefund"`
+		ChartAccountID   *uint                  `json:"chartAccountId"`
+		LineItems        []ExpenseLineItemInput `json:"lineItems"`
+		Notes            string                 `json:"notes"`
 	}
 
 	var input createInput
@@ -117,15 +188,57 @@ func CreateExpense(c fiber.Ctx) error {
 		})
 	}
 
-	// Validate chartAccountId if provided: must be an active EXPENSE account (5xxx)
-	if input.ChartAccountID != nil {
+	if input.ChartAccountID != nil && *input.ChartAccountID > 0 {
 		var account models.ChartAccount
 		if err := db.DB.First(&account, *input.ChartAccountID).Error; err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Category account not found"})
 		}
-		if err := ValidateExpenseCategory(&account); err != nil {
+		if len(input.LineItems) == 0 {
+			if err := ValidateExpenseCategory(&account); err != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+			}
+		} else if err := ValidateExpenseLineCategory(&account); err != nil {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 		}
+	}
+
+	var builtLines []models.ExpenseLineItem
+	for idx, li := range input.LineItems {
+		if li.ChartAccountID != nil && *li.ChartAccountID == 0 {
+			li.ChartAccountID = nil
+		}
+		if li.ChartAccountID != nil {
+			var acc models.ChartAccount
+			if err := db.DB.First(&acc, *li.ChartAccountID).Error; err != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("Line item %d account not found", idx+1)})
+			}
+			if err := ValidateExpenseLineCategory(&acc); err != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("Line item %d: %s", idx+1, err.Error())})
+			}
+		}
+		qty := li.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		desc := strings.TrimSpace(li.Description)
+		if desc == "" {
+			desc = input.Description
+		}
+		if desc == "" {
+			desc = input.Vendor
+		}
+		builtLines = append(builtLines, models.ExpenseLineItem{
+			LineOrder:      idx,
+			Description:    desc,
+			Quantity:       qty,
+			UnitPrice:      li.UnitPrice.Abs(),
+			Amount:         li.Amount.Abs(),
+			IsTaxExempt:    li.IsTaxExempt,
+			IsPersonal:     li.IsPersonal,
+			IsUnknownItem:  li.IsUnknownItem || utils.IsUnknownItemDescription(desc),
+			ChartAccountID: li.ChartAccountID,
+			InvoiceID:      li.InvoiceID,
+		})
 	}
 
 	normTender := utils.NormalizeTender(input.Tender)
@@ -134,26 +247,99 @@ func CreateExpense(c fiber.Ctx) error {
 		initialAllocation = "BALANCED"
 	}
 
+	paymentStatus := strings.ToUpper(strings.TrimSpace(input.PaymentStatus))
+	if paymentStatus != "UNPAID" && paymentStatus != "PARTIALLY_PAID" {
+		paymentStatus = "PAID"
+	}
+	var dueDatePtr *time.Time
+	if input.DueDate != nil && strings.TrimSpace(*input.DueDate) != "" {
+		if t, err := time.Parse("2006-01-02", strings.TrimSpace(*input.DueDate)); err == nil {
+			dueDatePtr = &t
+		} else if t, err := time.Parse(time.RFC3339, strings.TrimSpace(*input.DueDate)); err == nil {
+			dueDatePtr = &t
+		}
+	}
+
+	currCode := strings.ToUpper(strings.TrimSpace(input.CurrencyCode))
+	if currCode == "" {
+		currCode = "USD"
+	}
+
+	amtPaid := input.Amount.Abs()
+	var balDue models.Money
+	if paymentStatus == "UNPAID" {
+		amtPaid = models.Money{Cents: 0}
+		balDue = input.Amount.Abs()
+	}
+
+	resolvedVendor := strings.TrimSpace(input.Vendor)
+	if input.VendorID != nil && *input.VendorID > 0 && resolvedVendor == "" {
+		var v models.Vendor
+		if err := db.DB.First(&v, *input.VendorID).Error; err == nil {
+			resolvedVendor = v.Name
+		}
+	}
+
 	expense := models.Expense{
 		Timestamp:        expenseTime,
-		Vendor:           input.Vendor,
+		VendorID:         input.VendorID,
+		Vendor:           resolvedVendor,
+		RawVendor:        resolvedVendor,
 		Description:      input.Description,
+		Subtotal:         input.Subtotal.Abs(),
 		Amount:           input.Amount.Abs(),
 		TaxAmount:        input.TaxAmount.Abs(),
+		TipAmount:        input.TipAmount.Abs(),
+		DiscountAmount:   input.DiscountAmount.Abs(),
+		AmountPaid:       amtPaid,
+		BalanceDue:       balDue,
+		PaymentStatus:    paymentStatus,
+		DueDate:          dueDatePtr,
+		PaymentAccountID: input.PaymentAccountID,
+		CurrencyCode:     currCode,
 		Tender:           normTender,
+		IsRefund:         input.IsRefund,
 		ChartAccountID:   input.ChartAccountID,
+		LineItems:        builtLines,
 		Notes:            input.Notes,
 		IsManual:         true,
 		AllocationStatus: initialAllocation,
 		ReviewStatus:     "APPROVED",
 	}
 
-	// Auto-evaluate bank rules for category, vendor normalization, and notes
+	sys := utils.LoadSystemAccountIDs(db.DB)
+	utils.RecalculateExpenseLineAllocations(&expense, sys.OwnerDrawID)
+
+	// Evaluate bank rules (preserving explicit user-assigned categories)
+	explicitLineCats := make([]*uint, len(expense.LineItems))
+	explicitLinePersonal := make([]bool, len(expense.LineItems))
+	for i := range expense.LineItems {
+		expense.LineItems[i].RawDescription = expense.LineItems[i].Description
+		explicitLineCats[i] = expense.LineItems[i].ChartAccountID
+		explicitLinePersonal[i] = expense.LineItems[i].IsPersonal
+	}
 	utils.ApplyBankRulesToExpense(&expense, db.DB)
+	if input.ChartAccountID != nil {
+		expense.ChartAccountID = input.ChartAccountID
+	}
+	if len(explicitLineCats) == len(expense.LineItems) {
+		for i := range expense.LineItems {
+			if explicitLineCats[i] != nil {
+				expense.LineItems[i].ChartAccountID = explicitLineCats[i]
+			}
+			if explicitLinePersonal[i] {
+				expense.LineItems[i].IsPersonal = true
+			}
+		}
+	}
+	utils.RecalculateExpenseLineAllocations(&expense, sys.OwnerDrawID)
 
 	if err := db.DB.Create(&expense).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to create expense"})
 	}
+
+	_ = utils.SyncExpenseJournalEntry(db.DB, expense.ID)
+	_ = db.DB.Preload("LineItems.ChartAccount").Preload("ChartAccount").Preload("PaymentAccount").First(&expense, expense.ID).Error
 
 	utils.RunReconciliation()
 	events.Broadcast("EXPENSES_UPDATED", nil)
@@ -192,8 +378,8 @@ func GetExpenses(c fiber.Ctx) error {
 		}
 		accountIDs := GetAccountAndDescendantIDs(uint(parsedID))
 		query = query.Where(
-			"chart_account_id IN ? OR id IN (SELECT ebt.expense_id FROM expense_bank_transactions ebt JOIN bank_transactions bt ON bt.id = ebt.bank_transaction_id WHERE ebt.status = 'confirmed' AND bt.chart_account_id IN ?)",
-			accountIDs, accountIDs,
+			"chart_account_id IN ? OR payment_account_id IN ? OR EXISTS (SELECT 1 FROM expense_line_items eli WHERE eli.expense_id = expenses.id AND eli.chart_account_id IN ?) OR id IN (SELECT ebt.expense_id FROM expense_bank_transactions ebt JOIN bank_transactions bt ON bt.id = ebt.bank_transaction_id WHERE ebt.status = 'confirmed' AND bt.chart_account_id IN ?)",
+			accountIDs, accountIDs, accountIDs, accountIDs,
 		)
 	}
 
@@ -201,9 +387,16 @@ func GetExpenses(c fiber.Ctx) error {
 	if search != "" {
 		lowerSearch := "%" + strings.ToLower(search) + "%"
 		if val, err := strconv.ParseFloat(strings.TrimPrefix(search, "$"), 64); err == nil {
-			query = query.Where("LOWER(vendor) LIKE ? OR LOWER(description) LIKE ? OR LOWER(notes) LIKE ? OR amount = ?", lowerSearch, lowerSearch, lowerSearch, math.Abs(val))
+			absVal := math.Abs(val)
+			query = query.Where(
+				"LOWER(vendor) LIKE ? OR LOWER(description) LIKE ? OR LOWER(notes) LIKE ? OR ABS(amount - ?) < 0.005 OR EXISTS (SELECT 1 FROM expense_line_items eli WHERE eli.expense_id = expenses.id AND (LOWER(eli.description) LIKE ? OR ABS(eli.amount - ?) < 0.005 OR ABS(eli.total_line_amount - ?) < 0.005))",
+				lowerSearch, lowerSearch, lowerSearch, absVal, lowerSearch, absVal, absVal,
+			)
 		} else {
-			query = query.Where("LOWER(vendor) LIKE ? OR LOWER(description) LIKE ? OR LOWER(notes) LIKE ?", lowerSearch, lowerSearch, lowerSearch)
+			query = query.Where(
+				"LOWER(vendor) LIKE ? OR LOWER(description) LIKE ? OR LOWER(notes) LIKE ? OR EXISTS (SELECT 1 FROM expense_line_items eli WHERE eli.expense_id = expenses.id AND LOWER(eli.description) LIKE ?)",
+				lowerSearch, lowerSearch, lowerSearch, lowerSearch,
+			)
 		}
 	}
 
@@ -220,7 +413,7 @@ func GetExpenses(c fiber.Ctx) error {
 	case "OVER_ALLOCATED":
 		query = query.Where("allocation_status = 'OVER_ALLOCATED'")
 	case "UNCATEGORIZED":
-		query = query.Where("chart_account_id IS NULL")
+		query = query.Where("chart_account_id IS NULL OR EXISTS (SELECT 1 FROM expense_line_items eli WHERE eli.expense_id = expenses.id AND (eli.chart_account_id IS NULL OR eli.is_unknown_item = true))")
 	}
 
 	pageStr := c.Query("page", "1")
@@ -264,10 +457,25 @@ func GetExpenses(c fiber.Ctx) error {
 		orderClause = "timestamp ASC"
 	}
 
-	// Preload confirmed BankTransactions so the frontend knows if it's linked
-	query.Order(orderClause).Preload("Receipts").Preload("BankTransactions", func(db *gorm.DB) *gorm.DB {
-		return db.Where("bank_transactions.id IN (SELECT bank_transaction_id FROM expense_bank_transactions WHERE status = ?)", "confirmed")
-	}).Preload("BankTransactions.Category").Preload("ChartAccount").Preload("Invoice").Offset(offset).Limit(limit).Find(&expenses)
+	// Preload confirmed BankTransactions and child LineItems so the frontend has full line-item breakdowns
+	query.Order(orderClause).
+		Preload("Receipts").
+		Preload("LineItems", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("LineItems.ChartAccount").
+		Preload("PaymentAccount").
+		Preload("BankTransactions", func(db *gorm.DB) *gorm.DB {
+			return db.Where("bank_transactions.id IN (SELECT bank_transaction_id FROM expense_bank_transactions WHERE status = ?)", "confirmed")
+		}).Preload("BankTransactions.Category").Preload("BankTransactions.ChartAccount").Preload("ChartAccount").Preload("Invoice").
+		Offset(offset).Limit(limit).Find(&expenses)
+
+	sys := utils.LoadSystemAccountIDs(db.DB)
+	for i := range expenses {
+		if len(expenses[i].LineItems) == 0 {
+			utils.RecalculateExpenseLineAllocations(&expenses[i], sys.OwnerDrawID)
+		}
+	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status":   "success",
@@ -298,15 +506,23 @@ func UpdateExpense(c fiber.Ctx) error {
 	}
 
 	type updateInput struct {
-		Vendor         *string  `json:"vendor"`
-		Description    *string  `json:"description"`
-		Amount         *models.Money   `json:"amount"`
-		TaxAmount      *models.Money   `json:"taxAmount"`
-		CurrencyCode   *string  `json:"currencyCode"`
-		Tender         *string  `json:"tender"`
-		Timestamp      *string  `json:"timestamp"`
-		ChartAccountID *uint    `json:"chartAccountId"`
-		Notes          *string  `json:"notes"`
+		Vendor           *string                `json:"vendor"`
+		Description      *string                `json:"description"`
+		Subtotal         *models.Money          `json:"subtotal"`
+		Amount           *models.Money          `json:"amount"`
+		TaxAmount        *models.Money          `json:"taxAmount"`
+		TipAmount        *models.Money          `json:"tipAmount"`
+		DiscountAmount   *models.Money          `json:"discountAmount"`
+		PaymentStatus    *string                `json:"paymentStatus"`
+		DueDate          *string                `json:"dueDate"`
+		PaymentAccountID *uint                  `json:"paymentAccountId"`
+		CurrencyCode     *string                `json:"currencyCode"`
+		Tender           *string                `json:"tender"`
+		IsRefund         *bool                  `json:"isRefund"`
+		Timestamp        *string                `json:"timestamp"`
+		ChartAccountID   *uint                  `json:"chartAccountId"`
+		LineItems        []ExpenseLineItemInput `json:"lineItems"`
+		Notes            *string                `json:"notes"`
 	}
 
 	var input updateInput
@@ -320,22 +536,72 @@ func UpdateExpense(c fiber.Ctx) error {
 	updates := map[string]interface{}{}
 	if input.Vendor != nil {
 		updates["vendor"] = *input.Vendor
+		expense.Vendor = *input.Vendor
 	}
 	if input.Description != nil {
 		updates["description"] = *input.Description
+		expense.Description = *input.Description
+	}
+	if input.Subtotal != nil {
+		updates["subtotal"] = input.Subtotal.Abs()
+		expense.Subtotal = input.Subtotal.Abs()
 	}
 	if input.Amount != nil {
 		updates["amount"] = input.Amount.Abs()
+		expense.Amount = input.Amount.Abs()
 	}
 	if input.TaxAmount != nil {
 		updates["tax_amount"] = input.TaxAmount.Abs()
+		expense.TaxAmount = input.TaxAmount.Abs()
+	}
+	if input.TipAmount != nil {
+		updates["tip_amount"] = input.TipAmount.Abs()
+		expense.TipAmount = input.TipAmount.Abs()
+	}
+	if input.DiscountAmount != nil {
+		updates["discount_amount"] = input.DiscountAmount.Abs()
+		expense.DiscountAmount = input.DiscountAmount.Abs()
+	}
+	if input.PaymentStatus != nil {
+		ps := strings.ToUpper(strings.TrimSpace(*input.PaymentStatus))
+		if ps == "PAID" || ps == "UNPAID" || ps == "PARTIALLY_PAID" {
+			updates["payment_status"] = ps
+			expense.PaymentStatus = ps
+		}
+	}
+	if _, hasDueDate := raw["dueDate"]; hasDueDate {
+		if input.DueDate == nil || strings.TrimSpace(*input.DueDate) == "" {
+			updates["due_date"] = nil
+			expense.DueDate = nil
+		} else if t, pErr := time.Parse("2006-01-02", strings.TrimSpace(*input.DueDate)); pErr == nil {
+			updates["due_date"] = t
+			expense.DueDate = &t
+		} else if t, pErr := time.Parse(time.RFC3339, strings.TrimSpace(*input.DueDate)); pErr == nil {
+			updates["due_date"] = t
+			expense.DueDate = &t
+		}
+	}
+	if _, hasPayAcc := raw["paymentAccountId"]; hasPayAcc {
+		if input.PaymentAccountID == nil || *input.PaymentAccountID == 0 {
+			updates["payment_account_id"] = nil
+			expense.PaymentAccountID = nil
+		} else {
+			updates["payment_account_id"] = input.PaymentAccountID
+			expense.PaymentAccountID = input.PaymentAccountID
+		}
+	}
+	if input.IsRefund != nil {
+		updates["is_refund"] = *input.IsRefund
+		expense.IsRefund = *input.IsRefund
 	}
 	if input.CurrencyCode != nil {
 		updates["currency_code"] = *input.CurrencyCode
+		expense.CurrencyCode = *input.CurrencyCode
 	}
 	if input.Tender != nil {
 		normTender := utils.NormalizeTender(*input.Tender)
 		updates["tender"] = normTender
+		expense.Tender = normTender
 		if utils.IsCashTender(normTender) {
 			updates["allocation_status"] = "BALANCED"
 			db.DB.Where("expense_id = ?", expense.ID).Delete(&models.ExpenseBankTransaction{})
@@ -346,6 +612,7 @@ func UpdateExpense(c fiber.Ctx) error {
 	}
 	if input.Notes != nil {
 		updates["notes"] = *input.Notes
+		expense.Notes = *input.Notes
 	}
 
 	// Validate chartAccountId if provided, or support un-categorizing
@@ -426,6 +693,86 @@ func UpdateExpense(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update expense"})
 	}
 
+	// Reload updated header fields and synchronize child ExpenseLineItems
+	_ = db.DB.Preload("LineItems").First(&expense, expense.ID).Error
+	sys := utils.LoadSystemAccountIDs(db.DB)
+
+	if _, hasLineItems := raw["lineItems"]; hasLineItems && len(input.LineItems) > 0 {
+		var newLines []models.ExpenseLineItem
+		for idx, li := range input.LineItems {
+			if li.ChartAccountID != nil && *li.ChartAccountID == 0 {
+				li.ChartAccountID = nil
+			}
+			if li.ChartAccountID != nil {
+				var acc models.ChartAccount
+				if err := db.DB.First(&acc, *li.ChartAccountID).Error; err != nil {
+					return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("Line item %d account not found", idx+1)})
+				}
+				if err := ValidateExpenseLineCategory(&acc); err != nil {
+					return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("Line item %d: %s", idx+1, err.Error())})
+				}
+			}
+			qty := li.Quantity
+			if qty <= 0 {
+				qty = 1
+			}
+			desc := strings.TrimSpace(li.Description)
+			if desc == "" {
+				desc = expense.Description
+			}
+			newLines = append(newLines, models.ExpenseLineItem{
+				ExpenseID:      expense.ID,
+				LineOrder:      idx,
+				Description:    desc,
+				Quantity:       qty,
+				UnitPrice:      li.UnitPrice.Abs(),
+				Amount:         li.Amount.Abs(),
+				IsTaxExempt:    li.IsTaxExempt,
+				IsPersonal:     li.IsPersonal,
+				IsUnknownItem:  li.IsUnknownItem || utils.IsUnknownItemDescription(desc),
+				ChartAccountID: li.ChartAccountID,
+				InvoiceID:      li.InvoiceID,
+			})
+		}
+		expense.LineItems = newLines
+		utils.RecalculateExpenseLineAllocations(&expense, sys.OwnerDrawID)
+		db.DB.Where("expense_id = ?", expense.ID).Delete(&models.ExpenseLineItem{})
+		for i := range expense.LineItems {
+			expense.LineItems[i].ID = 0
+			expense.LineItems[i].ExpenseID = expense.ID
+			db.DB.Create(&expense.LineItems[i])
+		}
+		db.DB.Model(&models.Expense{}).Where("id = ?", expense.ID).Updates(map[string]interface{}{
+			"subtotal":         expense.Subtotal,
+			"chart_account_id": expense.ChartAccountID,
+			"ledger_status":    expense.LedgerStatus,
+		})
+	} else {
+		// If single-line or header category/amounts were updated, sync the child line item(s)
+		if _, hasCat := raw["chartAccountId"]; hasCat && len(expense.LineItems) <= 1 {
+			if len(expense.LineItems) == 1 {
+				expense.LineItems[0].ChartAccountID = expense.ChartAccountID
+				if expense.ChartAccountID != nil {
+					expense.LineItems[0].IsUnknownItem = false
+				}
+			}
+		}
+		utils.RecalculateExpenseLineAllocations(&expense, sys.OwnerDrawID)
+		db.DB.Where("expense_id = ?", expense.ID).Delete(&models.ExpenseLineItem{})
+		for i := range expense.LineItems {
+			expense.LineItems[i].ID = 0
+			expense.LineItems[i].ExpenseID = expense.ID
+			db.DB.Create(&expense.LineItems[i])
+		}
+		db.DB.Model(&models.Expense{}).Where("id = ?", expense.ID).Updates(map[string]interface{}{
+			"subtotal":         expense.Subtotal,
+			"chart_account_id": expense.ChartAccountID,
+			"ledger_status":    expense.LedgerStatus,
+		})
+	}
+
+	_ = utils.SyncExpenseJournalEntry(db.DB, expense.ID)
+
 	utils.RunReconciliation()
 	events.Broadcast("EXPENSES_UPDATED", nil)
 	events.Broadcast("TRANSACTIONS_UPDATED", nil)
@@ -433,7 +780,16 @@ func UpdateExpense(c fiber.Ctx) error {
 	events.Broadcast("SUMMARY_UPDATED", nil)
 	events.Broadcast("QUEUE_UPDATED", nil)
 
-	_ = db.DB.Preload("Receipts").Preload("ChartAccount").Preload("Invoice").First(&expense, "id = ?", expense.ID)
+	_ = db.DB.
+		Preload("Receipts").
+		Preload("ChartAccount").
+		Preload("PaymentAccount").
+		Preload("LineItems", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("LineItems.ChartAccount").
+		Preload("Invoice").
+		First(&expense, "id = ?", expense.ID)
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "expense": expense})
 }
 
@@ -709,5 +1065,108 @@ func SplitExpense(c fiber.Ctx) error {
 		"originalExpense": expense,
 		"createdExpenses": createdExpenses,
 		"message":         fmt.Sprintf("Successfully split receipt into %d lines", len(input.Splits)),
+	})
+}
+
+// MergeExpenses combines 2 or more separate Expense records (e.g., multiple photos of a long receipt
+// uploaded separately) into a single parent Expense with all Receipts and ExpenseLineItems attached.
+func MergeExpenses(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+
+	var req struct {
+		ExpenseIDs []uint `json:"expenseIds"`
+	}
+	if err := c.Bind().JSON(&req); err != nil || len(req.ExpenseIDs) < 2 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "At least 2 expenseIds are required to merge"})
+	}
+
+	var expenses []models.Expense
+	if err := db.DB.Preload("Receipts").Preload("LineItems").Where("id IN ?", req.ExpenseIDs).Order("id ASC").Find(&expenses).Error; err != nil || len(expenses) < 2 {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Could not load selected expenses to merge"})
+	}
+
+	for _, e := range expenses {
+		if utils.IsDateInClosedPeriod(e.Timestamp) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Cannot merge expenses from a closed accounting period."})
+		}
+	}
+
+	primary := expenses[0]
+	sys := utils.LoadSystemAccountIDs(db.DB)
+	if len(primary.LineItems) == 0 {
+		utils.RecalculateExpenseLineAllocations(&primary, sys.OwnerDrawID)
+	}
+
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		var combinedLines []models.ExpenseLineItem
+		for _, li := range primary.LineItems {
+			if li.Description != "Unknown Item (Unitemized Receipt Balance)" {
+				combinedLines = append(combinedLines, li)
+			}
+		}
+
+		for idx := 1; idx < len(expenses); idx++ {
+			sec := expenses[idx]
+			if len(sec.LineItems) == 0 {
+				utils.RecalculateExpenseLineAllocations(&sec, sys.OwnerDrawID)
+			}
+			if primary.Vendor == "" && sec.Vendor != "" {
+				primary.Vendor = sec.Vendor
+			}
+			if (primary.Timestamp.IsZero() || primary.Timestamp.Year() <= 1) && !sec.Timestamp.IsZero() {
+				primary.Timestamp = sec.Timestamp
+			}
+			if sec.Amount.Cents > primary.Amount.Cents {
+				primary.Amount = sec.Amount
+			}
+			if sec.TaxAmount.Cents > primary.TaxAmount.Cents {
+				primary.TaxAmount = sec.TaxAmount
+			}
+			if sec.TipAmount.Cents > primary.TipAmount.Cents {
+				primary.TipAmount = sec.TipAmount
+			}
+			for _, li := range sec.LineItems {
+				if li.Description != "Unknown Item (Unitemized Receipt Balance)" {
+					combinedLines = append(combinedLines, li)
+				}
+			}
+			// Reassign receipts and bank transaction links to primary
+			tx.Model(&models.Receipt{}).Where("expense_id = ?", sec.ID).Update("expense_id", primary.ID)
+			tx.Model(&models.ExpenseBankTransaction{}).Where("expense_id = ?", sec.ID).Update("expense_id", primary.ID)
+			tx.Where("expense_id = ?", sec.ID).Delete(&models.ExpenseLineItem{})
+			tx.Delete(&models.Expense{}, sec.ID)
+		}
+
+		primary.LineItems = combinedLines
+		utils.RecalculateExpenseLineAllocations(&primary, sys.OwnerDrawID)
+		tx.Where("expense_id = ?", primary.ID).Delete(&models.ExpenseLineItem{})
+		for i := range primary.LineItems {
+			primary.LineItems[i].ID = 0
+			primary.LineItems[i].ExpenseID = primary.ID
+			primary.LineItems[i].LineOrder = i
+			if err := tx.Create(&primary.LineItems[i]).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Save(&primary).Error
+	})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to merge expenses"})
+	}
+
+	_ = utils.SyncExpenseJournalEntry(db.DB, primary.ID)
+	utils.RunReconciliation()
+	events.Broadcast("EXPENSES_UPDATED", nil)
+	events.Broadcast("TRANSACTIONS_UPDATED", nil)
+	events.Broadcast("RECONCILIATION_UPDATED", nil)
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	events.Broadcast("QUEUE_UPDATED", nil)
+
+	_ = db.DB.Preload("Receipts").Preload("LineItems.ChartAccount").First(&primary, primary.ID).Error
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status":  "success",
+		"expense": primary,
 	})
 }

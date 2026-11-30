@@ -200,6 +200,9 @@ func processFile(filePath string) error {
 	_ = os.Chmod(processedPath, 0644) // Restrict permissions (owner rw, world readable only)
 
 	receipt.DocumentURI = processedPath
+	if db.DB == nil {
+		return fmt.Errorf("database connection is nil")
+	}
 	db.DB.Save(&receipt)
 
 	if err := sendReceiptToScript(processedPath, &receipt); err != nil {
@@ -217,9 +220,13 @@ func processFile(filePath string) error {
 			AllocationStatus: "UNLINKED",
 			ReviewStatus:     "PENDING",
 		}
-		if createErr := db.DB.Create(&fallbackExpense).Error; createErr == nil {
-			receipt.ExpenseID = &fallbackExpense.ID
-			db.DB.Save(&receipt)
+		if db.DB != nil {
+			if createErr := db.DB.Create(&fallbackExpense).Error; createErr == nil {
+				receipt.ExpenseID = &fallbackExpense.ID
+				if db.DB != nil {
+					db.DB.Save(&receipt)
+				}
+			}
 		}
 		extractStatus = "fallback"
 		extractMsg = fmt.Sprintf("AI extraction failed (%v) — added to Action Required", err)
@@ -227,7 +234,7 @@ func processFile(filePath string) error {
 		log.Println("Successfully processed and sent receipt to remote server")
 		extractStatus = "success"
 		extractMsg = "Extracted receipt"
-		if receipt.ExpenseID != nil {
+		if receipt.ExpenseID != nil && db.DB != nil {
 			var savedExp models.Expense
 			if findErr := db.DB.First(&savedExp, *receipt.ExpenseID).Error; findErr == nil {
 				switch {
@@ -616,13 +623,27 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 		Timestamp        string      `json:"timestamp"`
 		Vendor           string      `json:"vendor"`
 		Description      string      `json:"description"`
+		Subtotal         interface{} `json:"subtotal"`
 		Amount           interface{} `json:"amount"`
 		TaxAmount        interface{} `json:"taxAmount"`
+		TipAmount        interface{} `json:"tipAmount"`
+		DiscountAmount   interface{} `json:"discountAmount"`
 		CurrencyCode     string      `json:"currencyCode"`
 		Tender           string      `json:"tender"`
 		ChartAccountID   interface{} `json:"chartAccountId"`
 		ChartAccountCode string      `json:"chartAccountCode"`
-		Warnings         []string    `json:"warnings"`
+		LineItems        []struct {
+			Description      string      `json:"description"`
+			Quantity         float64     `json:"quantity"`
+			UnitPrice        interface{} `json:"unitPrice"`
+			Amount           interface{} `json:"amount"`
+			IsTaxExempt      bool        `json:"isTaxExempt"`
+			IsPersonal       bool        `json:"isPersonal"`
+			IsUnknownItem    bool        `json:"isUnknownItem"`
+			ChartAccountID   interface{} `json:"chartAccountId"`
+			ChartAccountCode string      `json:"chartAccountCode"`
+		} `json:"lineItems"`
+		Warnings []string `json:"warnings"`
 	}
 	err = json.Unmarshal([]byte(rawBody), &raw)
 	if err != nil {
@@ -630,23 +651,86 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	}
 
 	finalAmount := ParseExtractedAmount(raw.Amount)
+	subtotalAmount := ParseExtractedAmount(raw.Subtotal)
 	taxAmount := ParseExtractedAmount(raw.TaxAmount)
+	tipAmount := ParseExtractedAmount(raw.TipAmount)
+	discountAmount := ParseExtractedAmount(raw.DiscountAmount)
 	parsedTime, dateValid := ParseExtractedTimestampStrict(raw.Timestamp)
+
+	batchGroupID := consumeFileBatchGroup(filePath)
+
+	// Build extracted ExpenseLineItems
+	var extractedLines []models.ExpenseLineItem
+	for idx, li := range raw.LineItems {
+		lineAmt := ParseExtractedAmount(li.Amount)
+		unitAmt := ParseExtractedAmount(li.UnitPrice)
+		if unitAmt == 0 {
+			unitAmt = lineAmt
+		}
+		qty := li.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		lineDesc := strings.TrimSpace(li.Description)
+		if lineDesc == "" {
+			lineDesc = "Unknown Item"
+		}
+		isUnk := li.IsUnknownItem || IsUnknownItemDescription(lineDesc)
+		var lineCatID *uint
+		if !isUnk {
+			lineCatID = ResolveExtractedCategory(li.ChartAccountID, li.ChartAccountCode)
+		}
+		extractedLines = append(extractedLines, models.ExpenseLineItem{
+			LineOrder:      idx,
+			Description:    lineDesc,
+			RawDescription: lineDesc,
+			Quantity:       qty,
+			UnitPrice:      models.NewMoney(unitAmt),
+			Amount:         models.NewMoney(lineAmt),
+			IsTaxExempt:    li.IsTaxExempt,
+			IsPersonal:     li.IsPersonal,
+			IsUnknownItem:  isUnk,
+			ChartAccountID: lineCatID,
+		})
+	}
+
+	// Check if this photo belongs to an existing Multi-Photo Receipt Batch
+	if batchGroupID != "" && db.DB != nil {
+		var existingBatchExp models.Expense
+		if errBatch := db.DB.Preload("LineItems").Where("batch_group_id = ? AND COALESCE(review_status, '') != 'DELETED'", batchGroupID).First(&existingBatchExp).Error; errBatch == nil {
+			stitchMultiPhotoIntoExpense(&existingBatchExp, strings.TrimSpace(raw.Vendor), parsedTime, dateValid, subtotalAmount, finalAmount, taxAmount, tipAmount, discountAmount, raw.Tender, extractedLines)
+			sys := LoadSystemAccountIDs(db.DB)
+			RecalculateExpenseLineAllocations(&existingBatchExp, sys.OwnerDrawID)
+			ApplyBankRulesToExpense(&existingBatchExp, db.DB)
+			RecalculateExpenseLineAllocations(&existingBatchExp, sys.OwnerDrawID)
+			db.DB.Where("expense_id = ?", existingBatchExp.ID).Delete(&models.ExpenseLineItem{})
+			for i := range existingBatchExp.LineItems {
+				existingBatchExp.LineItems[i].ID = 0
+				existingBatchExp.LineItems[i].ExpenseID = existingBatchExp.ID
+			}
+			db.DB.Save(&existingBatchExp)
+			receipt.ExpenseID = &existingBatchExp.ID
+			db.DB.Save(receipt)
+			_ = SyncExpenseJournalEntry(db.DB, existingBatchExp.ID)
+			go RunReconciliation()
+			return nil
+		}
+	}
 
 	// Flag expenses with missing/unparseable dates, zero amounts, or unresolved arithmetic mismatches
 	// so they aren't silently booked and the user sees clearly why manual review is needed.
 	warningFlags := []string{}
-	if finalAmount == 0 {
+	if finalAmount == 0 && batchGroupID == "" {
 		warningFlags = append(warningFlags, "[MISSING AMOUNT - AI could not read receipt total]")
 	}
-	if !dateValid {
+	if !dateValid && batchGroupID == "" {
 		warningFlags = append(warningFlags, "[MISSING DATE - AI could not read receipt date]")
 	}
 
 	noteWarnings := []string{}
 	for _, w := range raw.Warnings {
 		w = strings.TrimSpace(w)
-		if strings.HasPrefix(w, "[TOTALS MISMATCH") {
+		if strings.HasPrefix(w, "[TOTALS MISMATCH") || strings.HasPrefix(w, "[LINE ITEMS INCOMPLETE") {
 			cleanWarn := strings.TrimSuffix(strings.TrimPrefix(w, "["), "]")
 			noteWarnings = append(noteWarnings, cleanWarn)
 		}
@@ -662,6 +746,11 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	}
 
 	validatedAccountID := ResolveExtractedCategory(raw.ChartAccountID, raw.ChartAccountCode)
+	for i := range extractedLines {
+		if extractedLines[i].ChartAccountID == nil && !extractedLines[i].IsUnknownItem && validatedAccountID != nil {
+			extractedLines[i].ChartAccountID = validatedAccountID
+		}
+	}
 
 	currCode := strings.ToUpper(strings.TrimSpace(raw.CurrencyCode))
 	if currCode == "" {
@@ -682,27 +771,46 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	newExpense := models.Expense{
 		Timestamp:        parsedTime,
 		Vendor:           strings.TrimSpace(raw.Vendor),
+		RawVendor:        strings.TrimSpace(raw.Vendor),
 		Description:      desc,
 		Notes:            strings.Join(noteWarnings, "; "),
+		Subtotal:         models.NewMoney(subtotalAmount),
 		Amount:           models.NewMoney(finalAmount),
 		TaxAmount:        models.NewMoney(taxAmount),
+		TipAmount:        models.NewMoney(tipAmount),
+		DiscountAmount:   models.NewMoney(discountAmount),
+		AmountPaid:       models.NewMoney(finalAmount),
+		PaymentStatus:    "PAID",
 		CurrencyCode:     currCode,
 		Tender:           normTender,
 		ChartAccountID:   validatedAccountID,
+		LineItems:        extractedLines,
+		BatchGroupID:     batchGroupID,
 		IsManual:         false,
 		AllocationStatus: initialAllocation,
 		ReviewStatus:     reviewStatus,
 	}
 
+	var ownerDrawID uint
+	if db.DB != nil {
+		sys := LoadSystemAccountIDs(db.DB)
+		ownerDrawID = sys.OwnerDrawID
+	}
+	RecalculateExpenseLineAllocations(&newExpense, ownerDrawID)
+
 	// Auto-evaluate bank rules against extracted receipt payee, description & amount
-	// (user bank rules override AI category if matched)
 	ApplyBankRulesToExpense(&newExpense, db.DB)
+	RecalculateExpenseLineAllocations(&newExpense, ownerDrawID)
 
 	if db.DB == nil {
 		return nil
 	}
 
-	// Save the brand new Expense to your Postgres database
+	if !db.DB.Migrator().HasTable(&models.ExpenseLineItem{}) {
+		_ = db.DB.AutoMigrate(&models.ExpenseLineItem{})
+	}
+
+	// Save the brand new Expense (and its child LineItems) to the database
 	if err := db.DB.Create(&newExpense).Error; err != nil {
 		log.Println("Failed to save expense to DB:", err)
 		return err
@@ -712,12 +820,157 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	receipt.ExpenseID = &newExpense.ID
 	db.DB.Save(receipt)
 
-	log.Printf(" Successfully extracted & saved Expense: ID=%d Vendor='%s', Amount=%.2f, CategoryID=%v\n",
-		newExpense.ID, newExpense.Vendor, newExpense.Amount.Dollars(), newExpense.ChartAccountID)
+	_ = SyncExpenseJournalEntry(db.DB, newExpense.ID)
+
+	log.Printf(" Successfully extracted & saved Expense: ID=%d Vendor='%s', Amount=%.2f, Lines=%d\n",
+		newExpense.ID, newExpense.Vendor, newExpense.Amount.Dollars(), len(newExpense.LineItems))
 
 	go RunReconciliation()
 
 	return nil
+}
+
+var batchGroupByFile syncMapString
+
+type syncMapString struct {
+	m map[string]string
+}
+
+// RegisterFileBatchGroup associates an inbox file path with a multi-photo receipt batchGroupId.
+func RegisterFileBatchGroup(filePath, batchGroupID string) {
+	batchGroupID = strings.TrimSpace(batchGroupID)
+	if filePath == "" || batchGroupID == "" {
+		return
+	}
+	inFlightMu.Lock()
+	defer inFlightMu.Unlock()
+	if batchGroupByFile.m == nil {
+		batchGroupByFile.m = make(map[string]string)
+	}
+	batchGroupByFile.m[filePath] = batchGroupID
+}
+
+func consumeFileBatchGroup(filePath string) string {
+	inFlightMu.Lock()
+	defer inFlightMu.Unlock()
+	if batchGroupByFile.m == nil {
+		return ""
+	}
+	id := batchGroupByFile.m[filePath]
+	delete(batchGroupByFile.m, filePath)
+	return id
+}
+
+// StitchMultiPhotoExpense merges a subsequent photo's extracted header/footer/line items into an existing parent Expense,
+// deduplicating any overlapping seam items between the bottom of the previous photo and top of the new photo.
+func stitchMultiPhotoIntoExpense(
+	exp *models.Expense,
+	newVendor string,
+	newTime time.Time,
+	newDateValid bool,
+	newSubtotal, newTotal, newTax, newTip, newDiscount float64,
+	newTender string,
+	newLines []models.ExpenseLineItem,
+) {
+	if exp == nil {
+		return
+	}
+	if strings.TrimSpace(exp.Vendor) == "" && newVendor != "" {
+		exp.Vendor = newVendor
+	}
+	if (exp.Timestamp.IsZero() || exp.Timestamp.Year() <= 1) && newDateValid {
+		exp.Timestamp = newTime
+	}
+	if normT := NormalizeTender(newTender); normT != "" && (exp.Tender == "" || exp.Tender == "other") {
+		exp.Tender = normT
+	}
+	if newTotal > exp.Amount.Dollars() {
+		exp.Amount = models.NewMoney(newTotal)
+		exp.AmountPaid = exp.Amount
+	}
+	if newSubtotal > exp.Subtotal.Dollars() {
+		exp.Subtotal = models.NewMoney(newSubtotal)
+	}
+	if newTax > exp.TaxAmount.Dollars() {
+		exp.TaxAmount = models.NewMoney(newTax)
+	}
+	if newTip > exp.TipAmount.Dollars() {
+		exp.TipAmount = models.NewMoney(newTip)
+	}
+	if newDiscount > exp.DiscountAmount.Dollars() {
+		exp.DiscountAmount = models.NewMoney(newDiscount)
+	}
+
+	// Remove any placeholder "Unknown Item (Unitemized Receipt Balance)" from previous partial photo before stitching
+	filteredExisting := make([]models.ExpenseLineItem, 0, len(exp.LineItems))
+	for _, li := range exp.LineItems {
+		if li.Description == "Unknown Item (Unitemized Receipt Balance)" || (len(exp.LineItems) == 1 && li.Description == "Unknown Item" && li.Amount.Cents == 0) {
+			continue
+		}
+		filteredExisting = append(filteredExisting, li)
+	}
+
+	// Seam-overlap deduplication: compare suffix of filteredExisting (up to 3 items) with prefix of newLines
+	overlapLen := 0
+	maxK := 3
+	if len(filteredExisting) < maxK {
+		maxK = len(filteredExisting)
+	}
+	if len(newLines) < maxK {
+		maxK = len(newLines)
+	}
+	for k := maxK; k >= 1; k-- {
+		match := true
+		for j := 0; j < k; j++ {
+			a := filteredExisting[len(filteredExisting)-k+j]
+			b := newLines[j]
+			if !strings.EqualFold(strings.TrimSpace(a.Description), strings.TrimSpace(b.Description)) || a.Amount.Cents != b.Amount.Cents {
+				match = false
+				break
+			}
+		}
+		if match {
+			overlapLen = k
+			break
+		}
+	}
+
+	stitched := append(filteredExisting, newLines[overlapLen:]...)
+	for i := range stitched {
+		stitched[i].LineOrder = i
+	}
+	exp.LineItems = stitched
+
+	// Rebuild concise summary description from stitched items
+	var names []string
+	for _, li := range exp.LineItems {
+		if len(names) < 3 && !li.IsUnknownItem && li.Description != "" {
+			names = append(names, li.Description)
+		}
+	}
+	if len(names) > 0 {
+		if len(exp.LineItems) > len(names) {
+			exp.Description = fmt.Sprintf("%s + %d more items", strings.Join(names, ", "), len(exp.LineItems)-len(names))
+		} else {
+			exp.Description = strings.Join(names, ", ")
+		}
+	}
+}
+
+// ExtractAndStitchReceiptIntoExpense runs AI extraction on a newly attached Receipt file and merges
+// its line items and totals into the existing target Expense.
+func ExtractAndStitchReceiptIntoExpense(filePath string, receipt *models.Receipt, targetExpense *models.Expense) error {
+	if db.DB == nil || targetExpense == nil || receipt == nil {
+		return nil
+	}
+	groupID := targetExpense.BatchGroupID
+	if groupID == "" {
+		groupID = fmt.Sprintf("BATCH-EXP-%d", targetExpense.ID)
+		targetExpense.BatchGroupID = groupID
+		db.DB.Model(&models.Expense{}).Where("id = ?", targetExpense.ID).Update("batch_group_id", groupID)
+	}
+	RegisterFileBatchGroup(filePath, groupID)
+	return sendReceiptToScript(filePath, receipt)
 }
 
 // uploadWithTimeout sends a multipart POST request with the given timeout,

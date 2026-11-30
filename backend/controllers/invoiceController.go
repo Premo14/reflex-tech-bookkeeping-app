@@ -7,13 +7,70 @@ import (
 	"reflex-tech-bookkeeping-app-api/events"
 	"reflex-tech-bookkeeping-app-api/models"
 	"reflex-tech-bookkeeping-app-api/utils"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"gorm.io/gorm"
 )
+
+var (
+	validInvoiceSuffixRe = regexp.MustCompile(`^[A-Z0-9]+(-[A-Z0-9]+)*$`)
+	invoiceSepRe         = regexp.MustCompile(`[\s_/]+`)
+	invoiceMultiHyphenRe = regexp.MustCompile(`-+`)
+)
+
+// normalizeInvoiceNumber enforces the canonical INV-{suffix} format for user-supplied invoice numbers.
+func normalizeInvoiceNumber(raw string) (string, error) {
+	cleaned := strings.ToUpper(strings.TrimSpace(raw))
+	cleaned = strings.TrimLeft(cleaned, "#")
+	cleaned = strings.TrimSpace(cleaned)
+	cleaned = invoiceSepRe.ReplaceAllString(cleaned, "-")
+	cleaned = invoiceMultiHyphenRe.ReplaceAllString(cleaned, "-")
+
+	if cleaned == "INV" || cleaned == "INV-" || cleaned == "" {
+		return "", fmt.Errorf("Invoice number must follow INV-{number} format (e.g. INV-2026-001)")
+	}
+	for strings.HasPrefix(cleaned, "INV-") {
+		cleaned = strings.TrimPrefix(cleaned, "INV-")
+	}
+	cleaned = strings.Trim(cleaned, "-")
+	if cleaned == "" || !validInvoiceSuffixRe.MatchString(cleaned) || len("INV-"+cleaned) > 50 {
+		return "", fmt.Errorf("Invoice number must follow INV-{number} format (e.g. INV-2026-001)")
+	}
+	return "INV-" + cleaned, nil
+}
+
+func generateNextInvoiceNumber(database *gorm.DB, issueDate time.Time) string {
+	year := issueDate.Year()
+	prefix := fmt.Sprintf("INV-%d-", year)
+	var existingNumbers []string
+	database.Unscoped().Model(&models.Invoice{}).Where("invoice_number LIKE ?", prefix+"%").Pluck("invoice_number", &existingNumbers)
+	maxSeq := 0
+	for _, num := range existingNumbers {
+		var seq int
+		if _, err := fmt.Sscanf(num, prefix+"%d", &seq); err == nil && seq > maxSeq {
+			maxSeq = seq
+		}
+	}
+	return fmt.Sprintf("INV-%d-%03d", year, maxSeq+1)
+}
+
+func checkInvoiceNumberUnique(database *gorm.DB, invoiceNumber string, excludeID uint) error {
+	var count int64
+	q := database.Unscoped().Model(&models.Invoice{}).Where("invoice_number = ?", invoiceNumber)
+	if excludeID > 0 {
+		q = q.Where("id <> ?", excludeID)
+	}
+	q.Count(&count)
+	if count > 0 {
+		return fmt.Errorf("Invoice number %s already exists", invoiceNumber)
+	}
+	return nil
+}
 
 func parseDateFlexible(s string) (time.Time, error) {
 	s = strings.TrimSpace(s)
@@ -75,6 +132,8 @@ func GetInvoices(c fiber.Ctx) error {
 	status := strings.TrimSpace(c.Query("status"))
 	search := strings.TrimSpace(c.Query("search"))
 	yearStr := strings.TrimSpace(c.Query("year"))
+	startDate := strings.TrimSpace(c.Query("startDate"))
+	endDate := strings.TrimSpace(c.Query("endDate"))
 
 	query := db.DB.Model(&models.Invoice{}).Where("COALESCE(review_status, '') NOT IN ('IGNORED', 'DELETED')")
 
@@ -82,9 +141,39 @@ func GetInvoices(c fiber.Ctx) error {
 		query = query.Where("status = ?", status)
 	}
 
+	if startDate != "" {
+		if t, err := parseDateFlexible(startDate); err == nil {
+			query = query.Where("issue_date >= ?", t)
+		}
+	}
+	if endDate != "" {
+		if t, err := parseDateFlexible(endDate); err == nil {
+			query = query.Where("issue_date < ?", t.AddDate(0, 0, 1))
+		}
+	}
+
 	if search != "" {
 		searchLike := "%" + strings.ToLower(search) + "%"
-		query = query.Where("LOWER(invoice_number) LIKE ? OR LOWER(client_name) LIKE ? OR LOWER(client_email) LIKE ?", searchLike, searchLike, searchLike)
+		amtClean := strings.NewReplacer("$", "", ",", "", " ", "").Replace(search)
+		if parsedAmt, err := strconv.ParseFloat(amtClean, 64); err == nil && parsedAmt >= 0 {
+			if !strings.Contains(amtClean, ".") {
+				query = query.Where(
+					"(LOWER(invoice_number) LIKE ? OR LOWER(client_name) LIKE ? OR LOWER(client_email) LIKE ? OR (total_amount >= ? AND total_amount < ?) OR (balance_due >= ? AND balance_due < ?))",
+					searchLike, searchLike, searchLike, parsedAmt, parsedAmt+1, parsedAmt, parsedAmt+1,
+				)
+			} else {
+				moneyAmt := models.NewMoney(parsedAmt)
+				query = query.Where(
+					"(LOWER(invoice_number) LIKE ? OR LOWER(client_name) LIKE ? OR LOWER(client_email) LIKE ? OR total_amount = ? OR balance_due = ?)",
+					searchLike, searchLike, searchLike, moneyAmt, moneyAmt,
+				)
+			}
+		} else {
+			query = query.Where(
+				"LOWER(invoice_number) LIKE ? OR LOWER(client_name) LIKE ? OR LOWER(client_email) LIKE ?",
+				searchLike, searchLike, searchLike,
+			)
+		}
 	}
 
 	if yearStr != "" {
@@ -177,14 +266,31 @@ func GetInvoice(c fiber.Ctx) error {
 	var invoice models.Invoice
 
 	if err := db.DB.Preload("CategoryAccount").
+		Preload("LineItems", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("LineItems.ChartAccount").
+		Preload("Payments", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("paid_date ASC, id ASC")
+		}).
+		Preload("Payments.BankTransaction").
 		Preload("BankTransaction").
 		Preload("BankTransaction.ChartAccount").
 		Preload("LinkedExpenses").
 		Preload("LinkedExpenses.Receipts").
 		Preload("LinkedExpenses.ChartAccount").
+		Preload("LinkedExpenses.LineItems.ChartAccount").
 		First(&invoice, "id = ?", id).Error; err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Invoice not found"})
 	}
+
+	// Attach General Ledger JournalEntries for DetailDrawer inspector
+	db.DB.Preload("Lines", func(gdb *gorm.DB) *gorm.DB {
+		return gdb.Order("line_order ASC, id ASC")
+	}).Preload("Lines.ChartAccount").
+		Where("(source_type = 'INVOICE' AND source_id = ?) OR (source_type = 'INVOICE_PAYMENT' AND source_id IN (SELECT id FROM invoice_payments WHERE invoice_id = ?))", invoice.ID, invoice.ID).
+		Order("entry_date DESC, id DESC").
+		Find(&invoice.JournalEntries)
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status":  "success",
@@ -194,12 +300,14 @@ func GetInvoice(c fiber.Ctx) error {
 
 type CreateInvoiceInput struct {
 	InvoiceNumber     string                   `json:"invoiceNumber"`
+	CustomerID        *uint                    `json:"customerId"`
 	ClientName        string                   `json:"clientName"`
 	ClientEmail       string                   `json:"clientEmail"`
 	ClientAddress     string                   `json:"clientAddress"`
 	IssueDate         string                   `json:"issueDate"`
 	DueDate           string                   `json:"dueDate"`
 	Items             []models.InvoiceLineItem `json:"items"`
+	LineItems         []models.InvoiceLineItem `json:"lineItems"`
 	TaxRate           float64                  `json:"taxRate"`
 	Notes             string                   `json:"notes"`
 	PaymentTerms      string                   `json:"paymentTerms"`
@@ -234,32 +342,35 @@ func CreateInvoice(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Due date cannot be earlier than issue date"})
 	}
 
-	// Invoice Number generation if not provided
+	// Invoice Number normalization & uniqueness (auto-generate INV-YYYY-NNN if blank)
 	invoiceNumber := strings.TrimSpace(input.InvoiceNumber)
 	if invoiceNumber == "" {
-		year := issueDate.Year()
-		prefix := fmt.Sprintf("INV-%d-", year)
-		var existingNumbers []string
-		db.DB.Model(&models.Invoice{}).Where("invoice_number LIKE ?", prefix+"%").Pluck("invoice_number", &existingNumbers)
-		maxSeq := 0
-		for _, num := range existingNumbers {
-			var seq int
-			if _, err := fmt.Sscanf(num, prefix+"%d", &seq); err == nil {
-				if seq > maxSeq {
-					maxSeq = seq
-				}
-			}
+		invoiceNumber = generateNextInvoiceNumber(db.DB, issueDate)
+	} else {
+		var err error
+		invoiceNumber, err = normalizeInvoiceNumber(invoiceNumber)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 		}
-		invoiceNumber = fmt.Sprintf("INV-%d-%03d", year, maxSeq+1)
+	}
+	if err := checkInvoiceNumberUnique(db.DB, invoiceNumber, 0); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	if len(input.Items) == 0 && len(input.LineItems) > 0 {
+		input.Items = input.LineItems
 	}
 
 	// Calculate Line Items and Totals using exact integer-cent Money arithmetic
 	var subtotal models.Money
-	for _, it := range input.Items {
+	for i := range input.Items {
+		it := &input.Items[i]
+		it.LineOrder = i
 		lineAmt := models.NewMoney(it.Quantity * it.UnitPrice)
 		if it.Amount.Cents > 0 {
 			lineAmt = it.Amount
 		}
+		it.Amount = lineAmt
 		subtotal = subtotal.Add(lineAmt)
 	}
 
@@ -300,6 +411,7 @@ func CreateInvoice(c fiber.Ctx) error {
 
 	invoice := models.Invoice{
 		InvoiceNumber:     invoiceNumber,
+		CustomerID:        normalizeOptionalID(input.CustomerID),
 		ClientName:        input.ClientName,
 		ClientEmail:       strings.TrimSpace(input.ClientEmail),
 		ClientAddress:     strings.TrimSpace(input.ClientAddress),
@@ -328,7 +440,27 @@ func CreateInvoice(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to create invoice: " + err.Error()})
 	}
 
-	db.DB.Preload("CategoryAccount").First(&invoice, invoice.ID)
+	// Persist relational InvoiceLineItems
+	for idx, it := range input.Items {
+		lineCatID := normalizeOptionalID(it.ChartAccountID)
+		if lineCatID == nil {
+			lineCatID = catID
+		}
+		row := models.InvoiceLineItem{
+			InvoiceID:      invoice.ID,
+			LineOrder:      idx,
+			Description:    it.Description,
+			Quantity:       it.Quantity,
+			UnitPrice:      it.UnitPrice,
+			Amount:         it.Amount,
+			IsTaxable:      true,
+			ChartAccountID: lineCatID,
+		}
+		db.DB.Create(&row)
+	}
+
+	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
+	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").First(&invoice, invoice.ID)
 
 	events.Broadcast("INVOICES_UPDATED", nil)
 	if invoice.Status == "SENT" || invoice.Status == "OVERDUE" || invoice.Status == "PARTIALLY_PAID" {
@@ -356,6 +488,21 @@ func UpdateInvoice(c fiber.Ctx) error {
 	var input CreateInvoiceInput
 	if err := c.Bind().JSON(&input); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid payload"})
+	}
+
+	if strings.TrimSpace(input.InvoiceNumber) != "" {
+		normalizedNum, err := normalizeInvoiceNumber(input.InvoiceNumber)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		}
+		if err := checkInvoiceNumberUnique(db.DB, normalizedNum, invoice.ID); err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		}
+		invoice.InvoiceNumber = normalizedNum
+	} else if !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(invoice.InvoiceNumber)), "INV-") {
+		if normalizedNum, err := normalizeInvoiceNumber(invoice.InvoiceNumber); err == nil {
+			invoice.InvoiceNumber = normalizedNum
+		}
 	}
 
 	if input.ClientName != "" {
@@ -402,14 +549,24 @@ func UpdateInvoice(c fiber.Ctx) error {
 		}
 		invoice.CategoryAccountID = catID
 	}
+	if input.CustomerID != nil {
+		invoice.CustomerID = normalizeOptionalID(input.CustomerID)
+	}
+
+	if len(input.Items) == 0 && len(input.LineItems) > 0 {
+		input.Items = input.LineItems
+	}
 
 	if len(input.Items) > 0 {
 		var subtotal models.Money
-		for _, it := range input.Items {
+		for i := range input.Items {
+			it := &input.Items[i]
+			it.LineOrder = i
 			lineAmt := models.NewMoney(it.Quantity * it.UnitPrice)
 			if it.Amount.Cents > 0 {
 				lineAmt = it.Amount
 			}
+			it.Amount = lineAmt
 			subtotal = subtotal.Add(lineAmt)
 		}
 		invoice.Subtotal = subtotal
@@ -446,7 +603,29 @@ func UpdateInvoice(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update invoice"})
 	}
 
-	db.DB.Preload("CategoryAccount").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").Preload("LinkedExpenses.Receipts").Preload("LinkedExpenses.ChartAccount").First(&invoice, invoice.ID)
+	if len(input.Items) > 0 {
+		db.DB.Where("invoice_id = ?", invoice.ID).Delete(&models.InvoiceLineItem{})
+		for idx, it := range input.Items {
+			lineCatID := normalizeOptionalID(it.ChartAccountID)
+			if lineCatID == nil {
+				lineCatID = invoice.CategoryAccountID
+			}
+			row := models.InvoiceLineItem{
+				InvoiceID:      invoice.ID,
+				LineOrder:      idx,
+				Description:    it.Description,
+				Quantity:       it.Quantity,
+				UnitPrice:      it.UnitPrice,
+				Amount:         it.Amount,
+				IsTaxable:      true,
+				ChartAccountID: lineCatID,
+			}
+			db.DB.Create(&row)
+		}
+	}
+
+	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
+	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").Preload("LinkedExpenses.Receipts").Preload("LinkedExpenses.ChartAccount").First(&invoice, invoice.ID)
 	events.Broadcast("INVOICES_UPDATED", nil)
 	if invoice.BalanceDue.Cents > 0 && (invoice.Status == "SENT" || invoice.Status == "OVERDUE" || invoice.Status == "PARTIALLY_PAID") {
 		utils.RunReconciliation()
@@ -520,6 +699,12 @@ func DeleteInvoice(c fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Invoice not found"})
 	}
 
+	if invoice.Status != "DRAFT" && utils.IsDateInClosedPeriod(invoice.IssueDate) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "Cannot delete an issued invoice in a closed accounting period.",
+		})
+	}
+
 	syntheticCashTxID, err := detachInvoiceBankTransaction(&invoice, false)
 	if err != nil {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
@@ -534,6 +719,7 @@ func DeleteInvoice(c fiber.Ctx) error {
 	}).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to delete invoice"})
 	}
+	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
 
 	db.DB.Create(&models.ItemAuditLog{
 		ItemType: "invoice",
@@ -570,14 +756,23 @@ func MatchInvoicePayment(c fiber.Ctx) error {
 	}
 
 	type matchInput struct {
-		BankTransactionID uint `json:"bankTransactionId"`
+		BankTransactionID uint         `json:"bankTransactionId"`
+		DepositAccountID  *uint        `json:"depositAccountId"`
+		FeeAmount         models.Money `json:"feeAmount"`
+		GrossAmount       models.Money `json:"grossAmount"`
+		PaidDate          string       `json:"paidDate"`
+		PaymentMethod     string       `json:"paymentMethod"`
+		Notes             string       `json:"notes"`
 	}
 	var input matchInput
-	if err := c.Bind().JSON(&input); err != nil || input.BankTransactionID == 0 {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "bankTransactionId is required"})
+	if err := c.Bind().JSON(&input); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid JSON body"})
+	}
+	if input.BankTransactionID == 0 && (input.DepositAccountID == nil || *input.DepositAccountID == 0) {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "bankTransactionId or depositAccountId is required"})
 	}
 
-	if invoice.BankTransactionID != nil && *invoice.BankTransactionID == input.BankTransactionID {
+	if input.BankTransactionID != 0 && invoice.BankTransactionID != nil && *invoice.BankTransactionID == input.BankTransactionID {
 		db.DB.Preload("CategoryAccount").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").First(&invoice, invoice.ID)
 		return c.Status(fiber.StatusOK).JSON(fiber.Map{
 			"status":  "success",
@@ -586,19 +781,62 @@ func MatchInvoicePayment(c fiber.Ctx) error {
 		})
 	}
 
+	var hasTx bool
 	var tx models.BankTransaction
-	if err := db.DB.First(&tx, "id = ?", input.BankTransactionID).Error; err != nil {
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Bank transaction not found"})
-	}
+	var paidDate time.Time
+	var depAccID *uint
+	var netDeposit, feeAmt, grossAmt models.Money
 
-	if tx.Amount.Cents <= 0 {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot match invoice payment to a debit/withdrawal. Incoming deposits only."})
-	}
-
-	if utils.IsDateInClosedPeriod(tx.Date) {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-			"error": "Cannot match payment to a bank transaction in a closed accounting period.",
-		})
+	if input.BankTransactionID != 0 {
+		if err := db.DB.First(&tx, "id = ?", input.BankTransactionID).Error; err != nil {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Bank transaction not found"})
+		}
+		if tx.Amount.Cents <= 0 {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot match invoice payment to a debit/withdrawal. Incoming deposits only."})
+		}
+		if utils.IsDateInClosedPeriod(tx.Date) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Cannot match payment to a bank transaction in a closed accounting period.",
+			})
+		}
+		hasTx = true
+		paidDate = tx.Date
+		depAccID = tx.ChartAccountID
+		if input.DepositAccountID != nil && *input.DepositAccountID > 0 {
+			depAccID = input.DepositAccountID
+		}
+		netDeposit = tx.Amount.Abs()
+		feeAmt = input.FeeAmount.Abs()
+		if input.GrossAmount.Cents > netDeposit.Cents {
+			grossAmt = input.GrossAmount.Abs()
+			feeAmt = models.Money{Cents: grossAmt.Cents - netDeposit.Cents}
+		} else {
+			grossAmt = models.Money{Cents: netDeposit.Cents + feeAmt.Cents}
+		}
+	} else {
+		paidDate = time.Now().UTC()
+		if strings.TrimSpace(input.PaidDate) != "" {
+			parsed, err := parseDateFlexible(input.PaidDate)
+			if err != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid paidDate format"})
+			}
+			paidDate = parsed
+		}
+		if utils.IsDateInClosedPeriod(paidDate) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Cannot record payment in a closed accounting period.",
+			})
+		}
+		depAccID = input.DepositAccountID
+		feeAmt = input.FeeAmount.Abs()
+		grossAmt = input.GrossAmount.Abs()
+		if grossAmt.Cents <= 0 {
+			grossAmt = invoice.BalanceDue
+		}
+		if grossAmt.Cents <= feeAmt.Cents {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "grossAmount must be greater than feeAmount"})
+		}
+		netDeposit = models.Money{Cents: grossAmt.Cents - feeAmt.Cents}
 	}
 
 	// Begin DB transaction
@@ -610,19 +848,25 @@ func MatchInvoicePayment(c fiber.Ctx) error {
 	}()
 
 	// 1. Update Invoice using exact integer-cent Money API
-	newPaid := invoice.AmountPaid.Add(tx.Amount)
-	if newPaid.Cents >= invoice.TotalAmount.Cents {
-		invoice.AmountPaid = invoice.TotalAmount
+	appliedCents := grossAmt.Cents
+	if appliedCents > invoice.BalanceDue.Cents && invoice.BalanceDue.Cents > 0 {
+		appliedCents = invoice.BalanceDue.Cents
+	}
+	invoice.AmountPaid = invoice.AmountPaid.Add(models.Money{Cents: appliedCents})
+	newBal := invoice.BalanceDue.Cents - appliedCents
+	if newBal <= 0 {
 		invoice.BalanceDue = models.NewMoney(0)
 		invoice.Status = "PAID"
 	} else {
-		invoice.AmountPaid = newPaid
-		invoice.BalanceDue = invoice.TotalAmount.Sub(newPaid)
+		invoice.BalanceDue = models.Money{Cents: newBal}
 		invoice.Status = "PARTIALLY_PAID"
 	}
-	invoice.BankTransactionID = &tx.ID
-	invoice.PaidDate = &tx.Date
-	if invoice.DeclinedTxIDs != "" {
+	if hasTx {
+		invoice.BankTransactionID = &tx.ID
+	}
+	pdCopy := paidDate
+	invoice.PaidDate = &pdCopy
+	if hasTx && invoice.DeclinedTxIDs != "" {
 		invoice.DeclinedTxIDs = strings.ReplaceAll(invoice.DeclinedTxIDs, fmt.Sprintf(",%d,", tx.ID), ",")
 		if strings.Trim(invoice.DeclinedTxIDs, ",") == "" {
 			invoice.DeclinedTxIDs = ""
@@ -633,24 +877,60 @@ func MatchInvoicePayment(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update invoice payment"})
 	}
 
-	// 2. Update Bank Transaction to Category Revenue
-	if invoice.CategoryAccountID != nil {
-		tx.CategoryAccountID = invoice.CategoryAccountID
-	}
-	tx.AllocationStatus = "BALANCED"
-	tx.ReviewStatus = "APPROVED"
-	tx.Notes = fmt.Sprintf("Payment for Invoice %s (%s)", invoice.InvoiceNumber, invoice.ClientName)
+	// 2. Update Bank Transaction to Category Revenue (if linked to bank deposit)
+	if hasTx {
+		if invoice.CategoryAccountID != nil {
+			tx.CategoryAccountID = invoice.CategoryAccountID
+		}
+		tx.AllocationStatus = "BALANCED"
+		tx.ReviewStatus = "APPROVED"
+		tx.Notes = fmt.Sprintf("Payment for Invoice %s (%s)", invoice.InvoiceNumber, invoice.ClientName)
 
-	if err := dbTx.Save(&tx).Error; err != nil {
+		if err := dbTx.Save(&tx).Error; err != nil {
+			dbTx.Rollback()
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update transaction category"})
+		}
+	}
+
+	// 3. Record relational InvoicePayment (supporting multiple partial payments, clearing accounts, and merchant processing fees)
+	pm := strings.ToUpper(strings.TrimSpace(input.PaymentMethod))
+	if pm == "" {
+		if hasTx {
+			pm = "BANK"
+		} else {
+			pm = "PROCESSOR"
+		}
+	}
+	noteText := strings.TrimSpace(input.Notes)
+	if noteText == "" {
+		noteText = fmt.Sprintf("Payment for Invoice %s (%s)", invoice.InvoiceNumber, invoice.ClientName)
+	}
+	var btIDPtr *uint
+	if hasTx {
+		btIDPtr = &tx.ID
+	}
+	paymentRecord := models.InvoicePayment{
+		InvoiceID:         invoice.ID,
+		BankTransactionID: btIDPtr,
+		DepositAccountID:  depAccID,
+		PaidDate:          paidDate,
+		GrossAmount:       grossAmt,
+		FeeAmount:         feeAmt,
+		NetDepositAmount:  netDeposit,
+		PaymentMethod:     pm,
+		Notes:             noteText,
+	}
+	if err := dbTx.Create(&paymentRecord).Error; err != nil {
 		dbTx.Rollback()
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update transaction category"})
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to create invoice payment record"})
 	}
 
 	if err := dbTx.Commit().Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to commit payment match"})
 	}
 
-	db.DB.Preload("CategoryAccount").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").First(&invoice, invoice.ID)
+	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
+	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").First(&invoice, invoice.ID)
 
 	events.Broadcast("INVOICES_UPDATED", nil)
 	events.Broadcast("TRANSACTIONS_UPDATED", nil)
@@ -658,9 +938,9 @@ func MatchInvoicePayment(c fiber.Ctx) error {
 
 	var msg string
 	if invoice.Status == "PAID" {
-		msg = fmt.Sprintf("Invoice %s marked as PAID and linked to bank deposit $%.2f", invoice.InvoiceNumber, tx.Amount.Dollars())
+		msg = fmt.Sprintf("Invoice %s marked as PAID (gross $%.2f, fee $%.2f)", invoice.InvoiceNumber, grossAmt.Dollars(), feeAmt.Dollars())
 	} else {
-		msg = fmt.Sprintf("Payment of $%.2f applied to Invoice %s. Remaining balance: $%.2f", tx.Amount.Dollars(), invoice.InvoiceNumber, invoice.BalanceDue.Dollars())
+		msg = fmt.Sprintf("Payment of $%.2f applied to Invoice %s. Remaining balance: $%.2f", grossAmt.Dollars(), invoice.InvoiceNumber, invoice.BalanceDue.Dollars())
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -779,11 +1059,24 @@ func MarkInvoicePaidCash(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update invoice cash payment status"})
 	}
 
+	paymentRecord := models.InvoicePayment{
+		InvoiceID:         invoice.ID,
+		BankTransactionID: &cashTx.ID,
+		DepositAccountID:  cashAccountID,
+		PaidDate:          paidDate,
+		GrossAmount:       cashAmount,
+		NetDepositAmount:  cashAmount,
+		PaymentMethod:     "CASH",
+		Notes:             cashNote,
+	}
+	_ = dbTx.Create(&paymentRecord).Error
+
 	if err := dbTx.Commit().Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to commit cash payment"})
 	}
 
-	db.DB.Preload("CategoryAccount").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").First(&invoice, invoice.ID)
+	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
+	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").First(&invoice, invoice.ID)
 
 	events.Broadcast("INVOICES_UPDATED", nil)
 	events.Broadcast("TRANSACTIONS_UPDATED", nil)
@@ -832,11 +1125,13 @@ func UnmatchInvoicePayment(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to unmatch invoice"})
 	}
 
-	// Clean up synthetic cash payment transaction after FK on invoice is cleared
+	// Clean up synthetic cash payment transaction and InvoicePayment rows after FK on invoice is cleared
+	db.DB.Where("invoice_id = ?", invoice.ID).Delete(&models.InvoicePayment{})
 	if syntheticCashTxID != nil {
 		db.DB.Unscoped().Delete(&models.BankTransaction{}, *syntheticCashTxID)
 		events.Broadcast("TRANSACTIONS_UPDATED", nil)
 	}
+	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
 
 	events.Broadcast("INVOICES_UPDATED", nil)
 	events.Broadcast("SUMMARY_UPDATED", nil)
@@ -961,4 +1256,153 @@ func GetMatchingDeposits(c fiber.Ctx) error {
 		"status":     "success",
 		"candidates": results,
 	})
+}
+
+// CreateInvoiceCreditMemo applies a sales return / credit memo reduction against an open invoice (DR 4090 / CR 1100 A/R).
+func CreateInvoiceCreditMemo(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	id := c.Params("id")
+	var invoice models.Invoice
+	if err := db.DB.First(&invoice, "id = ?", id).Error; err != nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Invoice not found"})
+	}
+	if invoice.Status == "VOID" || invoice.Status == "DRAFT" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot issue credit memo against a DRAFT or VOID invoice"})
+	}
+	var req struct {
+		Amount     models.Money `json:"amount"`
+		CreditDate string       `json:"creditDate"`
+		Reason     string       `json:"reason"`
+	}
+	if err := c.Bind().JSON(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid JSON body"})
+	}
+	if req.Amount.Cents <= 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Credit memo amount must be positive"})
+	}
+	if req.Amount.Cents > invoice.BalanceDue.Cents {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Credit memo amount cannot exceed invoice balance due"})
+	}
+	creditDate := invoice.IssueDate
+	if strings.TrimSpace(req.CreditDate) != "" {
+		parsed, err := parseDateFlexible(req.CreditDate)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid creditDate format"})
+		}
+		creditDate = parsed
+	}
+	if utils.IsDateInClosedPeriod(creditDate) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Cannot record credit memo in a closed accounting period"})
+	}
+
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		invoice.CreditMemoAmount = invoice.CreditMemoAmount.Add(req.Amount)
+		invoice.BalanceDue = models.Money{Cents: invoice.BalanceDue.Cents - req.Amount.Cents}
+		if invoice.BalanceDue.Cents <= 0 {
+			invoice.BalanceDue = models.NewMoney(0)
+			invoice.Status = "PAID"
+			if invoice.PaidDate == nil {
+				d := creditDate
+				invoice.PaidDate = &d
+			}
+		}
+		if strings.TrimSpace(req.Reason) != "" {
+			prefix := strings.TrimSpace(invoice.Notes)
+			noteLine := fmt.Sprintf("[Credit Memo $%.2f]: %s", req.Amount.Dollars(), strings.TrimSpace(req.Reason))
+			if prefix == "" {
+				invoice.Notes = noteLine
+			} else {
+				invoice.Notes = prefix + "\n" + noteLine
+			}
+		}
+		if err := tx.Save(&invoice).Error; err != nil {
+			return err
+		}
+		return utils.SyncInvoiceJournalEntries(tx, invoice.ID)
+	})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	_ = db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").First(&invoice, invoice.ID)
+	events.Broadcast("INVOICES_UPDATED", nil)
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	return c.JSON(fiber.Map{"status": "success", "invoice": invoice})
+}
+
+// WriteOffInvoiceBadDebt writes off uncollectible invoice A/R balance (DR 1150 Allowance for Doubtful Accounts / CR 1100 A/R).
+func WriteOffInvoiceBadDebt(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	id := c.Params("id")
+	var invoice models.Invoice
+	if err := db.DB.First(&invoice, "id = ?", id).Error; err != nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Invoice not found"})
+	}
+	if invoice.Status == "VOID" || invoice.Status == "DRAFT" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Cannot write off a DRAFT or VOID invoice"})
+	}
+	if invoice.BalanceDue.Cents <= 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invoice has no open balance due to write off"})
+	}
+
+	var req struct {
+		Amount       models.Money `json:"amount"`
+		WriteOffDate string       `json:"writeOffDate"`
+		Reason       string       `json:"reason"`
+	}
+	_ = c.Bind().JSON(&req)
+	woAmt := req.Amount
+	if woAmt.Cents <= 0 {
+		woAmt = invoice.BalanceDue
+	}
+	if woAmt.Cents > invoice.BalanceDue.Cents {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Write-off amount cannot exceed open balance due"})
+	}
+
+	woDate := time.Now().UTC()
+	if strings.TrimSpace(req.WriteOffDate) != "" {
+		parsed, err := parseDateFlexible(req.WriteOffDate)
+		if err != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid writeOffDate format"})
+		}
+		woDate = parsed
+	}
+	if utils.IsDateInClosedPeriod(woDate) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Cannot write off bad debt in a closed accounting period"})
+	}
+
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		invoice.WrittenOffAmount = invoice.WrittenOffAmount.Add(woAmt)
+		invoice.WrittenOffDate = &woDate
+		invoice.BalanceDue = models.Money{Cents: invoice.BalanceDue.Cents - woAmt.Cents}
+		if invoice.BalanceDue.Cents <= 0 {
+			invoice.BalanceDue = models.NewMoney(0)
+			invoice.Status = "WRITTEN_OFF"
+		}
+		if strings.TrimSpace(req.Reason) != "" {
+			prefix := strings.TrimSpace(invoice.Notes)
+			noteLine := fmt.Sprintf("[Bad Debt Write-Off $%.2f]: %s", woAmt.Dollars(), strings.TrimSpace(req.Reason))
+			if prefix == "" {
+				invoice.Notes = noteLine
+			} else {
+				invoice.Notes = prefix + "\n" + noteLine
+			}
+		}
+		if err := tx.Save(&invoice).Error; err != nil {
+			return err
+		}
+		return utils.SyncInvoiceJournalEntries(tx, invoice.ID)
+	})
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	_ = db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").First(&invoice, invoice.ID)
+	events.Broadcast("INVOICES_UPDATED", nil)
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	return c.JSON(fiber.Map{"status": "success", "invoice": invoice})
 }

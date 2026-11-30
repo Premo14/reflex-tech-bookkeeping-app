@@ -34,6 +34,7 @@ interface TooltipState {
   position: TooltipPosition;
   delay: number;
   coords: TooltipCoords;
+  refined?: boolean;
 }
 
 interface TooltipContextType {
@@ -74,7 +75,7 @@ function getTooltipDimensions(text: string): { width: number; height: number } {
     measureEl = document.createElement("div");
     measureEl.setAttribute("aria-hidden", "true");
     measureEl.className =
-      "pointer-events-none fixed top-0 left-0 -translate-x-[99999px] -translate-y-[99999px] invisible max-w-xs break-words whitespace-pre-line rounded-md px-2.5 py-1 text-[11px] font-medium leading-snug border border-white/10";
+      "pointer-events-none fixed top-0 left-0 -translate-x-[99999px] -translate-y-[99999px] invisible w-max max-w-xs break-words whitespace-pre-line rounded-md px-2.5 py-1 text-[11px] font-medium leading-snug border border-white/10";
     document.body.appendChild(measureEl);
   }
   measureEl.textContent = text;
@@ -199,6 +200,7 @@ export function TooltipProvider({
   const tooltipDOMRef = useRef<HTMLDivElement | null>(null);
   const recentCloseTimerRef = useRef<number | null>(null);
   const isWarmRef = useRef<boolean>(false);
+  const lastPointerDownAtRef = useRef<number>(0);
 
   const clearTimer = useCallback(() => {
     if (stopMoveTimerRef.current !== null) {
@@ -270,23 +272,27 @@ export function TooltipProvider({
         position: actualPosition,
         delay,
         coords,
+        refined: false,
       });
     },
     [defaultDelay]
   );
 
-  // Position refinement after mount in case of any slight subpixel differences
+  // Position refinement after mount (at most once) using untransformed layout dimensions
   useLayoutEffect(() => {
-    if (!activeTooltip || !tooltipDOMRef.current) {
+    if (!activeTooltip || activeTooltip.refined || !tooltipDOMRef.current) {
       return;
     }
 
     const targetRect = activeTooltip.target.getBoundingClientRect();
-    const tooltipRect = tooltipDOMRef.current.getBoundingClientRect();
+    const tooltipEl = tooltipDOMRef.current;
+    const tooltipRect = tooltipEl.getBoundingClientRect();
+    const layoutWidth = tooltipEl.offsetWidth || tooltipRect.width;
+    const layoutHeight = tooltipEl.offsetHeight || tooltipRect.height;
     const { coords: refinedCoords, actualPosition } = calculateCoords(
       targetRect,
-      tooltipRect.width,
-      tooltipRect.height,
+      layoutWidth,
+      layoutHeight,
       activeTooltip.position
     );
 
@@ -302,6 +308,7 @@ export function TooltipProvider({
               ...prev,
               position: actualPosition,
               coords: refinedCoords,
+              refined: true,
             }
           : null
       );
@@ -371,7 +378,8 @@ export function TooltipProvider({
     };
 
     const handlePointerDown = () => {
-      // Immediately hide tooltip on click / pointerdown
+      // Track recent click so subsequent focusin does not flash a hover tooltip on click
+      lastPointerDownAtRef.current = Date.now();
       hide();
     };
 
@@ -392,6 +400,9 @@ export function TooltipProvider({
     };
 
     const handleFocusIn = (e: FocusEvent) => {
+      if (Date.now() - lastPointerDownAtRef.current < 150) {
+        return;
+      }
       const found = findTooltipElement(e.target as Node);
       if (found) {
         clearTimer();
@@ -442,7 +453,7 @@ export function TooltipProvider({
       {activeTooltip &&
         createPortal(
           <div
-            key={`${activeTooltip.text}-${Math.round(activeTooltip.coords.top)}-${Math.round(activeTooltip.coords.left)}`}
+            key={activeTooltip.text}
             ref={tooltipDOMRef}
             role="tooltip"
             aria-live="polite"
@@ -450,6 +461,8 @@ export function TooltipProvider({
               position: "fixed",
               top: `${activeTooltip.coords.top}px`,
               left: `${activeTooltip.coords.left}px`,
+              width: "max-content",
+              maxWidth: "min(20rem, calc(100vw - 16px))",
               transformOrigin:
                 activeTooltip.position === "top"
                   ? "center bottom"

@@ -148,6 +148,16 @@ func TestSetupRoutes_Settings(t *testing.T) {
 		{"GET", "/api/settings/audit-logs"},
 		{"GET", "/api/settings/close-preflight"},
 		{"GET", "/api/settings/directories"},
+		{"GET", "/api/audit-logs"},
+		{"GET", "/api/audit-logs/export"},
+		{"GET", "/api/audit-logs/1"},
+		{"POST", "/api/audit-logs/1/undo"},
+		{"GET", "/api/snapshots"},
+		{"POST", "/api/snapshots"},
+		{"PATCH", "/api/snapshots/config"},
+		{"GET", "/api/snapshots/1/download"},
+		{"POST", "/api/snapshots/1/restore"},
+		{"DELETE", "/api/snapshots/1"},
 	}
 
 	for _, tt := range tests {

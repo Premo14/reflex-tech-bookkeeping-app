@@ -1,8 +1,18 @@
 import type {
+  AccountRegisterResponse,
+  AccrualSchedule,
+  AccrualWaterfallSummary,
+  ActivityAuditLog,
+  ActivityAuditLogFilters,
+  ActivityAuditLogsResponse,
   AIStatus,
+  APAgingReport,
   ARAgingReport,
+  BalanceSheetReport,
   BankRule,
   BankTransaction,
+  BankTransactionSplit,
+  BillPayment,
   CashFlowReport,
   ChartAccount,
   ClosePreflight,
@@ -10,30 +20,52 @@ import type {
   CreateExpenseInput,
   CreateInvoiceInput,
   CreateTransactionInput,
+  Customer,
+  CustomerRetainer,
+  DatabaseSnapshot,
+  DatabaseSnapshotsResponse,
+  DrilldownResponse,
+  EntityTaxSummaryReport,
   ExcludePreview,
   ExclusionReason,
   Expense,
   ExpenseDetailResponse,
   ExpenseFilters,
+  ExpenseLineItem,
   FileUploadResponse,
+  FixedAsset,
+  FixedAssetSummary,
   FlaggedItems,
   FlaggedItemsFilters,
   GroupItem,
   Invoice,
   InvoicesResponse,
+  JournalEntry,
+  JournalLine,
   LedgerSummary,
   LinkExpenseResponse,
+  LoanAccount,
+  LoanScheduleLine,
   MarkExpenseAsCashResponse,
   PeriodAuditLog,
   ProfitLossReport,
+  ReconciliationWorkspaceResponse,
   RuleCondition,
   RulePreviewResult,
+  RuleScope,
+  RuleSplitSpec,
+  RuleTargetRecordType,
   ScheduleCReport,
   ScoredDepositCandidate,
+  StatementReconciliation,
+  TieOutDiagnostics,
   TransactionDetailResponse,
   TransactionFilters,
   TrialBalanceReport,
+  UndoAuditLogResponse,
   UpdateChartAccountInput,
+  SnapshotConfig,
+  Vendor,
   VendorSpendReport,
 } from "../types/models";
 
@@ -141,6 +173,18 @@ function deleteJSON<T>(path: string, fallbackError?: string): Promise<T> {
   return requestJSON<T>(path, { method: "DELETE" }, fallbackError ? { fallbackError } : undefined);
 }
 
+function putJSON<T>(path: string, body: unknown, fallbackError?: string): Promise<T> {
+  return requestJSON<T>(
+    path,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    fallbackError ? { fallbackError } : undefined
+  );
+}
+
 // ---------------------------------------------------------
 // Chart of Accounts
 // ---------------------------------------------------------
@@ -228,6 +272,9 @@ export async function getTransactionDetail(id: number): Promise<TransactionDetai
     confirmedExpenses: data.confirmedExpenses || [],
     suggestedExpenses: data.suggestedExpenses || [],
     suggestedExpenseCandidates: data.suggestedExpenseCandidates || [],
+    inheritedLineItems: data.inheritedLineItems || [],
+    unallocatedAmount: data.unallocatedAmount ?? 0,
+    journalEntries: data.journalEntries || [],
     linkedInvoice: data.linkedInvoice || null,
     suggestedInvoices: data.suggestedInvoices || [],
   };
@@ -240,9 +287,11 @@ export async function createTransaction(input: CreateTransactionInput): Promise<
 
 export async function updateTransaction(
   id: number,
-  updates: Omit<Partial<BankTransaction>, "chartAccountId" | "categoryAccountId"> & {
+  updates: Omit<Partial<BankTransaction>, "chartAccountId" | "categoryAccountId" | "pairedTransactionId"> & {
     chartAccountId?: number | null;
     categoryAccountId?: number | null;
+    pairedTransactionId?: number | null;
+    directSplits?: BankTransactionSplit[];
   }
 ): Promise<BankTransaction> {
   const data = await patchJSON<{ transaction: BankTransaction }>(`/transactions/${id}`, updates);
@@ -286,6 +335,7 @@ export async function getExpenseDetail(id: number): Promise<ExpenseDetailRespons
     confirmedTransactions: data.confirmedTransactions || [],
     suggestedTransactions: data.suggestedTransactions || [],
     suggestedTransactionCandidates: data.suggestedTransactionCandidates || [],
+    journalEntries: data.journalEntries || [],
   };
 }
 
@@ -296,10 +346,17 @@ export async function createExpense(input: CreateExpenseInput): Promise<Expense>
 
 export async function updateExpense(
   id: number,
-  updates: Omit<Partial<Expense>, "chartAccountId"> & { chartAccountId?: number | null }
+  updates: Omit<Partial<Expense>, "chartAccountId"> & {
+    chartAccountId?: number | null;
+    lineItems?: ExpenseLineItem[];
+  }
 ): Promise<Expense> {
   const data = await patchJSON<{ expense: Expense }>(`/expenses/${id}`, updates);
   return data.expense;
+}
+
+export async function mergeExpenses(expenseIds: number[]): Promise<{ status: string; expense: Expense }> {
+  return postJSON<{ status: string; expense: Expense }>("/expenses/merge", { expenseIds });
 }
 
 export async function deleteExpense(id: number): Promise<void> {
@@ -420,9 +477,12 @@ export function getUnlinkedItems(params?: {
 // File Uploads
 // ---------------------------------------------------------
 
-export function uploadFile(file: File): Promise<FileUploadResponse> {
+export function uploadFile(file: File, batchGroupId?: string): Promise<FileUploadResponse> {
   const formData = new FormData();
   formData.append("file", file);
+  if (batchGroupId) {
+    formData.append("batchGroupId", batchGroupId);
+  }
 
   return requestJSON<FileUploadResponse>(
     "/upload",
@@ -447,16 +507,18 @@ export interface UploadReceiptResponse {
 export function uploadReceiptToExpense(
   expenseId: number,
   file: File,
-  allowDuplicate: boolean = false
+  allowDuplicate: boolean = false,
+  extractLineItems: boolean = false
 ): Promise<UploadReceiptResponse> {
   const formData = new FormData();
   formData.append("file", file);
   if (allowDuplicate) {
     formData.append("allowDuplicate", "true");
   }
+  const qs = extractLineItems ? "?extractLineItems=true" : "";
 
   return requestJSON<UploadReceiptResponse>(
-    `/expenses/${expenseId}/receipt`,
+    `/expenses/${expenseId}/receipt${qs}`,
     {
       method: "POST",
       body: formData,
@@ -474,12 +536,13 @@ export function deleteReceipt(receiptId: number): Promise<{ status: string; mess
 // ---------------------------------------------------------
 
 export function getSummary(
-  filters: { startDate?: string; endDate?: string; accountId?: number } = {}
+  filters: { startDate?: string; endDate?: string; accountId?: number; basis?: "ACCRUAL" | "CASH" } = {}
 ): Promise<LedgerSummary> {
   const query = new URLSearchParams();
   if (filters.startDate) query.append("startDate", filters.startDate);
   if (filters.endDate) query.append("endDate", filters.endDate);
   if (filters.accountId) query.append("accountId", filters.accountId.toString());
+  if (filters.basis) query.append("basis", filters.basis);
 
   const path = query.toString() ? `/summary?${query.toString()}` : "/summary";
   return getJSON<LedgerSummary>(path);
@@ -489,13 +552,149 @@ export function getSummary(
 // Reports & Exports
 // ---------------------------------------------------------
 
-export function getProfitLoss(startDate: string, endDate: string): Promise<ProfitLossReport> {
+export function getProfitLoss(
+  startDate: string,
+  endDate: string,
+  basis?: "ACCRUAL" | "CASH",
+  compareStartDate?: string,
+  compareEndDate?: string
+): Promise<ProfitLossReport> {
   const query = new URLSearchParams();
   if (startDate) query.append("startDate", startDate);
   if (endDate) query.append("endDate", endDate);
+  if (basis) query.append("basis", basis);
+  if (compareStartDate) query.append("compareStartDate", compareStartDate);
+  if (compareEndDate) query.append("compareEndDate", compareEndDate);
 
   const path = query.toString() ? `/reports/pl?${query.toString()}` : "/reports/pl";
   return getJSON<ProfitLossReport>(path);
+}
+
+export async function getBalanceSheet(params?: {
+  asOfDate?: string;
+  basis?: "ACCRUAL" | "CASH";
+}): Promise<BalanceSheetReport> {
+  const query = new URLSearchParams();
+  if (params?.asOfDate) query.append("asOfDate", params.asOfDate);
+  if (params?.basis) query.append("basis", params.basis);
+  const path = query.toString() ? `/reports/balance-sheet?${query.toString()}` : "/reports/balance-sheet";
+  const data = await getJSON<{ report: BalanceSheetReport }>(path);
+  return data.report;
+}
+
+export async function getAPAgingReport(params?: {
+  asOfDate?: string;
+  basis?: "ACCRUAL" | "CASH";
+}): Promise<APAgingReport> {
+  const query = new URLSearchParams();
+  if (params?.asOfDate) query.append("asOfDate", params.asOfDate);
+  if (params?.basis) query.append("basis", params.basis);
+  const path = query.toString() ? `/reports/ap-aging?${query.toString()}` : "/reports/ap-aging";
+  const data = await getJSON<{ report: APAgingReport }>(path);
+  return data.report;
+}
+
+export async function getGeneralLedgerReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  accountId?: number;
+  basis?: "ACCRUAL" | "CASH";
+}): Promise<JournalEntry[]> {
+  const query = new URLSearchParams();
+  if (params?.startDate) query.append("startDate", params.startDate);
+  if (params?.endDate) query.append("endDate", params.endDate);
+  if (params?.accountId) query.append("accountId", String(params.accountId));
+  if (params?.basis) query.append("basis", params.basis);
+  const path = query.toString() ? `/reports/general-ledger?${query.toString()}` : "/reports/general-ledger";
+  const data = await getJSON<{ entries: JournalEntry[] }>(path);
+  return data.entries || [];
+}
+
+export function getAccountRegister(
+  accountId: number,
+  params?: { startDate?: string; endDate?: string }
+): Promise<AccountRegisterResponse> {
+  const query = new URLSearchParams();
+  if (params?.startDate) query.append("startDate", params.startDate);
+  if (params?.endDate) query.append("endDate", params.endDate);
+  const path = query.toString()
+    ? `/accounts/${accountId}/register?${query.toString()}`
+    : `/accounts/${accountId}/register`;
+  return getJSON<AccountRegisterResponse>(path);
+}
+
+export async function getJournalEntries(params?: {
+  startDate?: string;
+  endDate?: string;
+  sourceType?: string;
+}): Promise<JournalEntry[]> {
+  const query = new URLSearchParams();
+  if (params?.startDate) query.append("startDate", params.startDate);
+  if (params?.endDate) query.append("endDate", params.endDate);
+  if (params?.sourceType) query.append("sourceType", params.sourceType);
+  const path = query.toString() ? `/journal-entries?${query.toString()}` : "/journal-entries";
+  const data = await getJSON<{ journalEntries?: JournalEntry[]; entries?: JournalEntry[] }>(path);
+  return data.journalEntries || data.entries || [];
+}
+
+export async function executeYearEndClose(input: {
+  fiscalYear: number;
+  closeDate?: string;
+}): Promise<{ status: string; journalEntry: JournalEntry; netClosedTotal: number }> {
+  return postJSON("/journal-entries/year-end-close", input);
+}
+
+export async function getTieOutDiagnostics(params?: {
+  asOfDate?: string;
+  basis?: "ACCRUAL" | "CASH";
+}): Promise<TieOutDiagnostics> {
+  const query = new URLSearchParams();
+  if (params?.asOfDate) query.append("asOfDate", params.asOfDate);
+  if (params?.basis) query.append("basis", params.basis);
+  const path = query.toString() ? `/reports/tie-out-health?${query.toString()}` : "/reports/tie-out-health";
+  const data = await getJSON<{ diagnostics: TieOutDiagnostics }>(path);
+  return data.diagnostics;
+}
+
+export function getReportDrilldown(params: {
+  accountId?: number;
+  accountCode?: string;
+  startDate?: string;
+  endDate?: string;
+  basis?: "ACCRUAL" | "CASH";
+}): Promise<DrilldownResponse> {
+  const query = new URLSearchParams();
+  if (params.accountId) query.append("accountId", String(params.accountId));
+  if (params.accountCode) query.append("accountCode", params.accountCode);
+  if (params.startDate) query.append("startDate", params.startDate);
+  if (params.endDate) query.append("endDate", params.endDate);
+  if (params.basis) query.append("basis", params.basis);
+  return getJSON<DrilldownResponse>(`/reports/drilldown?${query.toString()}`);
+}
+
+export async function createManualJournalEntry(input: {
+  entryDate: string;
+  description: string;
+  basisScope?: string;
+  lines: JournalLine[];
+}): Promise<JournalEntry> {
+  const data = await postJSON<{ entry: JournalEntry }>("/journal-entries", input);
+  return data.entry;
+}
+
+export function voidManualJournalEntry(id: number): Promise<{ status: string; entry: JournalEntry }> {
+  return postJSON(`/journal-entries/${id}/void`, {});
+}
+
+export function reverseManualJournalEntry(id: number, entryDate?: string): Promise<{ status: string; entry: JournalEntry }> {
+  return postJSON(`/journal-entries/${id}/reverse`, entryDate ? { entryDate } : {});
+}
+
+export function pairInterAccountTransfer(
+  outflowTransactionId: number,
+  inflowTransactionId: number
+): Promise<{ status: string }> {
+  return postJSON("/reconciliation/pair-transfer", { outflowTransactionId, inflowTransactionId });
 }
 
 export async function getScheduleCReport(params?: {
@@ -517,21 +716,25 @@ export function getTaxPackDownloadUrl(params?: {
   startDate?: string;
   endDate?: string;
   year?: number;
+  basis?: "ACCRUAL" | "CASH";
 }): string {
   const query = new URLSearchParams();
   if (params?.startDate) query.append("startDate", params.startDate);
   if (params?.endDate) query.append("endDate", params.endDate);
   if (params?.year) query.append("year", String(params.year));
+  if (params?.basis) query.append("basis", params.basis);
   return buildUrl("/reports/tax-pack", query);
 }
 
 export async function getCashFlowReport(params?: {
   startDate?: string;
   endDate?: string;
+  basis?: "ACCRUAL" | "CASH";
 }): Promise<CashFlowReport> {
   const query = new URLSearchParams();
   if (params?.startDate) query.append("startDate", params.startDate);
   if (params?.endDate) query.append("endDate", params.endDate);
+  if (params?.basis) query.append("basis", params.basis);
 
   const path = query.toString() ? `/reports/cash-flow?${query.toString()}` : "/reports/cash-flow";
   const data = await getJSON<{ report: CashFlowReport }>(path);
@@ -556,10 +759,12 @@ export async function getVendorSpendReport(params?: {
 export async function getARAgingReport(params?: {
   asOfDate?: string;
   salesDays?: number;
+  basis?: "ACCRUAL" | "CASH";
 }): Promise<ARAgingReport> {
   const query = new URLSearchParams();
   if (params?.asOfDate) query.append("asOfDate", params.asOfDate);
   if (params?.salesDays) query.append("salesDays", String(params.salesDays));
+  if (params?.basis) query.append("basis", params.basis);
 
   const path = query.toString() ? `/reports/ar-aging?${query.toString()}` : "/reports/ar-aging";
   const data = await getJSON<{ report: ARAgingReport }>(path);
@@ -569,10 +774,12 @@ export async function getARAgingReport(params?: {
 export async function getTrialBalance(params?: {
   startDate?: string;
   endDate?: string;
+  basis?: "ACCRUAL" | "CASH";
 }): Promise<TrialBalanceReport> {
   const query = new URLSearchParams();
   if (params?.startDate) query.append("startDate", params.startDate);
   if (params?.endDate) query.append("endDate", params.endDate);
+  if (params?.basis) query.append("basis", params.basis);
 
   const path = query.toString()
     ? `/reports/trial-balance?${query.toString()}`
@@ -584,10 +791,12 @@ export async function getTrialBalance(params?: {
 export function getTrialBalanceExportUrl(params?: {
   startDate?: string;
   endDate?: string;
+  basis?: "ACCRUAL" | "CASH";
 }): string {
   const query = new URLSearchParams();
   if (params?.startDate) query.append("startDate", params.startDate);
   if (params?.endDate) query.append("endDate", params.endDate);
+  if (params?.basis) query.append("basis", params.basis);
   return buildUrl("/reports/trial-balance/export", query);
 }
 
@@ -712,6 +921,77 @@ export const getAuditLogs = (): Promise<PeriodAuditLog[]> => {
   return getJSON<PeriodAuditLog[]>("/settings/audit-logs", "Failed to fetch audit logs");
 };
 
+function buildActivityAuditLogQuery(filters?: ActivityAuditLogFilters): URLSearchParams {
+  const params = new URLSearchParams();
+  if (!filters) return params;
+  if (filters.page) params.set("page", String(filters.page));
+  if (filters.limit) params.set("limit", String(filters.limit));
+  if (filters.search?.trim()) params.set("search", filters.search.trim());
+  if (filters.category && filters.category !== "ALL") params.set("category", filters.category);
+  if (filters.action && filters.action !== "ALL") params.set("action", filters.action);
+  if (filters.outcome && filters.outcome !== "ALL") params.set("outcome", filters.outcome);
+  if (filters.entityType && filters.entityType !== "ALL") params.set("entityType", filters.entityType);
+  if (filters.startDate) params.set("startDate", filters.startDate);
+  if (filters.endDate) params.set("endDate", filters.endDate);
+  return params;
+}
+
+export const getActivityAuditLogs = (
+  filters?: ActivityAuditLogFilters
+): Promise<ActivityAuditLogsResponse> => {
+  const qs = buildActivityAuditLogQuery(filters).toString();
+  const path = qs ? `/audit-logs?${qs}` : "/audit-logs";
+  return getJSON<ActivityAuditLogsResponse>(path, "Failed to fetch activity audit logs");
+};
+
+export const getActivityAuditLogDetail = (id: number): Promise<ActivityAuditLog> => {
+  return getJSON<ActivityAuditLog>(`/audit-logs/${id}`, "Failed to fetch audit log detail");
+};
+
+export const getActivityAuditLogsExportUrl = (
+  filters?: ActivityAuditLogFilters,
+  format: "json" | "csv" = "json"
+): string => {
+  const params = buildActivityAuditLogQuery({ ...filters, page: undefined, limit: undefined });
+  params.set("format", format);
+  return buildUrl("/audit-logs/export", params);
+};
+
+export const getAvailableTaxYears = async (): Promise<number[]> => {
+  const res = await getJSON<{ years: number[] }>("/reports/available-tax-years", "Failed to load available tax years");
+  return res.years || [new Date().getFullYear()];
+};
+
+export const undoActivityAuditLog = (id: number): Promise<UndoAuditLogResponse> => {
+  return postJSON<UndoAuditLogResponse>(`/audit-logs/${id}/undo`, {}, "Failed to undo action");
+};
+
+export const getDatabaseSnapshots = (): Promise<DatabaseSnapshotsResponse> => {
+  return getJSON<DatabaseSnapshotsResponse>("/snapshots", "Failed to load database snapshots");
+};
+
+export const createDatabaseSnapshot = (label?: string): Promise<DatabaseSnapshot> => {
+  return postJSON<DatabaseSnapshot>("/snapshots", { label }, "Failed to create database snapshot");
+};
+
+export const restoreDatabaseSnapshot = (
+  id: number
+): Promise<{ status: string; message?: string; restoredSnapshotId: number; safetySnapshotId?: number }> => {
+  return postJSON(`/snapshots/${id}/restore`, {}, "Failed to restore database snapshot");
+};
+
+export const deleteDatabaseSnapshot = (id: number): Promise<{ status: string }> => {
+  return deleteJSON<{ status: string }>(`/snapshots/${id}`, "Failed to delete snapshot");
+};
+
+export const updateSnapshotConfig = (config: SnapshotConfig): Promise<SnapshotConfig> => {
+  return patchJSON<SnapshotConfig>("/snapshots/config", config, "Failed to update snapshot settings");
+};
+
+export const getDatabaseSnapshotDownloadUrl = (id: number): string => {
+  return buildUrl(`/snapshots/${id}/download`);
+};
+
 // ---------------------------------------------------------
 // Closing readiness & item exclusion
 // ---------------------------------------------------------
@@ -792,14 +1072,16 @@ export function deleteItemsPermanent(
 }
 
 // ---------------------------------------------------------
-// Automated Bank Rules
+// Automated Bank Rules (3-Tier Engine)
 // ---------------------------------------------------------
 
-export function getBankRules(): Promise<BankRule[]> {
-  return getJSON("/rules");
+export function getBankRules(scope?: RuleScope): Promise<BankRule[]> {
+  const path = scope ? `/rules?scope=${encodeURIComponent(scope)}` : "/rules";
+  return getJSON(path);
 }
 
 export interface RuleSuggestion {
+  ruleScope?: RuleScope;
   payeeKeyword: string;
   suggestedName: string;
   categoryAccountId: number;
@@ -809,7 +1091,32 @@ export interface RuleSuggestion {
   sampleDescription: string;
 }
 
-export function getBankRuleSuggestions(): Promise<{ suggestions: RuleSuggestion[] }> {
+export interface BankFeedRuleSuggestion {
+  ruleScope: "BANK_FEED";
+  accountId: string;
+  institution?: string;
+  accountSubType?: string;
+  targetChartAccountId?: number;
+  currentAccountName?: string;
+  suggestedName: string;
+}
+
+export interface LineItemRuleSuggestion {
+  ruleScope: "EXPENSE_LINE_ITEM";
+  itemKeyword: string;
+  vendor?: string;
+  suggestedName: string;
+  categoryAccountId: number;
+  categoryName: string;
+  categoryCode: string;
+  matchingCount: number;
+}
+
+export function getBankRuleSuggestions(): Promise<{
+  suggestions: RuleSuggestion[];
+  bankFeedSuggestions?: BankFeedRuleSuggestion[];
+  lineItemSuggestions?: LineItemRuleSuggestion[];
+}> {
   return getJSON("/rules/suggestions");
 }
 
@@ -817,40 +1124,50 @@ export function getBankRule(id: number): Promise<BankRule> {
   return getJSON(`/rules/${id}`);
 }
 
-export function createBankRule(data: {
+export interface CreateBankRulePayload {
   name: string;
   priority?: number;
   active?: boolean;
+  ruleScope?: RuleScope;
+  continueMatching?: boolean;
   matchLogic?: "AND" | "OR";
   conditions: RuleCondition[];
+  targetChartAccountId?: number | null;
+  normalizedAccountName?: string;
+  invertCsvSign?: boolean;
+  targetRecordType?: RuleTargetRecordType;
   categoryAccountId?: number | null;
   renamedVendor?: string;
+  vendorId?: number | null;
+  isTransfer?: boolean;
+  transferAccountId?: number | null;
+  splits?: RuleSplitSpec[];
+  markPersonalDraw?: boolean;
+  vendorFilter?: string;
+  normalizedItemName?: string;
+  markLinePersonal?: boolean;
+  markLineTaxExempt?: boolean;
   autoConfirm?: boolean;
   autoExclude?: boolean;
   exclusionReason?: string;
   notes?: string;
   applyImmediately?: boolean;
-}): Promise<{ rule: BankRule; appliedCount: number }> {
+}
+
+export type UpdateBankRulePayload = Partial<CreateBankRulePayload> & {
+  clearCategory?: boolean;
+  clearTargetAccount?: boolean;
+  clearTransferAccount?: boolean;
+  clearVendor?: boolean;
+};
+
+export function createBankRule(data: CreateBankRulePayload): Promise<{ rule: BankRule; appliedCount: number }> {
   return postJSON("/rules", data);
 }
 
 export function updateBankRule(
   id: number,
-  data: {
-    name?: string;
-    priority?: number;
-    active?: boolean;
-    matchLogic?: "AND" | "OR";
-    conditions?: RuleCondition[];
-    categoryAccountId?: number | null;
-    clearCategory?: boolean;
-    renamedVendor?: string;
-    autoConfirm?: boolean;
-    autoExclude?: boolean;
-    exclusionReason?: string;
-    notes?: string;
-    applyImmediately?: boolean;
-  }
+  data: UpdateBankRulePayload
 ): Promise<{ rule: BankRule; appliedCount: number }> {
   return patchJSON(`/rules/${id}`, data);
 }
@@ -863,15 +1180,25 @@ export function reorderBankRules(ruleIds: number[]): Promise<{ status: string; m
   return postJSON("/rules/reorder", ruleIds);
 }
 
-export function applyAllBankRules(): Promise<{
+export function applyAllBankRules(options?: {
+  scope?: string;
+  overwriteExisting?: boolean;
+}): Promise<{
   status: string;
   appliedCount: number;
+  statementsUpdated?: number;
+  transactionsUpdated?: number;
+  expensesUpdated?: number;
+  lineItemsUpdated?: number;
   message: string;
 }> {
-  return postJSON("/rules/apply-all", {});
+  return postJSON("/rules/apply-all", options || {});
 }
 
 export function previewBankRule(data: {
+  ruleScope?: RuleScope;
+  targetRecordType?: RuleTargetRecordType;
+  vendorFilter?: string;
   matchLogic: "AND" | "OR";
   conditions: RuleCondition[];
 }): Promise<RulePreviewResult> {
@@ -886,11 +1213,15 @@ export function getInvoices(params?: {
   status?: string;
   search?: string;
   year?: number;
+  startDate?: string;
+  endDate?: string;
 }): Promise<InvoicesResponse> {
   const query = new URLSearchParams();
   if (params?.status) query.append("status", params.status);
   if (params?.search) query.append("search", params.search);
   if (params?.year) query.append("year", String(params.year));
+  if (params?.startDate) query.append("startDate", params.startDate);
+  if (params?.endDate) query.append("endDate", params.endDate);
   const path = query.toString() ? `/invoices?${query.toString()}` : "/invoices";
   return getJSON<InvoicesResponse>(path);
 }
@@ -918,9 +1249,34 @@ export function deleteInvoice(id: number): Promise<{ status: string }> {
 
 export function matchInvoicePayment(
   invoiceId: number,
-  bankTransactionId: number
+  bankTransactionId: number,
+  options?: {
+    depositAccountId?: number;
+    feeAmount?: number;
+    grossAmount?: number;
+    paidDate?: string;
+    paymentMethod?: string;
+    notes?: string;
+  }
 ): Promise<{ status: string; invoice: Invoice; message: string }> {
-  return postJSON(`/invoices/${invoiceId}/match-payment`, { bankTransactionId });
+  return postJSON(`/invoices/${invoiceId}/match-payment`, {
+    bankTransactionId,
+    ...options,
+  });
+}
+
+export function createInvoiceCreditMemo(
+  invoiceId: number,
+  payload: { amount: number; creditDate?: string; reason?: string }
+): Promise<{ status: string; invoice: Invoice }> {
+  return postJSON(`/invoices/${invoiceId}/credit-memo`, payload);
+}
+
+export function writeOffInvoiceBadDebt(
+  invoiceId: number,
+  payload?: { amount?: number; writeOffDate?: string; reason?: string }
+): Promise<{ status: string; invoice: Invoice }> {
+  return postJSON(`/invoices/${invoiceId}/write-off`, payload || {});
 }
 
 export function markInvoicePaidCash(
@@ -984,4 +1340,299 @@ export function resetDemoData(): Promise<{ status: string; demo: DemoDatasetStat
 
 export function removeDemoData(): Promise<{ status: string; demo: DemoDatasetStatus }> {
   return postJSON("/demo/remove", {});
+}
+
+// ---------------------------------------------------------
+// Phase 2: Vendors, Customers, Retainers, Bill Pay & Statement Reconciliation
+// ---------------------------------------------------------
+
+export function getVendors(params?: { activeOnly?: boolean; q?: string }): Promise<{ vendors: Vendor[] }> {
+  const qs = new URLSearchParams();
+  if (params?.activeOnly) qs.set("activeOnly", "true");
+  if (params?.q) qs.set("q", params.q);
+  const path = qs.toString() ? `/vendors?${qs.toString()}` : "/vendors";
+  return getJSON(path, "Failed to load vendors");
+}
+
+export function createVendor(payload: Partial<Vendor>): Promise<{ vendor: Vendor }> {
+  return postJSON("/vendors", payload, "Failed to create vendor");
+}
+
+export function updateVendor(id: number, payload: Partial<Vendor>): Promise<{ vendor: Vendor }> {
+  return putJSON(`/vendors/${id}`, payload, "Failed to update vendor");
+}
+
+export function deleteVendor(id: number): Promise<{ message: string }> {
+  return deleteJSON(`/vendors/${id}`, "Failed to delete vendor");
+}
+
+export function getCustomers(params?: { activeOnly?: boolean; q?: string }): Promise<{ customers: Customer[] }> {
+  const qs = new URLSearchParams();
+  if (params?.activeOnly) qs.set("activeOnly", "true");
+  if (params?.q) qs.set("q", params.q);
+  const path = qs.toString() ? `/customers?${qs.toString()}` : "/customers";
+  return getJSON(path, "Failed to load customers");
+}
+
+export function createCustomer(payload: Partial<Customer>): Promise<{ customer: Customer }> {
+  return postJSON("/customers", payload, "Failed to create customer");
+}
+
+export function updateCustomer(id: number, payload: Partial<Customer>): Promise<{ customer: Customer }> {
+  return putJSON(`/customers/${id}`, payload, "Failed to update customer");
+}
+
+export function deleteCustomer(id: number): Promise<{ message: string }> {
+  return deleteJSON(`/customers/${id}`, "Failed to delete customer");
+}
+
+export function syncCounterpartiesFromHistory(): Promise<{
+  createdVendors: number;
+  linkedExpenses: number;
+  createdCustomers: number;
+  linkedInvoices: number;
+}> {
+  return postJSON("/counterparties/sync", {}, "Failed to sync counterparties");
+}
+
+export function getCustomerRetainers(params?: { customerId?: number; status?: string }): Promise<{ retainers: CustomerRetainer[] }> {
+  const qs = new URLSearchParams();
+  if (params?.customerId) qs.set("customerId", String(params.customerId));
+  if (params?.status) qs.set("status", params.status);
+  const path = qs.toString() ? `/retainers?${qs.toString()}` : "/retainers";
+  return getJSON(path, "Failed to load customer retainers");
+}
+
+export function createCustomerRetainer(payload: {
+  retainerNumber?: string;
+  customerId: number;
+  depositAccountId: number;
+  bankTransactionId?: number;
+  receivedDate: string;
+  amount: number;
+  paymentMethod?: string;
+  notes?: string;
+}): Promise<{ retainer: CustomerRetainer }> {
+  return postJSON("/retainers", payload, "Failed to record customer retainer");
+}
+
+export function applyCustomerRetainerToInvoice(
+  retainerId: number,
+  payload: { invoiceId: number; appliedDate?: string; amount: number }
+): Promise<{ retainer: CustomerRetainer; invoice: Invoice }> {
+  return postJSON(`/retainers/${retainerId}/apply`, payload, "Failed to apply customer retainer");
+}
+
+export function voidCustomerRetainer(retainerId: number): Promise<{ retainer: CustomerRetainer }> {
+  return postJSON(`/retainers/${retainerId}/void`, {}, "Failed to void customer retainer");
+}
+
+export function getUnpaidBills(params?: { vendorId?: number; vendorName?: string }): Promise<{ bills: Expense[] }> {
+  const qs = new URLSearchParams();
+  if (params?.vendorId) qs.set("vendorId", String(params.vendorId));
+  if (params?.vendorName) qs.set("vendorName", params.vendorName);
+  const path = qs.toString() ? `/bills/unpaid?${qs.toString()}` : "/bills/unpaid";
+  return getJSON(path, "Failed to load unpaid bills");
+}
+
+export function getBillPayments(vendorId?: number): Promise<{ billPayments: BillPayment[] }> {
+  const path = vendorId ? `/bill-payments?vendorId=${vendorId}` : "/bill-payments";
+  return getJSON(path, "Failed to load bill payments");
+}
+
+export function createBillPayment(payload: {
+  paymentNumber?: string;
+  vendorId?: number;
+  vendorName?: string;
+  paymentAccountId: number;
+  bankTransactionId?: number;
+  paidDate: string;
+  paymentMethod?: string;
+  checkNumber?: string;
+  notes?: string;
+  allocations: Array<{ expenseId: number; amountApplied: number; discountApplied?: number }>;
+}): Promise<{ billPayment: BillPayment }> {
+  return postJSON("/bill-payments", payload, "Failed to create bill payment");
+}
+
+export function voidBillPayment(id: number): Promise<{ billPayment: BillPayment }> {
+  return postJSON(`/bill-payments/${id}/void`, {}, "Failed to void bill payment");
+}
+
+export function getReconciliationWorkspace(
+  chartAccountId: number,
+  statementDate?: string
+): Promise<ReconciliationWorkspaceResponse> {
+  const qs = new URLSearchParams({ chartAccountId: String(chartAccountId) });
+  if (statementDate) qs.set("statementDate", statementDate);
+  return getJSON(`/reconciliations/workspace?${qs.toString()}`, "Failed to load reconciliation workspace");
+}
+
+export function listStatementReconciliations(chartAccountId?: number): Promise<{ reconciliations: StatementReconciliation[] }> {
+  const path = chartAccountId ? `/reconciliations?chartAccountId=${chartAccountId}` : "/reconciliations";
+  return getJSON(path, "Failed to list statement reconciliations");
+}
+
+export function saveStatementReconciliation(payload: {
+  chartAccountId: number;
+  bankStatementId?: number;
+  statementDate: string;
+  beginningBalance?: number;
+  endingBalance: number;
+  clearedTransactionIds: number[];
+  status?: "IN_PROGRESS" | "COMPLETED";
+  notes?: string;
+}): Promise<{ reconciliation: StatementReconciliation }> {
+  return postJSON("/reconciliations", payload, "Failed to save statement reconciliation");
+}
+
+export function reopenStatementReconciliation(id: number): Promise<{ reconciliation: StatementReconciliation }> {
+  return postJSON(`/reconciliations/${id}/reopen`, {}, "Failed to reopen statement reconciliation");
+}
+
+export function settleProcessorClearing(payload: {
+  sourceAccountId?: number;
+  destinationAccountId?: number;
+  bankTransactionId?: number;
+  settlementDate?: string;
+  netDepositAmount?: number;
+  feeAmount?: number;
+  feeAccountId?: number;
+  description?: string;
+}): Promise<{ status: string; bankTransaction: BankTransaction; feeExpense?: Expense }> {
+  return postJSON("/reconciliation/settle-clearing", payload, "Failed to settle clearing funds");
+}
+
+// ---------------------------------------------------------
+// Phase 3: Accrual Schedules, Fixed Assets & Loan Amortization
+// ---------------------------------------------------------
+
+export function getAccrualSchedules(type?: string): Promise<{
+  schedules: AccrualSchedule[];
+  waterfall: AccrualWaterfallSummary;
+}> {
+  const path = type ? `/accruals?type=${encodeURIComponent(type)}` : "/accruals";
+  return getJSON(path, "Failed to load accrual schedules");
+}
+
+export function createAccrualSchedule(payload: {
+  scheduleType: "PREPAID_EXPENSE" | "DEFERRED_REVENUE";
+  name: string;
+  sourceType?: string;
+  sourceId?: number;
+  totalAmount: number;
+  startDate: string;
+  endDate: string;
+  method?: "STRAIGHT_LINE_MONTHLY" | "DAILY_PRO_RATA";
+  balanceAccountId?: number;
+  recognitionAccountId?: number;
+  reclassifySource?: boolean;
+  notes?: string;
+}): Promise<{ schedule: AccrualSchedule }> {
+  return postJSON("/accruals", payload, "Failed to create accrual schedule");
+}
+
+export function postDueAccruals(throughDate: string): Promise<{
+  status: string;
+  throughDate: string;
+  postedPeriods: number;
+  reversedEntries: number;
+  totalPosted: number;
+}> {
+  return postJSON(`/accruals/post-due?throughDate=${encodeURIComponent(throughDate)}`, { throughDate }, "Failed to post due accruals");
+}
+
+export function cancelAccrualSchedule(id: number): Promise<{ schedule: AccrualSchedule }> {
+  return postJSON(`/accruals/${id}/cancel`, {}, "Failed to cancel accrual schedule");
+}
+
+export function getFixedAssets(): Promise<{ assets: FixedAsset[]; summary: FixedAssetSummary }> {
+  return getJSON("/fixed-assets", "Failed to load fixed assets");
+}
+
+export function createFixedAsset(payload: {
+  name: string;
+  assetClass?: string;
+  sourceExpenseId?: number;
+  purchaseDate: string;
+  placedInServiceDate: string;
+  costBasis: number;
+  salvageValue?: number;
+  bookMethod?: "STRAIGHT_LINE" | "DOUBLE_DECLINING";
+  bookUsefulLifeMonths?: number;
+  taxMethod?: string;
+  section179Amount?: number;
+  bonusDeprPct?: number;
+  capitalizeFromExpense?: boolean;
+  notes?: string;
+}): Promise<{ asset: FixedAsset }> {
+  return postJSON("/fixed-assets", payload, "Failed to register fixed asset");
+}
+
+export function postMonthlyAssetDepreciation(throughDate: string): Promise<{
+  status: string;
+  throughDate: string;
+  entriesPosted: number;
+  totalBookDepr: number;
+  totalTaxDepr: number;
+}> {
+  return postJSON(`/fixed-assets/post-depreciation?throughDate=${encodeURIComponent(throughDate)}`, { throughDate }, "Failed to post depreciation");
+}
+
+export function disposeFixedAsset(
+  id: number,
+  payload: { disposalDate: string; proceeds: number; depositAccountId?: number }
+): Promise<{ status: string; asset: FixedAsset }> {
+  return postJSON(`/fixed-assets/${id}/dispose`, payload, "Failed to dispose fixed asset");
+}
+
+export function getLoans(): Promise<{ loans: LoanAccount[] }> {
+  return getJSON("/loans", "Failed to load loans");
+}
+
+export function createLoan(payload: {
+  name: string;
+  lenderName?: string;
+  chartAccountId?: number;
+  interestAccountId?: number;
+  paymentBankAccountId?: number;
+  originalPrincipal: number;
+  annualInterestRatePct?: number;
+  annualInterestRateBps?: number;
+  termMonths: number;
+  startDate: string;
+  firstPaymentDate?: string;
+  monthlyPayment?: number;
+  notes?: string;
+}): Promise<{ loan: LoanAccount }> {
+  return postJSON("/loans", payload, "Failed to create loan");
+}
+
+export function recordLoanPayment(
+  lineId: number,
+  payload?: { paymentBankAccountId?: number; bankTransactionId?: number; paidDate?: string }
+): Promise<{ status: string; line: LoanScheduleLine }> {
+  return postJSON(`/loans/lines/${lineId}/pay`, payload || {}, "Failed to record loan payment");
+}
+
+export function deleteLoan(id: number): Promise<{ message: string }> {
+  return deleteJSON(`/loans/${id}`, "Failed to delete loan");
+}
+
+// ---------------------------------------------------------
+// Phase 4: Multi-Entity Tax Helper (1065 / 1120-S / 1120 / Schedule C & M-1)
+// ---------------------------------------------------------
+
+export async function getEntityTaxSummary(params?: {
+  year?: number;
+  entityType?: string;
+  taxMethod?: string;
+}): Promise<EntityTaxSummaryReport> {
+  const qs = new URLSearchParams();
+  if (params?.year) qs.set("year", String(params.year));
+  if (params?.entityType) qs.set("entityType", params.entityType);
+  if (params?.taxMethod) qs.set("taxMethod", params.taxMethod);
+  const path = qs.toString() ? `/reports/tax-summary?${qs.toString()}` : "/reports/tax-summary";
+  const data = await getJSON<{ report: EntityTaxSummaryReport }>(path, "Failed to load tax summary");
+  return data.report;
 }

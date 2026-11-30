@@ -22,9 +22,10 @@ import (
 
 // shutdownCh is closed on SIGTERM/SIGINT so background goroutines can exit cleanly.
 var (
-	shutdownCh          = make(chan struct{})
-	sweepTickerDuration = 15 * time.Minute
-	connectDBFn         = db.Connect
+	shutdownCh                  = make(chan struct{})
+	sweepTickerDuration         = 15 * time.Minute
+	snapshotCheckTickerDuration = 15 * time.Minute
+	connectDBFn                 = db.Connect
 	startWatcherFn      = utils.Watcher
 	startAIMonitorFn    = utils.StartAIMonitor
 	listenAppFn         = func(app *fiber.App, addr string) error { return app.Listen(addr) }
@@ -42,6 +43,21 @@ func startBackgroundSweep(stopCh <-chan struct{}, interval time.Duration) {
 		case <-ticker.C:
 			controllers.SweepOverdueInvoices()
 			utils.RunReconciliation()
+		case <-stopCh:
+			return
+		}
+	}
+}
+
+func startSnapshotScheduler(stopCh <-chan struct{}, interval time.Duration) {
+	controllers.RunScheduledSnapshotIfDue()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			controllers.RunScheduledSnapshotIfDue()
 		case <-stopCh:
 			return
 		}
@@ -107,6 +123,9 @@ func main() {
 
 	// 15-minute background reconciliation & overdue sweep ticker
 	go startBackgroundSweep(shutdownCh, sweepTickerDuration)
+
+	// Periodic database snapshot scheduler
+	go startSnapshotScheduler(shutdownCh, snapshotCheckTickerDuration)
 
 	// Initialize dynamic dropbox location from DB settings or environment
 	initDropboxLocation()

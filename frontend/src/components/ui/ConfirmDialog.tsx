@@ -58,20 +58,20 @@ export function ConfirmModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`surface-glass rounded-2xl w-full max-w-[calc(100vw-1rem)] sm:max-w-md overflow-hidden shadow-2xl animate-in zoom-in-95 duration-150 ${
+        className={`surface-glass rounded-2xl w-full max-w-[calc(100vw-1rem)] sm:max-w-md max-h-[min(92vh,92dvh)] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95 duration-150 ${
           variant === 'danger' ? 'border-red-500/25 glow-border-rose' : 'border-white/10'
         }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="p-5 border-b border-white/10">
+        <div className="p-5 border-b border-white/10 overflow-y-auto custom-scrollbar min-h-0">
           <h3 id={titleId} className="font-bold text-base text-white tracking-tight">
             {title}
           </h3>
-          <div className="text-sm text-zinc-400 mt-2 leading-relaxed whitespace-pre-line">
+          <div className="text-sm text-zinc-400 mt-2 leading-relaxed whitespace-pre-line break-words">
             {message}
           </div>
         </div>
-        <div className="px-5 py-3.5 border-t border-white/10 flex justify-end gap-2.5 bg-black/30">
+        <div className="px-5 py-3.5 border-t border-white/10 flex flex-wrap justify-end gap-2.5 bg-black/30 shrink-0">
           {showCancel && (
             <Button type="button" variant="ghost" onClick={onCancel}>
               {cancelText}

@@ -2,14 +2,18 @@ import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
-import type { InvoiceLineItem } from "../../types/models";
+import type { Customer, InvoiceLineItem } from "../../types/models";
 import type { SubClassGroup } from "../../utils/accountHierarchy";
 import { calculateDueDateFromTerms } from "../../utils/dateUtils";
 import { formatCents, formatCurrency, toCents } from "../../utils/formatCurrency";
+import { normalizeInvoiceNumber } from "../../utils/invoiceNumber";
 
 interface InvoiceEditorModalProps {
   isOpen: boolean;
   editingId: number | null;
+  customers?: Customer[];
+  customerId?: number | null;
+  onSelectCustomer?: (customer: Customer | null) => void;
   clientName: string;
   onChangeClientName: (value: string) => void;
   clientEmail: string;
@@ -45,6 +49,9 @@ interface InvoiceEditorModalProps {
 export function InvoiceEditorModal({
   isOpen,
   editingId,
+  customers = [],
+  customerId = null,
+  onSelectCustomer,
   clientName,
   onChangeClientName,
   clientEmail,
@@ -59,8 +66,8 @@ export function InvoiceEditorModal({
   onChangeIssueDate,
   dueDate,
   onChangeDueDate,
-  categoryAccountId,
-  onChangeCategoryAccountId,
+  categoryAccountId: _categoryAccountId,
+  onChangeCategoryAccountId: _onChangeCategoryAccountId,
   groupedRevenueAccounts,
   status,
   onChangeStatus,
@@ -89,6 +96,32 @@ export function InvoiceEditorModal({
       maxWidth="2xl"
     >
       <div className="space-y-4 text-sm">
+        {/* Customer Directory Picker (optional) */}
+        {customers.length > 0 && onSelectCustomer && (
+          <div>
+            <label htmlFor="inv-customer-select" className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider block mb-1">
+              Customer from Directory (Optional)
+            </label>
+            <Select
+              id="inv-customer-select"
+              aria-label="Customer from Directory"
+              value={customerId ? String(customerId) : ""}
+              onChange={(e) => {
+                const idNum = Number(e.target.value);
+                const found = idNum ? customers.find((c) => c.id === idNum) || null : null;
+                onSelectCustomer(found);
+              }}
+            >
+              <option value="">Enter client details manually below...</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}{c.email ? ` (${c.email})` : ""}
+                </option>
+              ))}
+            </Select>
+          </div>
+        )}
+
         {/* Client Info Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -131,14 +164,26 @@ export function InvoiceEditorModal({
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
           <div>
             <label htmlFor="inv-number" className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider block mb-1">
-              Invoice Number
+              {editingId ? "Invoice Number *" : "Invoice Number"}
             </label>
             <Input
               id="inv-number"
               value={invoiceNumber}
               onChange={(e) => onChangeInvoiceNumber(e.target.value)}
-              placeholder="Auto (e.g. INV-2026-001)"
+              onBlur={() => {
+                if (!invoiceNumber.trim()) return;
+                const norm = normalizeInvoiceNumber(invoiceNumber);
+                if (!norm.error && norm.value) {
+                  onChangeInvoiceNumber(norm.value);
+                }
+              }}
+              placeholder={editingId ? "INV-2026-001" : "Auto (INV-YYYY-001)"}
             />
+            <p className="text-[10px] text-zinc-400 mt-1">
+              {editingId
+                ? "Required format: INV-{number}"
+                : "Leave blank to auto-assign, or enter INV-{number}."}
+            </p>
           </div>
 
           <div>
@@ -201,27 +246,7 @@ export function InvoiceEditorModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="inv-revenue-account" className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider block mb-1">
-              Revenue Category Account
-            </label>
-            <Select
-              id="inv-revenue-account"
-              value={categoryAccountId ? String(categoryAccountId) : ""}
-              onChange={(e) => onChangeCategoryAccountId(e.target.value ? Number(e.target.value) : null)}
-            >
-              {groupedRevenueAccounts.map((g) => (
-                <optgroup key={g.subClassId} label={`── ${g.label.toUpperCase()} ──`}>
-                  {g.options.map((opt) => (
-                    <option key={opt.account.id} value={opt.account.id}>
-                      {opt.displayName}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </Select>
-          </div>
+        <div className="grid grid-cols-1 gap-3">
 
           <div>
             <label htmlFor="inv-status" className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider block mb-1">
@@ -247,16 +272,36 @@ export function InvoiceEditorModal({
               key={idx}
               className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 p-2.5 sm:p-0 rounded-lg sm:rounded-none bg-white/[0.02] sm:bg-transparent border sm:border-0 border-white/5"
             >
-              <div className="flex-1 min-w-0">
+              <div className="flex-1 min-w-0 space-y-1.5">
                 <Input
                   aria-label={`Line item ${idx + 1} description`}
                   value={item.description}
                   onChange={(e) => onLineItemChange(idx, { description: e.target.value })}
                   placeholder="Item description..."
                 />
+                <Select
+                  aria-label={`Line item ${idx + 1} revenue account`}
+                  value={item.chartAccountId ?? ""}
+                  onChange={(e) =>
+                    onLineItemChange(idx, {
+                      chartAccountId: e.target.value ? Number(e.target.value) : null,
+                    })
+                  }
+                >
+                  <option value="">Select Revenue Account...</option>
+                  {groupedRevenueAccounts.map((g) => (
+                    <optgroup key={g.subClassId} label={g.label}>
+                      {g.options.map((opt) => (
+                        <option key={opt.account.id} value={opt.account.id}>
+                          {opt.displayName}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </Select>
               </div>
-              <div className="flex items-center gap-2">
-                <div className="w-20">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="w-20 shrink-0">
                   <Input
                     aria-label={`Line item ${idx + 1} quantity`}
                     type="number"
@@ -331,7 +376,7 @@ export function InvoiceEditorModal({
               value={notes}
               onChange={(e) => onChangeNotes(e.target.value)}
               placeholder="Payment instructions, bank wire info, notes..."
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-amber-500 h-16 resize-none"
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-emerald-500 h-16 resize-none"
             />
           </div>
 
@@ -350,7 +395,7 @@ export function InvoiceEditorModal({
                 max="100"
                 value={taxRate}
                 onChange={(e) => onChangeTaxRate(Number(e.target.value))}
-                className="w-16 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-right font-mono tabular-nums text-xs text-white focus:outline-none focus:border-amber-500"
+                className="w-16 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-right font-mono tabular-nums text-xs text-white focus:outline-none focus:border-emerald-500"
               />
             </div>
             <div className="flex justify-between text-zinc-400">
@@ -359,7 +404,7 @@ export function InvoiceEditorModal({
             </div>
             <div className="flex justify-between pt-1.5 border-t border-white/10 font-bold text-sm text-white">
               <span>Total Amount:</span>
-              <span className="text-amber-400 font-mono tabular-nums">{formatCents(totalCents)}</span>
+              <span className="text-emerald-400 font-mono tabular-nums">{formatCents(totalCents)}</span>
             </div>
           </div>
         </div>
@@ -375,7 +420,6 @@ export function InvoiceEditorModal({
             glow
             onClick={onSave}
             isLoading={isSaving}
-            className="bg-amber-500 hover:bg-amber-400 text-black font-bold"
           >
             {editingId ? "Update Invoice" : "Create Invoice"}
           </Button>

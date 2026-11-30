@@ -303,6 +303,46 @@ describe("TransactionList", () => {
       screen.getByText("No transactions found matching this criteria.")
     ).toBeInTheDocument();
   });
+
+  it("does not append non-numeric or duplicate (...XXXX) suffixes onto normalized account names", () => {
+    const txs = [
+      makeTx({
+        id: 201,
+        description: "Normalized Checking Tx",
+        chartAccount: makeAccount({
+          id: 10,
+          code: "1010",
+          name: "5127 checking",
+          ofxAccountId: "50106954S:05",
+        }),
+      }),
+      makeTx({
+        id: 202,
+        description: "Generic Checking Tx",
+        chartAccount: makeAccount({
+          id: 11,
+          code: "1011",
+          name: "Checking",
+          ofxAccountId: "99887766",
+        }),
+      }),
+    ];
+
+    render(
+      <TransactionList
+        transactions={txs}
+        filter="ALL"
+        searchQuery=""
+        sortField="date"
+        sortOrder="desc"
+        onSelect={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("5127 checking")).toBeInTheDocument();
+    expect(screen.queryByText(/S:05/)).not.toBeInTheDocument();
+    expect(screen.getByText("Checking (...7766)")).toBeInTheDocument();
+  });
 });
 
 describe("ReceiptList", () => {

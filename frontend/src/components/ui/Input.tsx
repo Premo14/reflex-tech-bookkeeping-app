@@ -14,7 +14,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
     const hasExplicitHeight = className.includes('h-');
 
     return (
-      <div className="w-full flex flex-col gap-1.5 text-left">
+      <div className="w-full min-w-0 flex flex-col gap-1.5 text-left">
         {label && (
           <label
             htmlFor={inputId}

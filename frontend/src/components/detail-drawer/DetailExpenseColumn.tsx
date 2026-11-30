@@ -1,13 +1,14 @@
 import React from "react";
-import type { BankTransaction, ChartAccount, Expense, Invoice } from "../../types/models";
+import type { BankTransaction, ChartAccount, Expense, Invoice, JournalEntry } from "../../types/models";
+import { JournalPostingInspector } from "./JournalPostingInspector";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { MoneyInput } from "../ui/MoneyInput";
 import { Select } from "../ui/Select";
 import { Tooltip } from "../ui/Tooltip";
+import { ExpenseLineItemsEditor } from "../ExpenseLineItemsEditor";
 import { SuggestedMatchesList } from "../SuggestedMatchesList";
-import { getGroupedAccounts } from "../../utils/accountHierarchy";
 import { formatDate } from "../../utils/dateUtils";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { normalizeAllocationStatus } from "../../utils/ledgerStatus";
@@ -61,6 +62,16 @@ export interface DetailExpenseColumnProps {
   onOpenCreateExpenseModal: (prefill: CreateFormState) => void;
   onAllowExpenseClosed: (target: AllowConfirmState) => void;
   onCardAction: (action: "EXCLUDE" | "IGNORE", targetType: ActionTarget["type"], targetId: number) => void;
+  onCreateRule?: (data: {
+    name: string;
+    descriptionKeyword: string;
+    categoryAccountId?: number | null;
+    ruleScope?: "BANK_FEED" | "TRANSACTION_EXPENSE" | "EXPENSE_LINE_ITEM";
+    normalizedItemName?: string;
+    vendorFilter?: string;
+    ofxAccountId?: string;
+  }) => void;
+  journalEntries?: JournalEntry[];
 }
 
 const labelCls = "block text-[11px] font-medium text-zinc-400 mb-0.5 uppercase tracking-wider";
@@ -112,6 +123,8 @@ export function DetailExpenseColumn({
   onOpenCreateExpenseModal,
   onAllowExpenseClosed,
   onCardAction,
+  onCreateRule,
+  journalEntries,
 }: DetailExpenseColumnProps) {
   const renderExpenseBody = () => {
     if (!activeExpense) {
@@ -171,15 +184,22 @@ export function DetailExpenseColumn({
           )
         )}
 
+        {(e.accrualHint || e.capexHint) && !isEditingExpense && (
+          <div className="mb-2 bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 p-2.5 rounded-xl text-xs space-y-1">
+            {e.accrualHint && <div>💡 {e.accrualHint}</div>}
+            {e.capexHint && <div>🏗️ {e.capexHint}</div>}
+          </div>
+        )}
+
         <div>
           <label htmlFor="detail-exp-amount" className={labelCls}>
             Amount
           </label>
           {isEditingExpense ? (
-            <div className="flex gap-2">
-              <div className="flex-1">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:flex gap-2">
+              <div className="min-[360px]:col-span-2 sm:flex-1 min-w-0">
                 <label htmlFor="detail-exp-amount" className="text-[11px] text-zinc-400 block mb-0.5">
-                  Total
+                  Total (Incl. Tax)
                 </label>
                 <MoneyInput
                   id="detail-exp-amount"
@@ -187,17 +207,29 @@ export function DetailExpenseColumn({
                   onChange={(val) => onChangeExpenseForm({ ...expenseForm, amount: val })}
                 />
               </div>
-              <div className="w-24">
+              <div className="sm:w-28 min-w-0">
                 <label htmlFor="detail-exp-tax" className="text-[11px] text-zinc-400 block mb-0.5">
-                  Tax
+                  Tax (In Total)
                 </label>
                 <MoneyInput
                   id="detail-exp-tax"
                   value={expenseForm.taxAmount || 0}
-                  onChange={(val) => onChangeExpenseForm({ ...expenseForm, taxAmount: val })}
+                  onChange={(val) => {
+                    const items = expenseForm.lineItems ?? e.lineItems ?? [];
+                    const subCents = items.reduce(
+                      (s, li) => s + Math.round((Number(li.amount) || 0) * 100),
+                      0
+                    );
+                    const taxCents = Math.round((Number(val) || 0) * 100);
+                    onChangeExpenseForm({
+                      ...expenseForm,
+                      taxAmount: val,
+                      ...(items.length > 0 ? { amount: (subCents + taxCents) / 100 } : {}),
+                    });
+                  }}
                 />
               </div>
-              <div className="w-24">
+              <div className="sm:w-24 min-w-0">
                 <label htmlFor="detail-exp-currency" className="text-[11px] text-zinc-400 block mb-0.5">
                   Currency
                 </label>
@@ -230,9 +262,31 @@ export function DetailExpenseColumn({
         </div>
 
         <div>
-          <label htmlFor="detail-exp-vendor" className={labelCls}>
-            Vendor
-          </label>
+          <div className="flex items-center justify-between">
+            <label htmlFor="detail-exp-vendor" className={labelCls}>
+              Vendor
+            </label>
+            {onCreateRule && !isEditingExpense && (e.vendor || e.description) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  const rawVendor = e.vendor || e.description || "";
+                  const clean = extractCleanVendor(rawVendor);
+                  onCreateRule({
+                    name: clean || rawVendor,
+                    descriptionKeyword: clean || rawVendor,
+                    categoryAccountId: e.chartAccountId ? Number(e.chartAccountId) : null,
+                    ruleScope: "TRANSACTION_EXPENSE",
+                  });
+                }}
+                className="text-[11px]! py-0.5! px-2! text-emerald-400 hover:text-emerald-300 font-medium"
+                title="Create an automated rule for this vendor"
+              >
+                Create Rule
+              </Button>
+            )}
+          </div>
           {isEditingExpense ? (
             <Input
               id="detail-exp-vendor"
@@ -261,7 +315,7 @@ export function DetailExpenseColumn({
           )}
         </div>
 
-        <div className="flex gap-6">
+        <div className="flex flex-col min-[380px]:flex-row gap-3 sm:gap-6">
           <div>
             <label htmlFor="detail-exp-date" className={labelCls}>
               Date
@@ -303,45 +357,28 @@ export function DetailExpenseColumn({
           </div>
         </div>
 
-        <div>
-          <label htmlFor="detail-exp-category" className={labelCls}>
-            Category
-          </label>
-          {isEditingExpense ? (
-            <Select
-              id="detail-exp-category"
-              searchable
-              value={expenseForm.chartAccountId || ""}
-              onChange={(ev) => onChangeExpenseForm({ ...expenseForm, chartAccountId: ev.target.value })}
-            >
-              <option value="">None</option>
-              {getGroupedAccounts(accounts, ["EXPENSE"], { currentSelectedId: expenseForm.chartAccountId }).map((g) => (
-                <optgroup key={g.subClassId} label={g.label}>
-                  {g.options.map((opt) => (
-                    <option key={opt.account.id} value={opt.account.id}>
-                      {opt.displayName}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </Select>
-          ) : e.chartAccount && e.chartAccount.id > 0 ? (
-            <p className="text-zinc-300 text-sm flex items-center gap-2 flex-wrap">
-              <span>
-                {e.chartAccount.code} — {e.chartAccount.name}
-              </span>
-              {!e.chartAccount.active && (
-                <Tooltip content="This account category has been archived in Chart of Accounts. Historical records are preserved for tax compliance.">
-                  <span>
-                    <Badge variant="danger">Archived</Badge>
-                  </span>
-                </Tooltip>
-              )}
-            </p>
-          ) : (
-            <p className="text-zinc-400 italic text-sm">Uncategorized</p>
-          )}
-        </div>
+        <ExpenseLineItemsEditor
+          lineItems={isEditingExpense ? (expenseForm.lineItems ?? e.lineItems ?? []) : (e.lineItems ?? [])}
+          onChange={(items) => {
+            const subCents = items.reduce(
+              (s, li) => s + Math.round((Number(li.amount) || 0) * 100),
+              0
+            );
+            const taxCents = Math.round((Number(expenseForm.taxAmount ?? e.taxAmount) || 0) * 100);
+            onChangeExpenseForm({
+              ...expenseForm,
+              lineItems: items,
+              amount: (subCents + taxCents) / 100,
+            });
+          }}
+          accounts={accounts}
+          readOnly={!isEditingExpense}
+          taxAmount={e.taxAmount}
+          totalAmount={e.amount}
+          onCreateRule={onCreateRule}
+        />
+
+        {!isEditingExpense && <JournalPostingInspector entries={journalEntries} />}
 
         <div>
           <label htmlFor="detail-exp-notes" className={labelCls}>
@@ -363,7 +400,7 @@ export function DetailExpenseColumn({
         </div>
 
         {e.invoice && (
-          <div className="p-3 bg-indigo-500/10 border border-indigo-500/25 glow-border-indigo rounded-xl flex items-center justify-between gap-2 text-xs">
+          <div className="p-3 bg-indigo-500/10 border border-indigo-500/25 glow-border-indigo rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="min-w-0">
               <span className="text-[10px] uppercase font-bold tracking-wider text-indigo-300 block">
                 Linked Client Invoice
@@ -536,8 +573,8 @@ export function DetailExpenseColumn({
 
   return (
     <div
-      className={`surface-glass rounded-xl p-4 sm:p-5 shadow-lg flex flex-col relative z-10 transition-colors duration-200 ${
-        isEditingExpense ? "glow-border-emerald ring-1 ring-emerald-500/20" : "border border-white/5"
+      className={`bg-[#0a0c10] rounded-xl p-4 sm:p-5 flex flex-col relative z-10 transition-colors duration-200 border ${
+        isEditingExpense ? "border-emerald-500/40 ring-1 ring-emerald-500/20" : "border-white/10"
       }`}
     >
       {isDeposit ? (

@@ -1,8 +1,5 @@
 import React from "react";
 import { Button } from "../ui/Button";
-import { Select } from "../ui/Select";
-import { getGroupedAccounts } from "../../utils/accountHierarchy";
-import type { ChartAccount } from "../../types/models";
 import type { ReviewStatusType } from "../../services/api";
 import { PAGE_SIZE, type ReviewRow } from "./reviewHelpers";
 
@@ -16,11 +13,6 @@ interface ReviewBulkToolbarProps {
   selectedRows: ReviewRow[];
   onSelectAllVisible: () => void;
   onClearSelection: () => void;
-  accounts: ChartAccount[];
-  bulkCategory: string;
-  onBulkCategoryChange: (val: string) => void;
-  isBulkCategorizing: boolean;
-  onBulkCategorize: () => void;
   isResolving: boolean;
   canMassAllow: boolean;
   canIgnoreWarnings: boolean;
@@ -49,11 +41,6 @@ export function ReviewBulkToolbar({
   selectedRows,
   onSelectAllVisible,
   onClearSelection,
-  accounts,
-  bulkCategory,
-  onBulkCategoryChange,
-  isBulkCategorizing,
-  onBulkCategorize,
   isResolving,
   canMassAllow,
   canIgnoreWarnings,
@@ -120,53 +107,7 @@ export function ReviewBulkToolbar({
           )}
         </div>
 
-        <div className="flex flex-wrap gap-2 items-center">
-          {!isDeleted && totalSelected > 0 && (
-            <div className="flex items-center gap-1.5 bg-zinc-800/90 py-1 px-2 rounded-lg border border-zinc-700/80">
-              <label
-                htmlFor="review-bulk-category"
-                className="text-xs text-zinc-400 font-medium whitespace-nowrap cursor-pointer"
-              >
-                Category:
-              </label>
-              <Select
-                id="review-bulk-category"
-                aria-label="Bulk category"
-                autoWidth
-                searchable
-                dropdownAlign="right"
-                dropdownWidth="w-72"
-                value={bulkCategory}
-                onChange={(e) => onBulkCategoryChange(e.target.value)}
-                disabled={isBulkCategorizing}
-                className="py-1! min-h-[30px]! text-xs! max-w-[220px]"
-              >
-                <option value="">
-                  Assign to {totalSelected} item{totalSelected > 1 ? "s" : ""}...
-                </option>
-                {getGroupedAccounts(accounts, ["EXPENSE", "REVENUE", "EQUITY", "ASSET", "LIABILITY"]).map((g) => (
-                  <optgroup key={g.subClassId} label={g.label}>
-                    {g.options.map((opt) => (
-                      <option key={opt.account.id} value={opt.account.id}>
-                        {opt.displayName}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </Select>
-              <Button
-                variant="primary"
-                size="sm"
-                glow={Boolean(bulkCategory)}
-                disabled={!bulkCategory || isBulkCategorizing}
-                isLoading={isBulkCategorizing}
-                onClick={onBulkCategorize}
-              >
-                Apply
-              </Button>
-            </div>
-          )}
-
+        <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center">
           {isPending && (
             <>
               <Button variant="danger" size="sm" disabled={totalSelected === 0} onClick={onShowDeleteConfirm}>
@@ -189,18 +130,16 @@ export function ReviewBulkToolbar({
                   Open in Drawer
                 </Button>
               )}
-              {canMassAllow && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  glow
-                  disabled={!canMassAllow}
-                  onClick={onShowAllowConfirm}
-                  isLoading={isResolving}
-                >
-                  Allow Selected ({totalSelected})
-                </Button>
-              )}
+              <Button
+                variant="primary"
+                size="sm"
+                glow={canMassAllow}
+                disabled={!canMassAllow}
+                onClick={onShowAllowConfirm}
+                isLoading={isResolving}
+              >
+                Allow Selected {totalSelected > 0 ? `(${totalSelected})` : ""}
+              </Button>
             </>
           )}
 

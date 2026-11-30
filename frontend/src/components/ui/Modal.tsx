@@ -9,6 +9,8 @@ interface ModalProps {
   footer?: React.ReactNode;
   maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '4xl' | '5xl' | '6xl';
   suspended?: boolean;
+  inline?: boolean;
+  hideHeader?: boolean;
   bodyClassName?: string;
   headerClassName?: string;
   zIndexClassName?: string;
@@ -33,6 +35,8 @@ export function Modal({
   footer,
   maxWidth = 'md',
   suspended = false,
+  inline = false,
+  hideHeader = false,
   bodyClassName,
   headerClassName,
   zIndexClassName,
@@ -47,7 +51,7 @@ export function Modal({
   }, [onClose]);
 
   useEffect(() => {
-    if (!isOpen || suspended) return;
+    if (!isOpen || suspended || inline) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onCloseRef.current();
     };
@@ -58,11 +62,11 @@ export function Modal({
       document.removeEventListener('keydown', handleEsc);
       document.body.style.overflow = prevOverflow;
     };
-  }, [isOpen, suspended]);
+  }, [isOpen, suspended, inline]);
 
   // Trap focus inside active dialog and restore focus on close
   useEffect(() => {
-    if (!isOpen || suspended) return;
+    if (!isOpen || suspended || inline) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -109,9 +113,46 @@ export function Modal({
         prevActive.focus();
       }
     };
-  }, [isOpen, suspended]);
+  }, [isOpen, suspended, inline]);
 
   if (!isOpen) return null;
+
+  if (inline) {
+    return (
+      <section
+        aria-labelledby={hideHeader ? undefined : titleId}
+        aria-label={hideHeader && typeof title === 'string' ? title : undefined}
+        className="w-full flex flex-col print:block print:border-none print:shadow-none print:bg-white print:text-black print:overflow-visible"
+      >
+        {!hideHeader && (
+          <div
+            className={`flex justify-between items-center pb-4 mb-5 border-b border-white/10 shrink-0 print:hidden ${
+              headerClassName || ''
+            }`.trim()}
+          >
+            <h2 id={titleId} className="text-base font-semibold text-white tracking-tight print:text-black">
+              {title}
+            </h2>
+          </div>
+        )}
+
+        <div
+          className={
+            bodyClassName ||
+            'overflow-x-hidden flex-1 min-h-0 print:overflow-visible print:p-0'
+          }
+        >
+          {children}
+        </div>
+
+        {footer && (
+          <div className="pt-4 mt-6 border-t border-white/10 shrink-0 print:hidden">
+            {footer}
+          </div>
+        )}
+      </section>
+    );
+  }
 
   const handleOverlayClick = (e: React.MouseEvent) => {
     if (e.target === overlayRef.current && !suspended) {
@@ -136,18 +177,18 @@ export function Modal({
         className={`bg-zinc-900/95 border border-white/10 rounded-2xl w-full max-w-[calc(100vw-1rem)] ${maxWidthClasses[maxWidth]} shadow-2xl flex flex-col max-h-[min(92vh,92dvh)] overflow-hidden animate-in zoom-in-95 duration-200 outline-none print:static print:max-h-none print:w-full print:max-w-none print:border-none print:shadow-none print:bg-white print:text-black print:overflow-visible`}
       >
         <div
-          className={`flex justify-between items-center px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 shrink-0 bg-zinc-950/50 ${
+          className={`flex justify-between items-center gap-3 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 shrink-0 bg-zinc-950/50 ${
             headerClassName || ''
           }`.trim()}
         >
-          <h2 id={titleId} className="text-base font-bold text-white tracking-tight print:text-black">
+          <h2 id={titleId} className="text-base font-bold text-white tracking-tight min-w-0 print:text-black">
             {title}
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="text-zinc-400 hover:text-white transition-all duration-150 bg-white/5 hover:bg-white/10 hover:shadow-[0_0_12px_-2px_rgba(255,255,255,0.2)] motion-safe:active:scale-95 rounded-lg p-1.5 backdrop-blur-sm cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 print:hidden"
+            className="text-zinc-400 hover:text-white transition-all duration-150 bg-white/5 hover:bg-white/10 hover:shadow-[0_0_12px_-2px_rgba(255,255,255,0.2)] motion-safe:active:scale-95 rounded-lg p-1.5 backdrop-blur-sm cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 print:hidden"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />

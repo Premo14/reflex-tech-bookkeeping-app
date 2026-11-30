@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { Badge } from "../ui/Badge";
@@ -11,7 +12,7 @@ interface InvoiceMatchPaymentModalProps {
   candidates: ScoredDepositCandidate[];
   isLoading: boolean;
   isMatching: boolean;
-  onConfirmMatch: (bankTransactionId: number) => void;
+  onConfirmMatch: (bankTransactionId: number, feeAmount?: number) => void;
   onPayCash: (invoice: Invoice) => void;
   onClose: () => void;
 }
@@ -25,7 +26,9 @@ export function InvoiceMatchPaymentModal({
   onPayCash,
   onClose,
 }: InvoiceMatchPaymentModalProps) {
+  const [feeStr, setFeeStr] = useState("0");
   if (!invoice) return null;
+  const parsedFee = Math.max(0, parseFloat(feeStr) || 0);
 
   return (
     <Modal
@@ -42,15 +45,30 @@ export function InvoiceMatchPaymentModal({
           </div>
           <div className="text-right">
             <span className="text-xs text-zinc-400">Invoice Total:</span>
-            <p className="font-bold font-mono tabular-nums text-amber-400 text-base">
+            <p className="font-bold font-mono tabular-nums text-emerald-400 text-base">
               {formatCurrency(invoice.totalAmount)}
             </p>
           </div>
         </div>
 
         <p className="text-xs text-zinc-400">
-          Select the incoming bank deposit that pays this invoice. Reflex will mark the invoice as PAID and automatically categorize the deposit to your revenue account.
+          Select the incoming bank deposit that pays this invoice. The app will mark the invoice paid and book the deposit to your revenue account.
         </p>
+
+        <div className="flex items-center justify-between gap-3 bg-white/5 border border-white/10 rounded-lg px-3 py-2">
+          <span className="text-xs text-zinc-300">
+            Optional Merchant Processing Fee Deducted (books to 5810):
+          </span>
+          <input
+            type="number"
+            step="0.01"
+            min="0"
+            aria-label="Merchant Fee Deducted"
+            value={feeStr}
+            onChange={(e) => setFeeStr(e.target.value)}
+            className="w-24 bg-zinc-950 border border-zinc-700 rounded px-2 py-1 text-right font-mono text-xs text-white"
+          />
+        </div>
 
         {isLoading ? (
           <div className="py-12 flex flex-col items-center justify-center text-zinc-400">
@@ -95,7 +113,7 @@ export function InvoiceMatchPaymentModal({
                     variant="primary"
                     size="sm"
                     glow
-                    onClick={() => onConfirmMatch(cand.transaction.id)}
+                    onClick={() => onConfirmMatch(cand.transaction.id, parsedFee > 0 ? parsedFee : undefined)}
                     isLoading={isMatching}
                     className="bg-emerald-500 hover:bg-emerald-400 text-black font-bold text-xs"
                   >

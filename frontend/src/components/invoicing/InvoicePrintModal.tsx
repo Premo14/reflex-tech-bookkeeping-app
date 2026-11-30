@@ -7,12 +7,20 @@ import { formatCents, formatCurrency, toCents } from "../../utils/formatCurrency
 interface InvoicePrintModalProps {
   invoice: Invoice | null;
   companyName: string;
+  companyIcon?: string;
+  companyEmail?: string;
+  companyPhone?: string;
+  companyAddress?: string;
   onClose: () => void;
 }
 
 export function InvoicePrintModal({
   invoice,
   companyName,
+  companyIcon = "",
+  companyEmail = "",
+  companyPhone = "",
+  companyAddress = "",
   onClose,
 }: InvoicePrintModalProps) {
   if (!invoice) return null;
@@ -72,17 +80,32 @@ export function InvoicePrintModal({
               </span>
             </div>
 
-            <div className="text-right text-xs text-zinc-600">
-              <p className="font-bold text-zinc-900">{displayCompany}</p>
-              <p>Reflex Bookkeeping Ledger</p>
-              <p className="mt-2 text-zinc-500">
-                Status: <span className="font-bold uppercase text-zinc-900">{invoice.status}</span>
-              </p>
+            <div className="text-right text-xs text-zinc-600 flex items-start gap-3 justify-end">
+              <div>
+                <p className="font-bold text-zinc-900">{displayCompany}</p>
+                {companyAddress && <p className="text-[11px]">{companyAddress}</p>}
+                {(companyEmail || companyPhone) && (
+                  <p className="text-[11px]">
+                    {[companyEmail, companyPhone].filter(Boolean).join(" · ")}
+                  </p>
+                )}
+                {!companyAddress && !companyEmail && !companyPhone && <p>Bookkeeping Ledger</p>}
+                <p className="mt-2 text-zinc-500">
+                  Status: <span className="font-bold uppercase text-zinc-900">{invoice.status}</span>
+                </p>
+              </div>
+              {companyIcon && (
+                <img
+                  src={companyIcon}
+                  alt={displayCompany}
+                  className="w-11 h-11 rounded-lg object-cover border border-zinc-200 shrink-0"
+                />
+              )}
             </div>
           </div>
 
           {/* Billed To & Dates */}
-          <div className="grid grid-cols-2 gap-6 text-xs text-zinc-700">
+          <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-4 sm:gap-6 text-xs text-zinc-700">
             <div>
               <span className="font-bold text-zinc-900 uppercase tracking-wider block mb-1">
                 Billed To:
@@ -94,7 +117,7 @@ export function InvoicePrintModal({
               )}
             </div>
 
-            <div className="text-right space-y-1">
+            <div className="sm:text-right print:text-right space-y-1">
               <div>
                 <span className="font-bold text-zinc-900">Issue Date: </span>
                 <span>{formatDate(invoice.issueDate)}</span>
@@ -145,7 +168,7 @@ export function InvoicePrintModal({
 
           {/* Totals */}
           <div className="flex justify-end text-xs">
-            <div className="w-64 space-y-1.5 border-t border-zinc-200 pt-3">
+            <div className="w-full sm:w-64 print:w-64 space-y-1.5 border-t border-zinc-200 pt-3">
               <div className="flex justify-between text-zinc-600">
                 <span>Subtotal:</span>
                 <span className="font-mono tabular-nums">{formatCurrency(invoice.subtotal)}</span>

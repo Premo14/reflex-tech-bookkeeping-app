@@ -257,10 +257,8 @@ func ScoreExpenseTxCandidate(ctx PairScoreContext) (int, string) {
 	tx := ctx.Transaction
 
 	// Guard against conflicting COA categories when both sides have been categorized.
-	if exp.ChartAccountID != nil && tx.CategoryAccountID != nil {
-		if *exp.ChartAccountID != *tx.CategoryAccountID {
-			return 0, ""
-		}
+	if ExpenseConflictsWithTxCategory(exp, tx.CategoryAccountID) {
+		return 0, ""
 	}
 
 	expAbsCents := exp.Amount.Abs().Cents
@@ -329,7 +327,7 @@ func ScoreExpenseTxCandidate(ctx PairScoreContext) (int, string) {
 		}
 	}
 
-	if exp.ChartAccountID != nil && tx.CategoryAccountID != nil && *exp.ChartAccountID == *tx.CategoryAccountID {
+	if ExpenseSharesCategoryWithTx(exp, tx.CategoryAccountID) {
 		score += 5
 		reasons = append(reasons, "Same category")
 	}
@@ -556,15 +554,23 @@ func FindTransactionMatchCandidates(
 		return []ScoredExpenseCandidate{}, []models.Expense{}
 	}
 
+	hasLineItemsTable := database.Migrator().HasTable(&models.ExpenseLineItem{})
+
 	var persisted []models.Expense
-	database.Joins("JOIN expense_bank_transactions ebt ON ebt.expense_id = expenses.id").
+	persistedQuery := database.Joins("JOIN expense_bank_transactions ebt ON ebt.expense_id = expenses.id").
 		Where("ebt.bank_transaction_id = ? AND ebt.status = ?", tx.ID, "suggested").
-		Preload("ChartAccount").Preload("Receipts").
-		Find(&persisted)
+		Preload("ChartAccount").Preload("Receipts")
+	if hasLineItemsTable {
+		persistedQuery = persistedQuery.Preload("LineItems").Preload("LineItems.ChartAccount")
+	}
+	persistedQuery.Find(&persisted)
 
 	openExpenseQuery := database.Model(&models.Expense{}).
 		Where("deleted_at IS NULL AND "+InBooksReviewSQL+" AND (allocation_status IS NULL OR allocation_status NOT IN ('BALANCED', 'OVER_ALLOCATED')) AND LOWER(COALESCE(tender, '')) NOT IN ('cash', 'cash / paper', 'cash/paper', 'currency', 'paper')").
 		Preload("ChartAccount").Preload("Receipts")
+	if hasLineItemsTable {
+		openExpenseQuery = openExpenseQuery.Preload("LineItems").Preload("LineItems.ChartAccount")
+	}
 
 	var pool []models.Expense
 	openExpenseQuery.Session(&gorm.Session{}).Order("timestamp DESC").Limit(150).Find(&pool)

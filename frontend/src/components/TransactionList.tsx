@@ -7,7 +7,6 @@ import { extractCleanVendor } from "../utils/vendorUtils";
 import { formatCurrency, toCents } from "../utils/formatCurrency";
 import { AllocationStatusBadge } from "./AllocationStatusBadge";
 import {
-  getAllocationProblemPriority,
   matchesAmountQuery,
   matchesLedgerFilter,
   normalizeAllocationStatus,
@@ -59,21 +58,6 @@ export default function TransactionList({
   });
 
   const sortedTransactions = [...filteredTransactions].sort((a, b) => {
-    const statusA = normalizeAllocationStatus(
-      a.allocationStatus,
-      a.linkStatus,
-      a.amount >= 0
-    );
-    const statusB = normalizeAllocationStatus(
-      b.allocationStatus,
-      b.linkStatus,
-      b.amount >= 0
-    );
-    const pDiff =
-      getAllocationProblemPriority(statusA, a.hasSuggestions, a.reviewStatus) -
-      getAllocationProblemPriority(statusB, b.hasSuggestions, b.reviewStatus);
-    if (pDiff !== 0) return pDiff;
-
     let cmp: number;
     if (sortField === "amount") {
       cmp = toCents(a.amount) - toCents(b.amount);
@@ -97,7 +81,7 @@ export default function TransactionList({
 
   return (
     <div className="space-y-3">
-      {sortedTransactions.map((tx, index) => {
+      {sortedTransactions.map((tx) => {
         const status = normalizeAllocationStatus(
           tx.allocationStatus,
           tx.linkStatus,
@@ -115,22 +99,26 @@ export default function TransactionList({
         }
 
         if (tx.chartAccount && tx.chartAccount.id) {
-          const suffix = tx.chartAccount.ofxAccountId
-            ? `(...${tx.chartAccount.ofxAccountId.slice(-4)})`
+          const rawLast4 = tx.chartAccount.ofxAccountId
+            ? tx.chartAccount.ofxAccountId.slice(-4)
             : "";
+          const hasNumericLast4 = /^\d{4}$/.test(rawLast4);
+          const nameAlreadyHasNumber = /\b\d{4}\b/.test(tx.chartAccount.name);
+          const suffix =
+            hasNumericLast4 && !nameAlreadyHasNumber ? `(...${rawLast4})` : "";
           const lastDigits =
             suffix && !tx.chartAccount.name.includes(suffix) ? ` ${suffix}` : "";
           detailItems.push({
             key: "account",
             node: (
               <span
-                className="flex items-center gap-1.5"
+                className="flex items-center gap-1.5 min-w-0 max-w-full"
                 title={`Bank/Source Account: ${tx.chartAccount.code} — ${tx.chartAccount.name}${lastDigits}${!tx.chartAccount.active ? " (Archived)" : ""}`}
               >
-                <span className="text-emerald-400 font-mono tracking-tight">
+                <span className="text-emerald-400 font-mono tracking-tight shrink-0">
                   {tx.chartAccount.code}
                 </span>
-                <span className="text-zinc-300 truncate max-w-[150px]">
+                <span className="text-zinc-300 truncate max-w-[130px] sm:max-w-[200px] xl:max-w-xs">
                   {tx.chartAccount.name}
                   {lastDigits}
                 </span>
@@ -168,6 +156,16 @@ export default function TransactionList({
               </span>
             ),
           });
+        } else if (tx.expenses && tx.expenses.some((e) => e.lineItems && e.lineItems.length > 0)) {
+          const totalLines = tx.expenses.reduce((sum, e) => sum + (e.lineItems?.length || 0), 0);
+          detailItems.push({
+            key: "inherited-lines",
+            node: (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-500/10 text-purple-300 border border-purple-500/20">
+                {totalLines} {totalLines === 1 ? "line item" : "line items"}
+              </span>
+            ),
+          });
         } else if (tx.category && tx.category.id) {
           detailItems.push({
             key: "category",
@@ -176,8 +174,8 @@ export default function TransactionList({
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-purple-500/10 text-purple-300 border border-purple-500/20"
                 title={`Category: ${tx.category.code} — ${tx.category.name}${!tx.category.active ? " (Archived)" : ""}`}
               >
-                <span className="font-mono text-purple-400">{tx.category.code}</span>
-                <span className="truncate max-w-[140px]">{tx.category.name}</span>
+                <span className="font-mono text-purple-400 shrink-0">{tx.category.code}</span>
+                <span className="truncate max-w-[125px] sm:max-w-[180px] xl:max-w-xs">{tx.category.name}</span>
                 {!tx.category.active && (
                   <Badge variant="danger" size="sm">
                     Archived
@@ -210,9 +208,7 @@ export default function TransactionList({
         return (
           <Card
             key={tx.id}
-            glowColor="emerald"
-            className="relative animate-card-cascade motion-reduce:animate-none flex-col items-stretch gap-2.5 p-3.5 group hover:border-emerald-500/35 motion-safe:hover:-translate-y-0.5"
-            style={{ animationDelay: `${Math.min(index, 10) * 45}ms` }}
+            className="relative flex-col items-stretch gap-2.5 p-3.5 group bg-[#0a0c10] border-white/[0.08] hover:border-white/20"
           >
             {/* Row 1: Dedicated Title (stretched focus/click target) with Amount */}
             <div className="flex items-start justify-between gap-3 w-full min-w-0">

@@ -1,11 +1,12 @@
 package db
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
-	"time"
 	"reflex-tech-bookkeeping-app-api/models"
+	"time"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -79,16 +80,40 @@ func InitSchemaAndSeed(database *gorm.DB) {
 	DB.AutoMigrate(
 		&models.ChartAccount{},
 		&models.AppSetting{},
+		&models.Vendor{},
+		&models.Customer{},
+		&models.CustomerRetainer{},
+		&models.CustomerRetainerApplication{},
 		&models.BankStatement{},
+		&models.StatementReconciliation{},
 		&models.BankTransaction{},
+		&models.BankTransactionSplit{},
 		&models.Invoice{},
+		&models.InvoiceLineItem{},
+		&models.InvoicePayment{},
 		&models.Expense{},
+		&models.ExpenseLineItem{},
+		&models.BillPayment{},
+		&models.BillPaymentAllocation{},
 		&models.Receipt{},
 		&models.ExpenseBankTransaction{},
+		&models.JournalEntry{},
+		&models.JournalLine{},
 		&models.PeriodAuditLog{},
 		&models.ItemAuditLog{},
+		&models.ActivityAuditLog{},
+		&models.DatabaseSnapshot{},
 		&models.BankRule{},
+		&models.AccrualSchedule{},
+		&models.AccrualPeriodLine{},
+		&models.FixedAsset{},
+		&models.FixedAssetDepreciationEntry{},
+		&models.LoanAccount{},
+		&models.LoanScheduleLine{},
 	)
+
+	// Ensure composite index on (chart_account_id, fit_id) exists alongside the fit_id unique index.
+	DB.Exec(`CREATE INDEX IF NOT EXISTS idx_bt_account_fitid ON bank_transactions(chart_account_id, fit_id)`)
 
 	// Drop legacy unique constraint on receipts.file_hash so shared receipts (allowDuplicate=true)
 	// and re-uploads of receipts from soft-deleted expenses do not fail with SQLSTATE 23505.
@@ -171,6 +196,8 @@ func InitSchemaAndSeed(database *gorm.DB) {
 	DB.Exec(`CREATE INDEX IF NOT EXISTS idx_bt_review_status_date ON bank_transactions(review_status, date)`)
 	DB.Exec(`CREATE INDEX IF NOT EXISTS idx_exp_review_status_time ON expenses(review_status, timestamp)`)
 	DB.Exec(`CREATE INDEX IF NOT EXISTS idx_bt_accounts ON bank_transactions(chart_account_id, category_account_id)`)
+	DB.Exec(`CREATE INDEX IF NOT EXISTS idx_activity_audit_created_cat ON activity_audit_logs(created_at DESC, category)`)
+	DB.Exec(`CREATE INDEX IF NOT EXISTS idx_db_snapshots_created ON database_snapshots(created_at DESC)`)
 	DB.Exec(`UPDATE chart_accounts SET code = '2030' WHERE code = '2035' AND LOWER(name) LIKE '%credit%'`)
 	DB.Exec(`UPDATE chart_accounts SET code = '3110' WHERE code = '3030' AND LOWER(name) LIKE '%draw%'`)
 	DB.Exec(`UPDATE chart_accounts SET code = '4110' WHERE code = '4020' AND (LOWER(name) LIKE '%service%' OR LOWER(name) LIKE '%fee%')`)
@@ -181,8 +208,8 @@ func InitSchemaAndSeed(database *gorm.DB) {
 
 	// Migration: ensure standard default accounts have is_default = true
 	defaultCodes := []string{
-		"1010", "1020", "1030", "1100", "1200", "1300",
-		"2010", "2020", "2030", "2100", "2510",
+		"1010", "1020", "1030", "1100", "1200", "1300", "1350",
+		"2010", "2020", "2030", "2100", "2150", "2510",
 		"3010", "3020", "3110",
 		"4010", "4090", "4110", "4210",
 		"5000", "5010", "5015", "5020", "5025", "5030", "5040", "5050", "5060", "5070", "5080", "5090", "5110", "5120", "5210", "5310", "5410", "5510", "5610", "5710", "5720", "5810", "5910",
@@ -310,4 +337,199 @@ func InitSchemaAndSeed(database *gorm.DB) {
 
 	// Seed default automated bank categorization rules
 	SeedDefaultBankRules()
+
+	// Idempotent migration from single-entry header fields into double-entry line items & payments
+	MigrateLegacyToDoubleEntry(DB)
+}
+
+// MigrateLegacyToDoubleEntry idempotently backfills normal_balance/sub_type on custom accounts,
+// migrates single-entry Expense rows into ExpenseLineItem rows, migrates Invoice.Items JSON and
+// Invoice.BankTransactionID into InvoiceLineItem and InvoicePayment rows, and backfills
+// ExpenseBankTransaction.AllocatedAmount.
+func MigrateLegacyToDoubleEntry(database *gorm.DB) {
+	if database == nil {
+		return
+	}
+
+	// 1. Backfill NormalBalance, IsContra, and SubType on any accounts missing them
+	var allAccounts []models.ChartAccount
+	if err := database.Find(&allAccounts).Error; err == nil {
+		for _, acc := range allAccounts {
+			isContra := acc.IsContra || models.InferIsContra(acc.Code)
+			normBal := models.InferNormalBalance(acc.Type, isContra)
+			subType := acc.SubType
+			if subType == "" {
+				subType = models.InferAccountSubType(acc.Code, acc.Type)
+			}
+			if acc.NormalBalance != normBal || acc.IsContra != isContra || acc.SubType != subType {
+				database.Model(&models.ChartAccount{}).Where("id = ?", acc.ID).Updates(map[string]interface{}{
+					"normal_balance": normBal,
+					"is_contra":      isContra,
+					"sub_type":       subType,
+				})
+			}
+		}
+	}
+
+	// 2. Migrate any Expense that does not yet have child ExpenseLineItem rows
+	var expensesWithoutLines []models.Expense
+	if err := database.
+		Where("NOT EXISTS (SELECT 1 FROM expense_line_items eli WHERE eli.expense_id = expenses.id)").
+		Find(&expensesWithoutLines).Error; err == nil && len(expensesWithoutLines) > 0 {
+
+		var ownerDrawAcc models.ChartAccount
+		hasOwnerDraw := database.Where("code = ?", "3110").First(&ownerDrawAcc).Error == nil
+
+		for _, exp := range expensesWithoutLines {
+			preTaxCents := exp.Amount.Cents - exp.TaxAmount.Cents - exp.TipAmount.Cents + exp.DiscountAmount.Cents
+			if preTaxCents < 0 {
+				preTaxCents = exp.Amount.Cents
+			}
+			desc := exp.Description
+			if desc == "" {
+				desc = exp.Vendor
+			}
+			if desc == "" {
+				desc = "Expense Item"
+			}
+			lineCatID := exp.ChartAccountID
+			isPersonal := exp.ExclusionReason == "PERSONAL"
+			if isPersonal && hasOwnerDraw {
+				lineCatID = &ownerDrawAcc.ID
+			}
+			li := models.ExpenseLineItem{
+				ExpenseID:         exp.ID,
+				LineOrder:         0,
+				Description:       desc,
+				Quantity:          1,
+				UnitPrice:         models.Money{Cents: preTaxCents},
+				Amount:            models.Money{Cents: preTaxCents},
+				IsPersonal:        isPersonal,
+				AllocatedDiscount: exp.DiscountAmount,
+				AllocatedTax:      exp.TaxAmount,
+				AllocatedTip:      exp.TipAmount,
+				TotalLineAmount:   exp.Amount,
+				ChartAccountID:    lineCatID,
+				InvoiceID:         exp.InvoiceID,
+			}
+			_ = database.Create(&li).Error
+
+			// Backfill Expense.Subtotal, PaymentStatus, AmountPaid if unset
+			updates := map[string]interface{}{}
+			if exp.Subtotal.Cents == 0 && preTaxCents > 0 {
+				updates["subtotal"] = models.Money{Cents: preTaxCents}
+			}
+			if exp.PaymentStatus == "" {
+				updates["payment_status"] = "PAID"
+			}
+			if exp.AmountPaid.Cents == 0 && exp.PaymentStatus != "UNPAID" {
+				updates["amount_paid"] = exp.Amount
+				updates["balance_due"] = models.Money{Cents: 0}
+			}
+			if len(updates) > 0 {
+				database.Model(&models.Expense{}).Where("id = ?", exp.ID).Updates(updates)
+			}
+		}
+	}
+
+	// 3. Migrate any Invoice that does not yet have child InvoiceLineItem rows
+	var invoicesWithoutLines []models.Invoice
+	if err := database.
+		Where("NOT EXISTS (SELECT 1 FROM invoice_line_items ili WHERE ili.invoice_id = invoices.id)").
+		Find(&invoicesWithoutLines).Error; err == nil && len(invoicesWithoutLines) > 0 {
+		for _, inv := range invoicesWithoutLines {
+			var parsed []models.InvoiceLineItem
+			if inv.Items != "" {
+				_ = json.Unmarshal([]byte(inv.Items), &parsed)
+			}
+			if len(parsed) == 0 && inv.Subtotal.Cents > 0 {
+				parsed = []models.InvoiceLineItem{{
+					Description: "Invoice Services",
+					Quantity:    1,
+					UnitPrice:   inv.Subtotal.Dollars(),
+					Amount:      inv.Subtotal,
+				}}
+			}
+			for idx, item := range parsed {
+				catID := item.ChartAccountID
+				if catID == nil {
+					catID = inv.CategoryAccountID
+				}
+				row := models.InvoiceLineItem{
+					InvoiceID:      inv.ID,
+					LineOrder:      idx,
+					Description:    item.Description,
+					Quantity:       item.Quantity,
+					UnitPrice:      item.UnitPrice,
+					Amount:         item.Amount,
+					IsTaxable:      true,
+					ChartAccountID: catID,
+				}
+				_ = database.Create(&row).Error
+			}
+		}
+	}
+
+	// 4. Migrate any Invoice with BankTransactionID or Paid status that lacks an InvoicePayment row
+	var invoicesWithoutPayments []models.Invoice
+	if err := database.
+		Where("(bank_transaction_id IS NOT NULL OR amount_paid > 0) AND NOT EXISTS (SELECT 1 FROM invoice_payments ip WHERE ip.invoice_id = invoices.id)").
+		Find(&invoicesWithoutPayments).Error; err == nil && len(invoicesWithoutPayments) > 0 {
+		for _, inv := range invoicesWithoutPayments {
+			paidDate := inv.IssueDate
+			if inv.PaidDate != nil {
+				paidDate = *inv.PaidDate
+			}
+			gross := inv.AmountPaid
+			if gross.Cents <= 0 {
+				gross = inv.TotalAmount
+			}
+			net := gross
+			var fee models.Money
+			var depAccID *uint
+			method := "BANK"
+			if inv.BankTransactionID != nil {
+				var bt models.BankTransaction
+				if err := database.First(&bt, *inv.BankTransactionID).Error; err == nil {
+					paidDate = bt.Date
+					depAccID = bt.ChartAccountID
+					if bt.Amount.Abs().Cents > 0 && bt.Amount.Abs().Cents < gross.Cents {
+						net = bt.Amount.Abs()
+						fee = models.Money{Cents: gross.Cents - net.Cents}
+					}
+				}
+			}
+			payment := models.InvoicePayment{
+				InvoiceID:         inv.ID,
+				BankTransactionID: inv.BankTransactionID,
+				DepositAccountID:  depAccID,
+				PaidDate:          paidDate,
+				GrossAmount:       gross,
+				FeeAmount:         fee,
+				NetDepositAmount:  net,
+				PaymentMethod:     method,
+			}
+			_ = database.Create(&payment).Error
+		}
+	}
+
+	// 5. Backfill AllocatedAmount on confirmed ExpenseBankTransaction links where AllocatedAmount == 0
+	var zeroLinks []models.ExpenseBankTransaction
+	if err := database.Where("status = 'confirmed' AND (allocated_amount IS NULL OR allocated_amount = 0)").Find(&zeroLinks).Error; err == nil && len(zeroLinks) > 0 {
+		for _, link := range zeroLinks {
+			var exp models.Expense
+			var bt models.BankTransaction
+			if err1 := database.First(&exp, link.ExpenseID).Error; err1 == nil {
+				if err2 := database.First(&bt, link.BankTransactionID).Error; err2 == nil {
+					alloc := exp.Amount.Abs()
+					if bt.Amount.Abs().Cents > 0 && bt.Amount.Abs().Cents < alloc.Cents {
+						alloc = bt.Amount.Abs()
+					}
+					database.Model(&models.ExpenseBankTransaction{}).
+						Where("expense_id = ? AND bank_transaction_id = ?", link.ExpenseID, link.BankTransactionID).
+						Update("allocated_amount", alloc)
+				}
+			}
+		}
+	}
 }

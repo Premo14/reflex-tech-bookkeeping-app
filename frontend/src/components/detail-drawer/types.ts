@@ -1,4 +1,4 @@
-import type { ChartAccount } from "../../types/models";
+import type { ChartAccount, ExpenseLineItem } from "../../types/models";
 import type { CreateAndLinkInput } from "../../services/api";
 import type { ManualExpenseFormState } from "../CreateExpenseForm";
 import type { ManualTransactionFormState } from "../CreateTransactionForm";
@@ -83,10 +83,15 @@ export interface ExpenseEditFormState {
   description: string;
   amount: number;
   taxAmount: number;
+  tipAmount?: number;
+  discountAmount?: number;
+  paymentStatus?: string;
+  dueDate?: string;
   currencyCode: string;
   tender: string;
   notes: string;
   chartAccountId: number | string;
+  lineItems?: ExpenseLineItem[];
 }
 
 export interface TxEditFormState {

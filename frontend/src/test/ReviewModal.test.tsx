@@ -422,13 +422,6 @@ describe("ReviewModal", () => {
     expect(screen.getByTestId("mock-detail-drawer")).toHaveTextContent("Drawer transaction:1");
     await user.click(screen.getByRole("button", { name: "Close Drawer" }));
 
-    // Batch categorize via searchable Select
-    await user.click(screen.getByRole("button", { name: /Bulk category/i }));
-    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: /5010.*Software/ }));
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    expect(mockedApi.batchCategorizeItems).toHaveBeenCalledWith([1], [], 50, []);
-    expect(await screen.findByRole("status")).toHaveTextContent("Categorized 1 item");
-
     // Allow Selected -> modal confirmation
     await user.click(screen.getByRole("button", { name: /Allow Selected \(1\)/i }));
     expect(screen.getByText("2025-02-28")).toBeInTheDocument();
@@ -629,12 +622,6 @@ describe("ReviewModal", () => {
     await user.click(pageSelectAll);
     expect(screen.getByText(/2 selected/i)).toBeInTheDocument();
 
-    mockedApi.batchCategorizeItems.mockRejectedValue(new Error("Bulk cat error"));
-    await user.click(screen.getByRole("button", { name: /Bulk category/i }));
-    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: /5010/ }));
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Bulk cat error");
-
     mockedApi.deleteItemsBulk.mockRejectedValue(new Error("Soft delete error"));
     await user.click(screen.getByRole("button", { name: /Delete Selected/i }));
     const deleteDialog = screen.getByRole("dialog", { name: /Move Items to Deleted Items/i });
@@ -737,16 +724,44 @@ describe("ReviewModal", () => {
     expect(screen.getByTestId("mock-detail-drawer")).toHaveTextContent("Drawer invoice:101");
     await user.click(screen.getByRole("button", { name: "Close Drawer" }));
 
-    // Bulk categorize invoice
-    await user.click(screen.getByRole("button", { name: /Bulk category/i }));
-    await user.click(within(screen.getByRole("listbox")).getByRole("option", { name: /5010.*Software/ }));
-    await user.click(screen.getByRole("button", { name: "Apply" }));
-    expect(mockedApi.batchCategorizeItems).toHaveBeenCalledWith([], [], 50, [101]);
-
     // Soft delete invoice
     await user.click(screen.getByRole("button", { name: /Delete Selected \(1\)/i }));
     const deleteDialog = screen.getByRole("dialog", { name: /Move Items to Deleted Items/i });
     await user.click(within(deleteDialog).getByRole("button", { name: /Delete Selected/i }));
     expect(mockedApi.deleteItemsBulk).toHaveBeenCalledWith([{ type: "invoice", id: 101 }]);
+  });
+
+  it("resets drawerConfig when closed and reopened so modal never stays suspended/blank", async () => {
+    const user = userEvent.setup();
+    mockedApi.getReviewQueue.mockResolvedValue({
+      status: "ok",
+      booksClosedDate: "2025-03-01",
+      transactions: [makeTx({ id: 55, description: "Adobe Creative Cloud", date: "2025-02-20" })],
+      expenses: [],
+    });
+
+    const onClose = vi.fn();
+    const refreshData = vi.fn();
+    const { rerender } = render(
+      <ReviewModal isOpen onClose={onClose} statusType="PENDING" refreshData={refreshData} />
+    );
+
+    await waitFor(() => expect(screen.getByText("Adobe Creative Cloud")).toBeInTheDocument());
+
+    // Open item in DetailDrawer -> ReviewModal becomes suspended
+    await user.click(screen.getByText("Adobe Creative Cloud"));
+    expect(screen.getByTestId("mock-detail-drawer")).toHaveTextContent("Drawer transaction:55");
+    const reviewDialog = screen.getByRole("dialog", { hidden: true, name: /Action Required/i });
+    expect(reviewDialog.parentElement).toHaveClass("invisible", "pointer-events-none");
+
+    // Simulate closing the modal while drawer was open, then reopening
+    rerender(<ReviewModal isOpen={false} onClose={onClose} statusType="PENDING" refreshData={refreshData} />);
+    rerender(<ReviewModal isOpen onClose={onClose} statusType="PENDING" refreshData={refreshData} />);
+
+    await waitFor(() => expect(screen.getByText("Adobe Creative Cloud")).toBeInTheDocument());
+    expect(screen.queryByTestId("mock-detail-drawer")).not.toBeInTheDocument();
+    const reopenedDialog = screen.getByRole("dialog", { name: /Action Required/i });
+    expect(reopenedDialog.parentElement).not.toHaveClass("invisible");
+    expect(reopenedDialog.parentElement).not.toHaveClass("pointer-events-none");
   });
 });

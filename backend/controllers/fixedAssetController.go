@@ -1,0 +1,305 @@
+package controllers
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"reflex-tech-bookkeeping-app-api/db"
+	"reflex-tech-bookkeeping-app-api/events"
+	"reflex-tech-bookkeeping-app-api/models"
+	"reflex-tech-bookkeeping-app-api/utils"
+
+	"github.com/gofiber/fiber/v3"
+	"gorm.io/gorm"
+)
+
+// GetFixedAssets lists all fixed assets along with Book/Tax depreciation entries and aggregate Form 4562 totals.
+func GetFixedAssets(c fiber.Ctx) error {
+	var assets []models.FixedAsset
+	if err := db.DB.Preload("AssetAccount").Preload("AccumDeprAccount").Preload("DeprExpenseAccount").
+		Preload("DepreciationEntries", func(db *gorm.DB) *gorm.DB {
+			return db.Order("period_end_date ASC, id ASC")
+		}).
+		Order("placed_in_service_date DESC, id DESC").
+		Find(&assets).Error; err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	var totalCostCents, totalBookAccumCents, totalTaxAccumCents int64
+	for _, a := range assets {
+		if a.Status != "DISPOSED" {
+			totalCostCents += a.CostBasis.Cents
+			totalBookAccumCents += a.AccumulatedBookDepr.Cents
+			totalTaxAccumCents += a.AccumulatedTaxDepr.Cents
+		}
+	}
+
+	return c.JSON(fiber.Map{
+		"assets": assets,
+		"summary": fiber.Map{
+			"totalCostBasis":      models.Money{Cents: totalCostCents},
+			"accumulatedBookDepr": models.Money{Cents: totalBookAccumCents},
+			"accumulatedTaxDepr":  models.Money{Cents: totalTaxAccumCents},
+			"netBookValue":        models.Money{Cents: totalCostCents - totalBookAccumCents},
+		},
+	})
+}
+
+// CreateFixedAsset registers a capital asset in the Fixed Asset Register (optionally capitalizing from an expense).
+func CreateFixedAsset(c fiber.Ctx) error {
+	var req struct {
+		AssetCode             string       `json:"assetCode"`
+		Name                  string       `json:"name"`
+		AssetClass            string       `json:"assetClass"`
+		SourceExpenseID       *uint        `json:"sourceExpenseId"`
+		PurchaseDate          string       `json:"purchaseDate"`
+		PlacedInServiceDate   string       `json:"placedInServiceDate"`
+		CostBasis             models.Money `json:"costBasis"`
+		SalvageValue          models.Money `json:"salvageValue"`
+		BookMethod            string       `json:"bookMethod"`
+		BookUsefulLifeMonths  int          `json:"bookUsefulLifeMonths"`
+		TaxMethod             string       `json:"taxMethod"`
+		Section179Amount      models.Money `json:"section179Amount"`
+		BonusDeprPct          float64      `json:"bonusDeprPct"`
+		AssetAccountID        uint         `json:"assetAccountId"`
+		AccumDeprAccountID    uint         `json:"accumDeprAccountId"`
+		DeprExpenseAccountID  uint         `json:"deprExpenseAccountId"`
+		CapitalizeFromExpense bool         `json:"capitalizeFromExpense"`
+		SourceExpenseAccID    uint         `json:"sourceExpenseAccountId"`
+		Notes                 string       `json:"notes"`
+	}
+	if err := c.Bind().Body(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid JSON body"})
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || req.CostBasis.Cents <= 0 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "name and positive costBasis are required"})
+	}
+
+	purchDate := time.Now().UTC()
+	if strings.TrimSpace(req.PurchaseDate) != "" {
+		p, err := parseDateFlexible(req.PurchaseDate)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid purchaseDate"})
+		}
+		purchDate = p
+	}
+	pisDate := purchDate
+	if strings.TrimSpace(req.PlacedInServiceDate) != "" {
+		p, err := parseDateFlexible(req.PlacedInServiceDate)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid placedInServiceDate"})
+		}
+		pisDate = p
+	}
+	if utils.IsDateInClosedPeriod(purchDate) {
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "Cannot register fixed asset in a closed accounting period"})
+	}
+
+	sys := utils.LoadSystemAccountIDs(db.DB)
+	assetAccID := req.AssetAccountID
+	if assetAccID == 0 {
+		if acc, ok := sys.ByCode["1300"]; ok {
+			assetAccID = acc.ID
+		}
+	}
+	accumAccID := req.AccumDeprAccountID
+	if accumAccID == 0 {
+		if acc, ok := sys.ByCode["1350"]; ok {
+			accumAccID = acc.ID
+		}
+	}
+	deprExpID := req.DeprExpenseAccountID
+	if deprExpID == 0 {
+		if acc, ok := sys.ByCode["5720"]; ok {
+			deprExpID = acc.ID
+		}
+	}
+	if assetAccID == 0 || accumAccID == 0 || deprExpID == 0 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Missing 1300/1350/5720 Fixed Asset GL accounts"})
+	}
+
+	usefulMonths := req.BookUsefulLifeMonths
+	if usefulMonths <= 0 {
+		usefulMonths = 60
+	}
+	bookMethod := strings.ToUpper(strings.TrimSpace(req.BookMethod))
+	if bookMethod != "DOUBLE_DECLINING" {
+		bookMethod = "STRAIGHT_LINE"
+	}
+	taxMethod := strings.ToUpper(strings.TrimSpace(req.TaxMethod))
+	if taxMethod == "" {
+		taxMethod = "MACRS_5YR"
+	}
+	assetClass := strings.ToUpper(strings.TrimSpace(req.AssetClass))
+	if assetClass == "" {
+		assetClass = "EQUIPMENT"
+	}
+	code := strings.TrimSpace(req.AssetCode)
+	if code == "" {
+		var count int64
+		db.DB.Model(&models.FixedAsset{}).Count(&count)
+		code = fmt.Sprintf("FA-%04d", count+1)
+	}
+
+	var asset models.FixedAsset
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		asset = models.FixedAsset{
+			AssetCode:            code,
+			Name:                 req.Name,
+			AssetClass:           assetClass,
+			SourceExpenseID:      req.SourceExpenseID,
+			PurchaseDate:         purchDate,
+			PlacedInServiceDate:  pisDate,
+			CostBasis:            req.CostBasis.Abs(),
+			SalvageValue:         req.SalvageValue.Abs(),
+			BookMethod:           bookMethod,
+			BookUsefulLifeMonths: usefulMonths,
+			TaxMethod:            taxMethod,
+			Section179Amount:     req.Section179Amount.Abs(),
+			BonusDeprPct:         req.BonusDeprPct,
+			AssetAccountID:       assetAccID,
+			AccumDeprAccountID:   accumAccID,
+			DeprExpenseAccountID: deprExpID,
+			Status:               "ACTIVE",
+			Notes:                strings.TrimSpace(req.Notes),
+		}
+		if err := tx.Create(&asset).Error; err != nil {
+			return err
+		}
+
+		if req.CapitalizeFromExpense {
+			creditAccID := req.SourceExpenseAccID
+			if creditAccID == 0 && req.SourceExpenseID != nil && *req.SourceExpenseID > 0 {
+				var srcExp models.Expense
+				if err := tx.Preload("LineItems").First(&srcExp, *req.SourceExpenseID).Error; err == nil {
+					if srcExp.ChartAccountID != nil {
+						creditAccID = *srcExp.ChartAccountID
+					} else if len(srcExp.LineItems) > 0 && srcExp.LineItems[0].ChartAccountID != nil {
+						creditAccID = *srcExp.LineItems[0].ChartAccountID
+					}
+				}
+			}
+			if creditAccID == 0 {
+				creditAccID = sys.CheckingID
+			}
+			if creditAccID != assetAccID && creditAccID > 0 {
+				aid := asset.ID
+				je := models.JournalEntry{
+					EntryNumber: fmt.Sprintf("JE-CAPEX-%d", asset.ID),
+					EntryDate:   purchDate,
+					Memo:        fmt.Sprintf("Capitalize Fixed Asset — %s (%s)", asset.Name, asset.AssetCode),
+					SourceType:  "DEPRECIATION",
+					SourceID:    &aid,
+					BasisScope:  "ACCRUAL_ONLY",
+					IsAdjusting: true,
+					Status:      "POSTED",
+					Lines: []models.JournalLine{
+						{
+							LineOrder:      0,
+							ChartAccountID: assetAccID,
+							Debit:          asset.CostBasis,
+							Description:    fmt.Sprintf("Capitalize %s", asset.Name),
+						},
+						{
+							LineOrder:      1,
+							ChartAccountID: creditAccID,
+							Credit:         asset.CostBasis,
+							Description:    fmt.Sprintf("Reclassify Purchase to Fixed Asset — %s", asset.Name),
+						},
+					},
+				}
+				if err := tx.Create(&je).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	_ = db.DB.Preload("AssetAccount").Preload("AccumDeprAccount").Preload("DeprExpenseAccount").First(&asset, asset.ID)
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	return c.Status(http.StatusCreated).JSON(fiber.Map{"asset": asset})
+}
+
+// PostMonthlyAssetDepreciation posts Book & Tax monthly depreciation up through throughDate.
+func PostMonthlyAssetDepreciation(c fiber.Ctx) error {
+	throughStr := strings.TrimSpace(c.Query("throughDate"))
+	var req struct {
+		ThroughDate string `json:"throughDate"`
+	}
+	_ = c.Bind().Body(&req)
+	if throughStr == "" {
+		throughStr = strings.TrimSpace(req.ThroughDate)
+	}
+	throughDate := time.Now().UTC()
+	if throughStr != "" {
+		parsed, err := parseDateFlexible(throughStr)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid throughDate"})
+		}
+		throughDate = parsed
+	}
+	if utils.IsDateInClosedPeriod(throughDate) {
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "Cannot post depreciation in a closed accounting period"})
+	}
+
+	count, bookCents, taxCents, err := utils.PostMonthlyDepreciation(db.DB, throughDate)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	events.Broadcast("TRANSACTIONS_UPDATED", nil)
+	return c.JSON(fiber.Map{
+		"status":         "success",
+		"throughDate":    throughDate.Format("2006-01-02"),
+		"entriesPosted":  count,
+		"totalBookDepr":  models.Money{Cents: bookCents},
+		"totalTaxDepr":   models.Money{Cents: taxCents},
+	})
+}
+
+// DisposeFixedAssetHandler disposes/retires a fixed asset and posts gain/loss JE.
+func DisposeFixedAssetHandler(c fiber.Ctx) error {
+	id := c.Params("id")
+	var req struct {
+		DisposalDate     string       `json:"disposalDate"`
+		Proceeds         models.Money `json:"proceeds"`
+		DepositAccountID uint         `json:"depositAccountId"`
+	}
+	if err := c.Bind().Body(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid JSON body"})
+	}
+	disposalDate := time.Now().UTC()
+	if strings.TrimSpace(req.DisposalDate) != "" {
+		parsed, err := parseDateFlexible(req.DisposalDate)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid disposalDate"})
+		}
+		disposalDate = parsed
+	}
+
+	var existing models.FixedAsset
+	if err := db.DB.First(&existing, id).Error; err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Fixed asset not found"})
+	}
+
+	updated, err := utils.DisposeFixedAsset(db.DB, existing.ID, disposalDate, req.Proceeds, req.DepositAccountID)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "CLOSED_PERIOD") {
+			status = http.StatusForbidden
+		}
+		return c.Status(status).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	_ = db.DB.Preload("AssetAccount").Preload("AccumDeprAccount").Preload("DeprExpenseAccount").First(updated, updated.ID)
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	return c.JSON(fiber.Map{"status": "success", "asset": updated})
+}

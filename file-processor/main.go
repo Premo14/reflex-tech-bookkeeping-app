@@ -274,8 +274,8 @@ func defaultOllamaOptions() map[string]any {
 		"seed":           42,
 		"repeat_penalty": 1.15,
 		"num_ctx":        8192,
-		"num_predict":    1200, // room for line items without allowing runaway repetition loops
-		"num_thread":  inferenceThreads(),
+		"num_predict":    3072, // room for long itemized receipts without allowing runaway repetition loops
+		"num_thread":     inferenceThreads(),
 	}
 }
 
@@ -698,10 +698,18 @@ func runFocusedPass2(sourceImagePath string, mismatchHint string) (AIReceiptExtr
 }
 
 // classifyReceiptCategory runs a fast, text-only classification pass using the already-loaded
-// model to decide whether all purchased items unambiguously belong to one COA account (or "").
+// model to classify individual purchased line items and decide whether all purchased items
+// unambiguously belong to one COA account (or "").
 func classifyReceiptCategory(vendor string, items []ReceiptLineItem, categories []CategoryItem) (string, error) {
 	opts := defaultOllamaOptions()
-	opts["num_predict"] = 160
+	numPred := 256 + len(items)*64
+	if numPred < 512 {
+		numPred = 512
+	}
+	if numPred > 4096 {
+		numPred = 4096
+	}
+	opts["num_predict"] = numPred
 	resp, err := callOllama(OllamaRequest{
 		Model:   visionModel(),
 		Prompt:  BuildCategoryClassifyPrompt(vendor, items, categories),
@@ -713,12 +721,45 @@ func classifyReceiptCategory(vendor string, items []ReceiptLineItem, categories 
 		return "", err
 	}
 	var out struct {
-		Reason       string `json:"reason"`
-		CategoryCode string `json:"categoryCode"`
+		Reason         string `json:"reason"`
+		CategoryCode   string `json:"categoryCode"`
+		LineCategories []struct {
+			Index        int    `json:"index"`
+			CategoryCode string `json:"categoryCode"`
+			IsPersonal   bool   `json:"isPersonal"`
+		} `json:"lineCategories"`
 	}
 	if err := json.Unmarshal([]byte(CleanAIJSON(resp)), &out); err != nil {
 		return "", err
 	}
+
+	// Apply per-line classifications back onto the purchased items slice in-place
+	if len(out.LineCategories) > 0 {
+		purchasedIdx := 0
+		byIdx := make(map[int]struct {
+			code       string
+			isPersonal bool
+		}, len(out.LineCategories))
+		for _, lc := range out.LineCategories {
+			byIdx[lc.Index] = struct {
+				code       string
+				isPersonal bool
+			}{code: strings.TrimSpace(lc.CategoryCode), isPersonal: lc.IsPersonal}
+		}
+		for i := range items {
+			if isAdjustmentLine(items[i]) {
+				continue
+			}
+			if mapped, ok := byIdx[purchasedIdx]; ok {
+				if !isUnknownItemLabel(items[i].Name) {
+					items[i].CategoryCode = mapped.code
+					items[i].IsPersonal = mapped.isPersonal
+				}
+			}
+			purchasedIdx++
+		}
+	}
+
 	return strings.TrimSpace(out.CategoryCode), nil
 }
 

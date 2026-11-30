@@ -240,7 +240,7 @@ export default function SplitExpenseModal({
                     : "bg-zinc-950/80 border-zinc-800 hover:border-white/15"
                 }`}
               >
-                <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2 border-b border-white/5">
                   <div className="flex items-center gap-2">
                     <span className="font-bold text-xs text-white">
                       Line #{idx + 1}

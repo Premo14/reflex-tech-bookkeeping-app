@@ -40,7 +40,10 @@ func GetTransactions(c fiber.Ctx) error {
 	if accountId != "" {
 		if parsedID, err := strconv.ParseUint(accountId, 10, 32); err == nil {
 			accountIDs := GetAccountAndDescendantIDs(uint(parsedID))
-			query = query.Where("chart_account_id IN ? OR category_account_id IN ?", accountIDs, accountIDs)
+			query = query.Where(
+				"chart_account_id IN ? OR category_account_id IN ? OR EXISTS (SELECT 1 FROM bank_transaction_splits bts WHERE bts.bank_transaction_id = bank_transactions.id AND bts.chart_account_id IN ?) OR EXISTS (SELECT 1 FROM expense_bank_transactions ebt JOIN expense_line_items eli ON eli.expense_id = ebt.expense_id WHERE ebt.bank_transaction_id = bank_transactions.id AND ebt.status = 'confirmed' AND eli.chart_account_id IN ?)",
+				accountIDs, accountIDs, accountIDs, accountIDs,
+			)
 		} else {
 			query = query.Where("chart_account_id = ? OR category_account_id = ?", accountId, accountId)
 		}
@@ -50,9 +53,10 @@ func GetTransactions(c fiber.Ctx) error {
 	if search != "" {
 		lowerSearch := "%" + strings.ToLower(search) + "%"
 		if val, err := strconv.ParseFloat(strings.TrimPrefix(search, "$"), 64); err == nil {
-			query = query.Where("description LIKE ? OR notes LIKE ? OR fit_id LIKE ? OR ABS(amount) = ?", lowerSearch, lowerSearch, lowerSearch, math.Abs(val))
+			absVal := math.Abs(val)
+			query = query.Where("LOWER(description) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(fit_id) LIKE ? OR ABS(ABS(amount) - ?) < 0.005", lowerSearch, lowerSearch, lowerSearch, absVal)
 		} else {
-			query = query.Where("description LIKE ? OR notes LIKE ? OR fit_id LIKE ?", lowerSearch, lowerSearch, lowerSearch)
+			query = query.Where("LOWER(description) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(fit_id) LIKE ?", lowerSearch, lowerSearch, lowerSearch)
 		}
 	}
 
@@ -115,9 +119,30 @@ func GetTransactions(c fiber.Ctx) error {
 		orderClause = "date ASC"
 	}
 
-	query.Order(orderClause).Preload("Expenses", func(db *gorm.DB) *gorm.DB {
-		return db.Where("expenses.id IN (SELECT expense_id FROM expense_bank_transactions WHERE status = ?)", "confirmed")
-	}).Preload("Expenses.Receipts").Preload("ChartAccount").Preload("Category").Offset(offset).Limit(limit).Find(&txs)
+	query.Order(orderClause).
+		Preload("DirectSplits", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("DirectSplits.ChartAccount").
+		Preload("Expenses", func(db *gorm.DB) *gorm.DB {
+			return db.Where("expenses.id IN (SELECT expense_id FROM expense_bank_transactions WHERE status = ?)", "confirmed")
+		}).
+		Preload("Expenses.Receipts").
+		Preload("Expenses.ChartAccount").
+		Preload("Expenses.LineItems", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("Expenses.LineItems.ChartAccount").
+		Preload("ChartAccount").
+		Preload("Category").
+		Offset(offset).Limit(limit).Find(&txs)
+
+	sys := utils.LoadSystemAccountIDs(db.DB)
+	for i := range txs {
+		inherited, unalloc := utils.ResolveInheritedLineItemsForTransaction(db.DB, &txs[i], txs[i].Expenses, sys)
+		txs[i].InheritedLineItems = inherited
+		txs[i].UnallocatedAmount = unalloc
+	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status":       "success",
@@ -137,20 +162,51 @@ func GetTransaction(c fiber.Ctx) error {
 	id := c.Params("id")
 	var tx models.BankTransaction
 
-	if err := db.DB.Preload("ChartAccount").Preload("Category").First(&tx, "id = ?", id).Error; err != nil {
+	if err := db.DB.
+		Preload("ChartAccount").
+		Preload("Category").
+		Preload("DirectSplits", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("DirectSplits.ChartAccount").
+		First(&tx, "id = ?", id).Error; err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Transaction not found"})
 	}
 
-	// Load confirmed expenses with their physical receipt files.
+	// Load confirmed expenses with their physical receipt files and child LineItems.
 	var confirmedExpenses []models.Expense
 	db.DB.Joins("JOIN expense_bank_transactions ebt ON ebt.expense_id = expenses.id").
 		Where("ebt.bank_transaction_id = ? AND ebt.status = ?", tx.ID, "confirmed").
-		Preload("Receipts").Preload("ChartAccount").Preload("BankTransactions", func(db *gorm.DB) *gorm.DB {
+		Preload("Receipts").
+		Preload("ChartAccount").
+		Preload("LineItems", func(gdb *gorm.DB) *gorm.DB {
+			return gdb.Order("line_order ASC, id ASC")
+		}).
+		Preload("LineItems.ChartAccount").
+		Preload("BankTransactions", func(db *gorm.DB) *gorm.DB {
 			return db.Where("bank_transactions.id IN (SELECT bank_transaction_id FROM expense_bank_transactions WHERE status = ?)", "confirmed").
 				Order("bank_transactions.date ASC, bank_transactions.id ASC")
 		}).Preload("BankTransactions.ChartAccount").Preload("BankTransactions.Category").
 		Order("expenses.timestamp ASC, expenses.id ASC").
 		Find(&confirmedExpenses)
+
+	sys := utils.LoadSystemAccountIDs(db.DB)
+	for i := range confirmedExpenses {
+		if len(confirmedExpenses[i].LineItems) == 0 {
+			utils.RecalculateExpenseLineAllocations(&confirmedExpenses[i], sys.OwnerDrawID)
+		}
+	}
+	inherited, unalloc := utils.ResolveInheritedLineItemsForTransaction(db.DB, &tx, confirmedExpenses, sys)
+	tx.InheritedLineItems = inherited
+	tx.UnallocatedAmount = unalloc
+
+	// Attach General Ledger JournalEntries for DetailDrawer inspector
+	db.DB.Preload("Lines", func(gdb *gorm.DB) *gorm.DB {
+		return gdb.Order("line_order ASC, id ASC")
+	}).Preload("Lines.ChartAccount").
+		Where("(source_type IN ('BANK_TRANSACTION', 'TRANSFER', 'BILL_PAYMENT') AND source_id = ?) OR (source_type = 'INVOICE_PAYMENT' AND source_id IN (SELECT id FROM invoice_payments WHERE bank_transaction_id = ?))", tx.ID, tx.ID).
+		Order("entry_date DESC, id DESC").
+		Find(&tx.JournalEntries)
 
 	// Load ranked suggested expenses (persisted reconciler guesses + scored open candidates).
 	suggestedExpenseCandidates, suggestedExpenses := utils.FindTransactionMatchCandidates(db.DB, tx, confirmedExpenses)
@@ -305,6 +361,7 @@ func CreateTransaction(c fiber.Ctx) error {
 	tx := models.BankTransaction{
 		Date:              txTime,
 		Description:       input.Description,
+		RawDescription:    input.Description,
 		Amount:            input.Amount,
 		TransactionType:   input.TransactionType,
 		ChartAccountID:    input.ChartAccountID,
@@ -318,21 +375,33 @@ func CreateTransaction(c fiber.Ctx) error {
 		// BankStatementID left nil — manual entries don't belong to an imported statement.
 	}
 
-	// Auto-evaluate bank rules if category is unassigned
-	if tx.CategoryAccountID == nil {
-		utils.ApplyBankRulesToTransaction(&tx, db.DB)
+	// Evaluate bank rules (preserving explicit user category if already supplied)
+	explicitCat := tx.CategoryAccountID
+	utils.ApplyBankRulesToTransaction(&tx, db.DB)
+	if explicitCat != nil {
+		tx.CategoryAccountID = explicitCat
+		tx.DirectSplits = nil
 	}
 
 	if err := db.DB.Create(&tx).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to create transaction"})
 	}
 
+	_ = utils.SyncBankTransactionJournalEntry(db.DB, tx.ID)
 	utils.RunReconciliation()
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"status": "success", "transaction": tx})
 }
 
-// UpdateTransaction allows updating fields on a transaction.
+type BankTransactionSplitInput struct {
+	Description    string       `json:"description"`
+	Amount         models.Money `json:"amount"`
+	IsPersonal     bool         `json:"isPersonal"`
+	ChartAccountID *uint        `json:"chartAccountId"`
+	Notes          string       `json:"notes"`
+}
+
+// UpdateTransaction allows updating fields on a transaction, including direct multi-line splits and transfer pairing.
 func UpdateTransaction(c fiber.Ctx) error {
 	if db.DB == nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
@@ -351,17 +420,28 @@ func UpdateTransaction(c fiber.Ctx) error {
 	}
 
 	type updateInput struct {
-		Date              *string  `json:"date"`
-		Description       *string  `json:"description"`
-		Amount            *models.Money   `json:"amount"`
-		ChartAccountID    *uint    `json:"chartAccountId"`
-		CategoryAccountID *uint    `json:"categoryAccountId"`
-		Notes             *string  `json:"notes"`
+		Date                *string                     `json:"date"`
+		Description         *string                     `json:"description"`
+		Amount              *models.Money               `json:"amount"`
+		ChartAccountID      *uint                       `json:"chartAccountId"`
+		CategoryAccountID   *uint                       `json:"categoryAccountId"`
+		PairedTransactionID *uint                       `json:"pairedTransactionId"`
+		ClearedStatus       *string                     `json:"clearedStatus"`
+		DirectSplits        []BankTransactionSplitInput `json:"directSplits"`
+		Notes               *string                     `json:"notes"`
 	}
 
 	var input updateInput
 	if err := c.Bind().JSON(&input); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid input"})
+	}
+
+	if strings.EqualFold(tx.ClearedStatus, "RECONCILED") {
+		if input.Amount != nil || input.Date != nil || input.ChartAccountID != nil || input.CategoryAccountID != nil || len(input.DirectSplits) > 0 || input.PairedTransactionID != nil || (input.ClearedStatus != nil && !strings.EqualFold(*input.ClearedStatus, "RECONCILED")) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Transaction is formally reconciled to a statement. Reopen the statement reconciliation to modify accounting fields.",
+			})
+		}
 	}
 
 	updates := map[string]interface{}{}
@@ -370,6 +450,19 @@ func UpdateTransaction(c fiber.Ctx) error {
 	}
 	if input.Notes != nil {
 		updates["notes"] = *input.Notes
+	}
+	if input.ClearedStatus != nil {
+		cs := strings.ToUpper(strings.TrimSpace(*input.ClearedStatus))
+		if cs == "UNRECONCILED" || cs == "CLEARED" || cs == "RECONCILED" {
+			updates["cleared_status"] = cs
+		}
+	}
+	if input.PairedTransactionID != nil {
+		if *input.PairedTransactionID == 0 {
+			updates["paired_transaction_id"] = nil
+		} else {
+			updates["paired_transaction_id"] = input.PairedTransactionID
+		}
 	}
 
 	// For imported transactions, prevent tampering with statement data (amount, date, source account)
@@ -458,8 +551,42 @@ func UpdateTransaction(c fiber.Ctx) error {
 
 	db.DB.Model(&tx).Updates(updates)
 
+	if len(input.DirectSplits) > 0 {
+		db.DB.Where("bank_transaction_id = ?", tx.ID).Delete(&models.BankTransactionSplit{})
+		for idx, sp := range input.DirectSplits {
+			if sp.Amount.Abs().Cents == 0 {
+				continue
+			}
+			catID := sp.ChartAccountID
+			if catID != nil && *catID == 0 {
+				catID = nil
+			}
+			if catID != nil {
+				var catAcc models.ChartAccount
+				if err := db.DB.First(&catAcc, *catID).Error; err != nil {
+					return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("Split line %d account not found", idx+1)})
+				}
+				if err := ValidateTransactionCategory(&catAcc); err != nil {
+					return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("Split line %d: %s", idx+1, err.Error())})
+				}
+			}
+			row := models.BankTransactionSplit{
+				BankTransactionID: tx.ID,
+				LineOrder:         idx,
+				Description:       strings.TrimSpace(sp.Description),
+				Amount:            sp.Amount.Abs(),
+				IsPersonal:        sp.IsPersonal,
+				ChartAccountID:    catID,
+				Notes:             strings.TrimSpace(sp.Notes),
+			}
+			db.DB.Create(&row)
+		}
+	}
+
+	_ = utils.SyncBankTransactionJournalEntry(db.DB, tx.ID)
 	utils.RunReconciliation()
 
+	_ = db.DB.Preload("ChartAccount").Preload("Category").Preload("DirectSplits.ChartAccount").First(&tx, tx.ID).Error
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"status": "success", "transaction": tx})
 }
 
@@ -480,6 +607,28 @@ func DeleteTransaction(c fiber.Ctx) error {
 			"error": "Cannot delete a transaction in a closed accounting period.",
 		})
 	}
+	if strings.EqualFold(tx.ClearedStatus, "RECONCILED") {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"error": "Cannot delete a formally reconciled transaction. Reopen the statement reconciliation first.",
+		})
+	}
+
+	// Revert any linked InvoicePayments or legacy Invoice.BankTransactionID before deleting (#28)
+	var affectedInvIDs []uint
+	db.DB.Model(&models.InvoicePayment{}).Where("bank_transaction_id = ?", tx.ID).Pluck("invoice_id", &affectedInvIDs)
+	db.DB.Where("bank_transaction_id = ?", tx.ID).Delete(&models.InvoicePayment{})
+	var legacyInvs []models.Invoice
+	db.DB.Where("bank_transaction_id = ?", tx.ID).Find(&legacyInvs)
+	for _, inv := range legacyInvs {
+		affectedInvIDs = append(affectedInvIDs, inv.ID)
+		db.DB.Model(&models.Invoice{}).Where("id = ?", inv.ID).Updates(map[string]interface{}{
+			"bank_transaction_id": nil,
+			"amount_paid":         models.Money{Cents: 0},
+			"balance_due":         inv.TotalAmount,
+			"status":              "SENT",
+			"paid_date":           nil,
+		})
+	}
 
 	// Delete all join table rows for this transaction so it's unlinked from active books
 	db.DB.Where("bank_transaction_id = ?", id).Delete(&models.ExpenseBankTransaction{})
@@ -491,6 +640,11 @@ func DeleteTransaction(c fiber.Ctx) error {
 	}).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to delete transaction"})
 	}
+
+	for _, invID := range affectedInvIDs {
+		_ = utils.SyncInvoiceJournalEntries(db.DB, invID)
+	}
+	_ = utils.SyncBankTransactionJournalEntry(db.DB, tx.ID)
 
 	db.DB.Create(&models.ItemAuditLog{
 		ItemType: "transaction",

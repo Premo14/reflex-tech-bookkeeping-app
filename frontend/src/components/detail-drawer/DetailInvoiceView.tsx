@@ -3,6 +3,7 @@ import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Tooltip } from "../ui/Tooltip";
+import { JournalPostingInspector } from "./JournalPostingInspector";
 import { SuggestedMatchesList } from "../SuggestedMatchesList";
 import { formatDate, formatPaymentTerms } from "../../utils/dateUtils";
 import { formatCurrency, formatCents, toCents } from "../../utils/formatCurrency";
@@ -120,7 +121,7 @@ export function DetailInvoiceView({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch relative">
       {/* LEFT COLUMN: INVOICE DETAILS */}
-      <div className="surface-glass glow-border-indigo rounded-xl p-4 sm:p-5 shadow-lg flex flex-col space-y-4">
+      <div className="bg-[#0a0c10] border border-white/10 rounded-xl p-4 sm:p-5 flex flex-col space-y-4">
         {invoice.reviewStatus === "WARNINGS_IGNORED" ? (
           <div className="bg-blue-500/10 border border-blue-500/20 text-blue-300 p-2.5 rounded-xl text-xs flex items-center justify-between italic">
             <span>Warnings have been ignored for this invoice.</span>
@@ -252,7 +253,7 @@ export function DetailInvoiceView({
           )}
         </div>
 
-        <div className="grid grid-cols-3 gap-3 text-xs p-3 bg-zinc-900/60 rounded-xl border border-white/5">
+        <div className="grid grid-cols-1 min-[380px]:grid-cols-3 gap-3 text-xs p-3 bg-zinc-900/60 rounded-xl border border-white/5">
           <div>
             <span className="text-zinc-400 block text-[10px] uppercase font-bold">Issue Date</span>
             <span className="text-zinc-300 font-medium">{formatDate(invoice.issueDate)}</span>
@@ -277,8 +278,8 @@ export function DetailInvoiceView({
         {/* LINE ITEMS TABLE */}
         <div>
           <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2">Line Items</h4>
-          <div className="border border-white/5 rounded-xl overflow-hidden bg-zinc-900/40">
-            <table className="w-full text-left text-xs">
+          <div className="border border-white/5 rounded-xl overflow-x-auto bg-zinc-900/40">
+            <table className="w-full text-left text-xs min-w-[340px]">
               <thead>
                 <tr className="border-b border-white/5 bg-white/[0.02] text-zinc-400 text-[10px] uppercase tracking-wider font-semibold">
                   <th className="py-2 px-3">Description</th>
@@ -341,11 +342,13 @@ export function DetailInvoiceView({
         </div>
 
         {invoice.notes && (
-          <div className="p-3 bg-zinc-900/40 border border-white/5 rounded-xl text-xs">
+          <div className="p-3 bg-zinc-950/60 border border-white/[0.08] rounded-xl text-xs">
             <span className="text-zinc-400 font-bold block mb-0.5">Notes:</span>
             <p className="text-zinc-300 italic">{invoice.notes}</p>
           </div>
         )}
+
+        <JournalPostingInspector entries={invoice.journalEntries} />
 
         {invoice.linkedExpenses && invoice.linkedExpenses.length > 0 && (
           <div className="pt-2 border-t border-white/5 space-y-2">
@@ -381,10 +384,10 @@ export function DetailInvoiceView({
       </div>
 
       {/* RIGHT COLUMN: BANK & CASH DEPOSIT MATCHING */}
-      <div className="surface-glass glow-border-blue rounded-xl p-4 sm:p-5 shadow-lg flex flex-col space-y-4">
+      <div className="bg-[#0a0c10] border border-white/10 rounded-xl p-4 sm:p-5 flex flex-col space-y-4">
         <div className="flex justify-between items-center border-b border-zinc-800 pb-2.5">
           <h3 className="text-xs font-bold text-white tracking-tight flex items-center gap-1.5 uppercase">
-            <svg className="w-4 h-4 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <svg className="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
             </svg>
             <span>Payment & Deposit Reconciliation</span>
@@ -445,7 +448,7 @@ export function DetailInvoiceView({
 
             {!isPaid && invoice.status !== "VOID" && (
               <div className="p-3 bg-emerald-500/5 border border-emerald-500/20 rounded-xl space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-bold text-emerald-300">Paid in Physical Cash?</div>
                     <div className="text-[11px] text-zinc-400">
@@ -503,7 +506,7 @@ export function DetailInvoiceView({
                         size="sm"
                         isLoading={isRecordingCashPay}
                         onClick={() => onMarkPaidCash(invoice.id)}
-                        className="text-xs font-bold touch-glow-emerald"
+                        className="text-xs font-bold touch-glow-emerald whitespace-normal text-center"
                       >
                         Confirm Cash Payment ({formatCurrency(invoice.balanceDue ?? invoice.totalAmount)})
                       </Button>

@@ -13,7 +13,6 @@ import {
   moveDeletedToExcluded,
   deleteItemsPermanent,
   getChartAccounts,
-  batchCategorizeItems,
   type ReviewStatusType,
 } from "../services/api";
 import { useLiveEvent } from "../utils/useLiveSync";
@@ -47,9 +46,31 @@ interface ReviewModalProps {
   onClose: () => void;
   statusType: ReviewStatusType;
   refreshData: () => void;
+  onCreateRule?: (data: {
+    name: string;
+    descriptionKeyword: string;
+    categoryAccountId?: number | null;
+    ruleScope?: "BANK_FEED" | "TRANSACTION_EXPENSE" | "EXPENSE_LINE_ITEM";
+    normalizedItemName?: string;
+    vendorFilter?: string;
+    ofxAccountId?: string;
+  }) => void;
+  onOpenInvoices?: () => void;
+  onEditInvoice?: (inv: Invoice) => void;
+  onPrintInvoice?: (inv: Invoice) => void;
 }
 
-export default function ReviewModal({ isOpen, suspended = false, onClose, statusType, refreshData }: ReviewModalProps) {
+export default function ReviewModal({
+  isOpen,
+  suspended = false,
+  onClose,
+  statusType,
+  refreshData,
+  onCreateRule,
+  onOpenInvoices,
+  onEditInvoice,
+  onPrintInvoice,
+}: ReviewModalProps) {
   const [rows, setRows] = useState<RowState>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [currentPage, setCurrentPage] = useState(1);
@@ -75,8 +96,6 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
   const [showMoveToExcludedModal, setShowMoveToExcludedModal] = useState(false);
   const [moveToExcludedReason, setMoveToExcludedReason] = useState<ExclusionReason | "">("");
   const [moveToExcludedNote, setMoveToExcludedNote] = useState("");
-  const [bulkCategory, setBulkCategory] = useState("");
-  const [isBulkCategorizing, setIsBulkCategorizing] = useState(false);
 
   const selectAllRef = useRef<HTMLInputElement>(null);
   const activeRequestId = useRef(0);
@@ -285,12 +304,22 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
       setErrors([]);
       setInfo("");
       setSelected(new Set());
-      setBulkCategory("");
       setCurrentPage(1);
       setRows([]);
+      setDrawerConfig({ type: null, id: null });
+      setShowExcludeModal(false);
+      setShowMoveToExcludedModal(false);
+      setShowAllowConfirm(false);
+      setShowDeleteConfirm(false);
+      setShowPermanentDeleteConfirm(false);
     },
     [resetFilters]
   );
+
+  const handleModalClose = useCallback(() => {
+    setDrawerConfig({ type: null, id: null });
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -477,17 +506,18 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
       if (["INPUT", "TEXTAREA", "SELECT"].includes(targetTag)) {
         return;
       }
+      const hasSubLayerOpen =
+        Boolean(drawerConfig.type && drawerConfig.id) ||
+        showAllowConfirm ||
+        showExcludeModal ||
+        showDeleteConfirm ||
+        showPermanentDeleteConfirm ||
+        showMoveToExcludedModal;
+      if (hasSubLayerOpen) {
+        return;
+      }
       if (e.key === "Escape") {
-        if (
-          !showAllowConfirm &&
-          !showExcludeModal &&
-          !showDeleteConfirm &&
-          !showPermanentDeleteConfirm &&
-          !showMoveToExcludedModal &&
-          !drawerConfig.id
-        ) {
-          onClose();
-        }
+        handleModalClose();
       } else if (e.key === "c" || e.key === "C") {
         if (selected.size > 0) setSelected(new Set());
       } else if (e.key === "x" || e.key === "X") {
@@ -506,12 +536,13 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
     selectedRows,
     canIgnoreWarnings,
     isPending,
-    onClose,
+    handleModalClose,
     showAllowConfirm,
     showExcludeModal,
     showDeleteConfirm,
     showPermanentDeleteConfirm,
     showMoveToExcludedModal,
+    drawerConfig.type,
     drawerConfig.id,
     handleResolve,
   ]);
@@ -541,26 +572,6 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
       setErrors([getErrorMessage(err, "Failed to allow items")]);
     } finally {
       setIsResolving(false);
-    }
-  };
-
-  const handleBulkCategorize = async () => {
-    if (!bulkCategory || totalSelected === 0) return;
-    setIsBulkCategorizing(true);
-    setErrors([]);
-    setInfo("");
-    try {
-      const txIds = selectedRows.filter((r) => r.type === "transaction").map((r) => r.id);
-      const expIds = selectedRows.filter((r) => r.type === "expense").map((r) => r.id);
-      const invIds = selectedRows.filter((r) => r.type === "invoice").map((r) => r.id);
-      const res = await batchCategorizeItems(txIds, expIds, Number(bulkCategory), invIds);
-      setInfo(res.message || `Successfully categorized ${res.count} item(s).`);
-      setBulkCategory("");
-      await afterAction();
-    } catch (err) {
-      setErrors([getErrorMessage(err, "Failed to batch categorize items.")]);
-    } finally {
-      setIsBulkCategorizing(false);
     }
   };
 
@@ -689,13 +700,13 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
     <>
       <Modal
         isOpen={isOpen}
-        suspended={suspended || Boolean(drawerConfig.type)}
-        onClose={onClose}
+        suspended={suspended || Boolean(drawerConfig.type && drawerConfig.id)}
+        onClose={handleModalClose}
         title={modalTitle}
         maxWidth="4xl"
-        bodyClassName="p-4 sm:p-5 overflow-hidden flex-1 flex flex-col min-h-0"
+        bodyClassName="p-3.5 sm:p-5 overflow-y-auto md:overflow-hidden flex-1 flex flex-col min-h-0"
       >
-        <div className="flex flex-col flex-1 min-h-0 h-[72vh] max-h-[72vh]">
+        <div className="flex flex-col flex-1 min-h-0 md:h-[72dvh] md:max-h-[72dvh]">
           {/* QUEUE NAVIGATION TABS */}
           <div
             role="tablist"
@@ -791,11 +802,6 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
             selectedRows={selectedRows}
             onSelectAllVisible={() => setSelected(new Set(visibleRows.map((r) => r.key)))}
             onClearSelection={() => setSelected(new Set())}
-            accounts={accounts}
-            bulkCategory={bulkCategory}
-            onBulkCategoryChange={setBulkCategory}
-            isBulkCategorizing={isBulkCategorizing}
-            onBulkCategorize={handleBulkCategorize}
             isResolving={isResolving}
             canMassAllow={canMassAllow}
             canIgnoreWarnings={canIgnoreWarnings}
@@ -828,7 +834,7 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
           )}
 
           {/* LIST */}
-          <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+          <div className="flex-1 min-h-[160px] md:min-h-0 md:overflow-y-auto space-y-2 pr-1">
             {isLoading ? (
               <div className="py-20 flex flex-col items-center justify-center space-y-3">
                 <LoadingSpinner size="lg" color="text-emerald-500" />
@@ -926,6 +932,10 @@ export default function ReviewModal({ isOpen, suspended = false, onClose, status
             setDrawerConfig({ type: null, id: null });
             void afterAction();
           }}
+          onCreateRule={onCreateRule}
+          onOpenInvoices={onOpenInvoices}
+          onEditInvoice={onEditInvoice}
+          onPrintInvoice={onPrintInvoice}
         />
       )}
     </>

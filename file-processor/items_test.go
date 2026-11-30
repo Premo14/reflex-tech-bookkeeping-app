@@ -88,3 +88,37 @@ func TestNormalizeExtractedTender_EFTIsCard(t *testing.T) {
 		t.Errorf("blank tender must stay blank, got %q", got)
 	}
 }
+
+func TestNormalizeExtractedLineItems_UnknownPreservationAndResidualBalance(t *testing.T) {
+	cats := []CategoryItem{
+		{ID: 26, Code: "5050", Name: "Office Supplies"},
+		{ID: 27, Code: "5060", Name: "Supplies & Materials"},
+	}
+
+	// Receipt with 1 clear item ($10.00), 1 SKU-only item ($5.00), 1 coupon (-$2.00), and a $20.00 subtotal
+	// ($10 + $5 - $2 = $13, leaving $7.00 unitemized -> auto-generates "Unknown Item (Unitemized Receipt Balance)")
+	items := []ReceiptLineItem{
+		{Name: "Copy paper", Amount: "10.00", CategoryCode: "5050"},
+		{Name: "007874", Amount: "5.00", CategoryCode: "5050"}, // SKU-only must become Unknown Item & uncategorized
+		{Name: "Store coupon", Amount: "-2.00"},
+	}
+	outLines, discountCents, warnings := NormalizeExtractedLineItems(items, cats, 2000, 2160, 160, 0, "", nil)
+	if discountCents != 200 {
+		t.Fatalf("expected discountCents=200, got %d", discountCents)
+	}
+	if len(outLines) != 3 {
+		t.Fatalf("expected 3 output line items (2 extracted + 1 residual balance), got %d: %+v", len(outLines), outLines)
+	}
+	if outLines[0].Description != "Copy paper" || outLines[0].ChartAccountCode != "5050" || outLines[0].IsUnknownItem {
+		t.Errorf("line 0 unexpected: %+v", outLines[0])
+	}
+	if !outLines[1].IsUnknownItem || outLines[1].ChartAccountID != nil || outLines[1].ChartAccountCode != "" {
+		t.Errorf("line 1 (SKU-only) must be marked IsUnknownItem with nil category, got: %+v", outLines[1])
+	}
+	if !outLines[2].IsUnknownItem || outLines[2].Amount != 7.00 || outLines[2].ChartAccountID != nil {
+		t.Errorf("line 2 (residual balance) must be $7.00 Unknown Item, got: %+v", outLines[2])
+	}
+	if len(warnings) == 0 {
+		t.Errorf("expected warning when residual Unknown Item line is appended")
+	}
+}

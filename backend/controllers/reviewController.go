@@ -145,6 +145,11 @@ func GetReviewQueue(c fiber.Ctx) error {
 		db.DB.Model(&models.BankTransaction{}).Where("review_status = ? AND deleted_at < ?", "DELETED", purgeThreshold).Pluck("id", &oldTxIDs)
 		if len(oldTxIDs) > 0 {
 			db.DB.Where("bank_transaction_id IN ?", oldTxIDs).Delete(&models.ExpenseBankTransaction{})
+			if db.DB.Migrator().HasTable(&models.BankTransactionSplit{}) {
+				db.DB.Where("bank_transaction_id IN ?", oldTxIDs).Delete(&models.BankTransactionSplit{})
+			}
+			revertInvoicesForUnlinkedTransactions(db.DB, oldTxIDs)
+			deleteJournalEntriesForSources(db.DB, "BANK_TRANSACTION", oldTxIDs)
 			db.DB.Where("id IN ?", oldTxIDs).Delete(&models.BankTransaction{})
 		}
 		var oldExpIDs []uint
@@ -154,7 +159,11 @@ func GetReviewQueue(c fiber.Ctx) error {
 			db.DB.Where("expense_id IN ?", oldExpIDs).Find(&oldReceipts)
 
 			db.DB.Where("expense_id IN ?", oldExpIDs).Delete(&models.ExpenseBankTransaction{})
+			if db.DB.Migrator().HasTable(&models.ExpenseLineItem{}) {
+				db.DB.Where("expense_id IN ?", oldExpIDs).Delete(&models.ExpenseLineItem{})
+			}
 			db.DB.Where("expense_id IN ?", oldExpIDs).Delete(&models.Receipt{})
+			deleteJournalEntriesForSources(db.DB, "EXPENSE", oldExpIDs)
 			db.DB.Where("id IN ?", oldExpIDs).Delete(&models.Expense{})
 
 			// Remove physical files if no other receipt references them
@@ -166,6 +175,18 @@ func GetReviewQueue(c fiber.Ctx) error {
 		var oldInvIDs []uint
 		db.DB.Model(&models.Invoice{}).Where("review_status = ? AND deleted_at < ?", "DELETED", purgeThreshold).Pluck("id", &oldInvIDs)
 		if len(oldInvIDs) > 0 {
+			if db.DB.Migrator().HasTable(&models.InvoiceLineItem{}) {
+				db.DB.Where("invoice_id IN ?", oldInvIDs).Delete(&models.InvoiceLineItem{})
+			}
+			if db.DB.Migrator().HasTable(&models.InvoicePayment{}) {
+				var pmtIDs []uint
+				db.DB.Model(&models.InvoicePayment{}).Where("invoice_id IN ?", oldInvIDs).Pluck("id", &pmtIDs)
+				if len(pmtIDs) > 0 {
+					deleteJournalEntriesForSources(db.DB, "INVOICE_PAYMENT", pmtIDs)
+				}
+				db.DB.Where("invoice_id IN ?", oldInvIDs).Delete(&models.InvoicePayment{})
+			}
+			deleteJournalEntriesForSources(db.DB, "INVOICE", oldInvIDs)
 			db.DB.Where("id IN ?", oldInvIDs).Delete(&models.Invoice{})
 		}
 	}
@@ -200,17 +221,17 @@ func GetReviewQueue(c fiber.Ctx) error {
 	}
 
 	txs := []models.BankTransaction{}
-	if err := queryTx.Preload("ChartAccount").Preload("Category").Order(orderTx).Find(&txs).Error; err != nil {
+	if err := queryTx.Preload("ChartAccount").Preload("Category").Preload("DirectSplits").Preload("DirectSplits.ChartAccount").Order(orderTx).Find(&txs).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to load transactions"})
 	}
 
 	exps := []models.Expense{}
-	if err := queryExp.Preload("ChartAccount").Preload("BankTransactions.ChartAccount").Order(orderExp).Find(&exps).Error; err != nil {
+	if err := queryExp.Preload("ChartAccount").Preload("LineItems").Preload("LineItems.ChartAccount").Preload("BankTransactions.ChartAccount").Order(orderExp).Find(&exps).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to load expenses"})
 	}
 
 	invs := []models.Invoice{}
-	if err := queryInv.Preload("CategoryAccount").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Order(orderInv).Find(&invs).Error; err != nil {
+	if err := queryInv.Preload("CategoryAccount").Preload("LineItems").Preload("LineItems.ChartAccount").Preload("Payments").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Order(orderInv).Find(&invs).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to load invoices"})
 	}
 
@@ -421,12 +442,16 @@ func ResolveQueueItems(c fiber.Ctx) error {
 			now := time.Now()
 			if len(txIDs) > 0 {
 				tx.Where("bank_transaction_id IN ?", txIDs).Delete(&models.ExpenseBankTransaction{})
+				revertInvoicesForUnlinkedTransactions(tx, txIDs)
 			}
 			if len(expIDs) > 0 {
 				tx.Where("expense_id IN ?", expIDs).Delete(&models.ExpenseBankTransaction{})
 			}
 			if len(invIDs) > 0 {
 				tx.Model(&models.Invoice{}).Where("id IN ?", invIDs).Updates(map[string]interface{}{"bank_transaction_id": nil})
+				if tx.Migrator().HasTable(&models.InvoicePayment{}) {
+					tx.Where("invoice_id IN ?", invIDs).Delete(&models.InvoicePayment{})
+				}
 			}
 			if err := applyReviewStatus(tx, txIDs, expIDs, invIDs, map[string]interface{}{"review_status": "DELETED", "deleted_at": now}); err != nil {
 				return err
@@ -448,6 +473,7 @@ func ResolveQueueItems(c fiber.Ctx) error {
 	}
 
 	// Allowing or (un)ignoring warnings changes which items are flagged.
+	syncJournalEntriesForAffectedItems(db.DB, req.TransactionIDs, req.ExpenseIDs, req.InvoiceIDs)
 	utils.RunReconciliation()
 	broadcastReconciliationSync()
 
@@ -591,7 +617,7 @@ func BatchCategorizeItems(c fiber.Ctx) error {
 				return err
 			}
 
-			// If category is EXPENSE, sync to 1:1 linked expenses
+			// If category is EXPENSE, sync to 1:1 linked expenses and their non-unknown line items
 			if catAccount.Type == "EXPENSE" {
 				for _, tID := range req.TransactionIDs {
 					var linkedExpCount int64
@@ -600,6 +626,9 @@ func BatchCategorizeItems(c fiber.Ctx) error {
 						Count(&linkedExpCount)
 					if linkedExpCount == 1 {
 						tx.Exec("UPDATE expenses SET chart_account_id = ? WHERE id IN (SELECT expense_id FROM expense_bank_transactions WHERE bank_transaction_id = ? AND status = 'confirmed')", req.CategoryID, tID)
+						if tx.Migrator().HasTable(&models.ExpenseLineItem{}) {
+							tx.Exec("UPDATE expense_line_items SET chart_account_id = ? WHERE is_unknown_item = 0 AND expense_id IN (SELECT expense_id FROM expense_bank_transactions WHERE bank_transaction_id = ? AND status = 'confirmed')", req.CategoryID, tID)
+						}
 					}
 				}
 			}
@@ -627,11 +656,16 @@ func BatchCategorizeItems(c fiber.Ctx) error {
 				}
 			}
 
-			// Update expense category
+			// Update expense category and child non-unknown ExpenseLineItems
 			if err := tx.Model(&models.Expense{}).
 				Where("id IN ?", req.ExpenseIDs).
 				Update("chart_account_id", req.CategoryID).Error; err != nil {
 				return err
+			}
+			if tx.Migrator().HasTable(&models.ExpenseLineItem{}) {
+				tx.Model(&models.ExpenseLineItem{}).
+					Where("expense_id IN ? AND is_unknown_item = ?", req.ExpenseIDs, false).
+					Update("chart_account_id", req.CategoryID)
 			}
 
 			// Sync to 1:1 linked bank transactions
@@ -681,6 +715,11 @@ func BatchCategorizeItems(c fiber.Ctx) error {
 				Update("category_account_id", req.CategoryID).Error; err != nil {
 				return err
 			}
+			if tx.Migrator().HasTable(&models.InvoiceLineItem{}) {
+				tx.Model(&models.InvoiceLineItem{}).
+					Where("invoice_id IN ?", req.InvoiceIDs).
+					Update("chart_account_id", req.CategoryID)
+			}
 
 			for _, ivID := range req.InvoiceIDs {
 				_ = tx.Create(&models.ItemAuditLog{
@@ -700,6 +739,7 @@ func BatchCategorizeItems(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 
+	syncJournalEntriesForAffectedItems(db.DB, req.TransactionIDs, req.ExpenseIDs, req.InvoiceIDs)
 	totalUpdated := len(req.TransactionIDs) + len(req.ExpenseIDs) + len(req.InvoiceIDs)
 	utils.RunReconciliation()
 	broadcastReconciliationSync()

@@ -1,50 +1,422 @@
+import { useMemo, useState } from "react";
 import { Badge } from "../ui/Badge";
+import { DataTable, type DataTableColumn, type DataTableSortDirection } from "../ui/DataTable";
 import { LoadingSpinner } from "../ui/LoadingSpinner";
-import type { CashFlowReport } from "../../types/models";
+import type { CashFlowPeriod, CashFlowReport } from "../../types/models";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { formatMonthLabel } from "./reportHelpers";
+import { ReportWarningBanner } from "./ReportWarningBanner";
 
 interface CashFlowTabProps {
   report: CashFlowReport | null;
   isLoading: boolean;
+  basis?: "ACCRUAL" | "CASH";
+  onInspectAccount?: (accountCode: string, accountId?: number) => void;
+  onOpenTrialBalance?: () => void;
 }
 
-export function CashFlowTab({ report, isLoading }: CashFlowTabProps) {
-  return (
-    <div className="space-y-4">
-      <div className="bg-cyan-500/10 border border-cyan-500/20 p-3 sm:p-3.5 rounded-xl flex items-start gap-3 backdrop-blur-md print:hidden">
-        <svg className="w-5 h-5 text-cyan-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-        </svg>
-        <div>
-          <h5 className="text-xs font-bold uppercase tracking-wider text-cyan-400">
-            What is a Cash Flow Summary?
-          </h5>
-          <p className="text-xs text-cyan-200/80 mt-1 leading-relaxed">
-            Profit is an accounting construct, but <strong className="text-cyan-200 font-semibold">cash is liquid reality</strong>.
-            While your P&amp;L measures taxable performance, the Cash Flow Summary tracks the physical movement of money into and out of your bank accounts month by month.
-            It reveals your net liquidity trajectory, your savings rate, and whether you are adding to or burning your cash reserves.
-          </p>
-        </div>
-      </div>
+export function CashFlowTab({
+  report,
+  isLoading,
+  basis = "ACCRUAL",
+  onInspectAccount,
+  onOpenTrialBalance,
+}: CashFlowTabProps) {
+  const [viewMode, setViewMode] = useState<"indirect" | "monthly">("indirect");
+  const [burnOnly, setBurnOnly] = useState(false);
+  const [sortField, setSortField] = useState<string>("period");
+  const [sortDir, setSortDir] = useState<DataTableSortDirection>("asc");
 
-      {isLoading && !report ? (
-        <div className="py-12 flex items-center justify-center text-zinc-400 flex-col">
-          <LoadingSpinner size="lg" color="text-cyan-400" className="mb-3" />
-          <p className="text-sm">Calculating liquid cash flow trajectory...</p>
-        </div>
-      ) : report ? (
-        <div
-          className={`space-y-4 transition-opacity duration-200 ${
-            isLoading ? "opacity-50 pointer-events-none" : ""
+  const indirect = report?.indirectCashFlow;
+  const effectiveBasis = ((report?.basis || indirect?.basis || basis).toUpperCase() === "CASH"
+    ? "CASH"
+    : "ACCRUAL") as "ACCRUAL" | "CASH";
+
+  const periods = report?.periods ?? [];
+  const burnMonths = useMemo(() => periods.filter((p) => p.netCashFlow < 0), [periods]);
+
+  const sortedPeriods = useMemo(() => {
+    const filtered = burnOnly ? burnMonths : periods;
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      switch (sortField) {
+        case "cashIn":
+          cmp = a.cashIn - b.cashIn;
+          break;
+        case "cashOut":
+          cmp = a.cashOut - b.cashOut;
+          break;
+        case "netCashFlow":
+          cmp = a.netCashFlow - b.netCashFlow;
+          break;
+        case "runningCashTotal":
+          cmp = a.runningCashTotal - b.runningCashTotal;
+          break;
+        default:
+          cmp = a.period.localeCompare(b.period);
+          break;
+      }
+      return sortDir === "asc" ? cmp : -cmp;
+    });
+  }, [burnMonths, burnOnly, periods, sortDir, sortField]);
+
+  const handleSort = (field: string) => {
+    if (sortField === field) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDir(field === "period" ? "asc" : "desc");
+    }
+  };
+
+  if (isLoading && !report) {
+    return (
+      <div className="py-12 flex items-center justify-center text-zinc-400 flex-col">
+        <LoadingSpinner size="lg" color="text-cyan-400" className="mb-3" />
+        <p className="text-sm">Calculating liquid cash flow trajectory...</p>
+      </div>
+    );
+  }
+
+  if (!report) {
+    return (
+      <div className="py-10 text-center text-zinc-400 text-sm rounded-xl border border-white/10 bg-[#0a0c10]">
+        No cash flow data available for this date range.
+      </div>
+    );
+  }
+
+  const columns: DataTableColumn<CashFlowPeriod>[] = [
+    {
+      key: "period",
+      label: "Month",
+      sortable: true,
+      render: (p) => (
+        <span className="font-medium text-white">
+          {formatMonthLabel(p.period)}
+          <span className="text-zinc-500 text-[10px] ml-1.5 font-mono">({p.period})</span>
+        </span>
+      ),
+    },
+    {
+      key: "cashIn",
+      label: "Cash In (+)",
+      sortable: true,
+      align: "right",
+      render: (p) => (
+        <span className="font-mono tabular-nums text-emerald-400">{formatCurrency(p.cashIn)}</span>
+      ),
+    },
+    {
+      key: "cashOut",
+      label: "Cash Out (-)",
+      sortable: true,
+      align: "right",
+      render: (p) => (
+        <span className="font-mono tabular-nums text-rose-400">{formatCurrency(p.cashOut)}</span>
+      ),
+    },
+    {
+      key: "netCashFlow",
+      label: "Net Flow",
+      sortable: true,
+      align: "right",
+      render: (p) => (
+        <span
+          className={`font-mono tabular-nums font-bold ${
+            p.netCashFlow >= 0 ? "text-emerald-400" : "text-rose-400"
           }`}
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <div className="surface-glass border border-white/10 rounded-xl p-3 sm:p-3.5">
+          {p.netCashFlow >= 0 ? "+" : ""}
+          {formatCurrency(p.netCashFlow)}
+        </span>
+      ),
+    },
+    {
+      key: "direction",
+      label: "Status",
+      render: (p) => (
+        <Badge variant={p.netCashFlow >= 0 ? "success" : "danger"} size="sm">
+          {p.netCashFlow >= 0 ? "Surplus" : "Cash Burn"}
+        </Badge>
+      ),
+    },
+    {
+      key: "runningCashTotal",
+      label: "Cumulative Position",
+      sortable: true,
+      align: "right",
+      render: (p) => (
+        <span className="font-mono tabular-nums font-semibold text-zinc-200">
+          {p.runningCashTotal >= 0 ? "+" : ""}
+          {formatCurrency(p.runningCashTotal)}
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <div className={`space-y-4 transition-opacity duration-200 ${isLoading ? "opacity-50 pointer-events-none" : ""}`}>
+      {/* Header View Mode Switch */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0a0c10] px-3.5 py-2.5">
+        <div className="flex items-center gap-2 text-xs text-zinc-300">
+          <Badge variant={effectiveBasis === "CASH" ? "info" : "success"} size="sm">
+            {effectiveBasis === "CASH" ? "Cash Basis" : "Accrual Basis"}
+          </Badge>
+          <span>
+            {viewMode === "indirect" && indirect
+              ? "GAAP Indirect reconciliation from Net Income to Ending Cash"
+              : `${periods.length} month(s) of liquid inflow vs outflow`}
+          </span>
+        </div>
+
+        {indirect && (
+          <div className="flex items-center gap-1 bg-zinc-950 border border-white/10 rounded-lg p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode("indirect")}
+              className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                viewMode === "indirect" ? "bg-cyan-500/25 text-cyan-200" : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              GAAP Indirect
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("monthly")}
+              className={`px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                viewMode === "monthly" ? "bg-cyan-500/25 text-cyan-200" : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              Monthly Trajectory
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Actionable Cash Warnings */}
+      {indirect && !indirect.isReconciled && (
+        <ReportWarningBanner
+          severity="error"
+          title="Cash Flow Reconciliation Variance"
+          badgeText={formatCurrency(indirect.varianceCents / 100)}
+          message="Indirect operating + investing + financing flows differ from the GL cash balance change. Inspect Trial Balance to locate unposted or mis-scoped entries."
+          actions={
+            onOpenTrialBalance
+              ? [{ label: "Inspect Trial Balance →", onClick: onOpenTrialBalance, variant: "danger" }]
+              : []
+          }
+        />
+      )}
+
+      {burnMonths.length > 0 && (
+        <ReportWarningBanner
+          severity="warning"
+          title="Negative Cash Flow (Burn) Months Detected"
+          badgeText={`${burnMonths.length} Burn Month(s)`}
+          message={
+            <>
+              Net cash decreased in {burnMonths.map((m) => formatMonthLabel(m.period)).join(", ")}.
+              {report.netCashFlow < 0 && (
+                <> Cumulative net cash flow for the period is {formatCurrency(report.netCashFlow)}.</>
+              )}
+            </>
+          }
+          actions={[
+            {
+              label:
+                viewMode === "monthly" && burnOnly
+                  ? "Show All Months"
+                  : `View ${burnMonths.length} Burn Month(s) →`,
+              onClick: () => {
+                if (viewMode !== "monthly") {
+                  setViewMode("monthly");
+                  setBurnOnly(true);
+                } else {
+                  setBurnOnly((b) => !b);
+                }
+              },
+              variant: "warning",
+            },
+          ]}
+        />
+      )}
+
+      {indirect && viewMode === "indirect" ? (
+        <div className="space-y-4">
+          <div
+            className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+              indirect.isReconciled
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+            }`}
+          >
+            <span className="font-semibold">
+              {indirect.isReconciled
+                ? "Statement of Cash Flows Reconciles Exactly to Cash Balances"
+                : `Cash Flow Variance Detected (${formatCurrency(indirect.varianceCents / 100)})`}
+            </span>
+            <span className="font-mono text-[11px]">
+              Beg: {formatCurrency(indirect.beginningCash)} → End: {formatCurrency(indirect.endingCash)} ({indirect.basis} Basis)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 min-[340px]:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+            <div className="cq-card bg-[#0a0c10] border border-white/10 rounded-xl p-2.5 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Operating Cash Flow</span>
+              <p className={`fluid-kpi-xl font-black mt-1 font-mono tabular-nums whitespace-nowrap ${indirect.operatingCashFlow >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                {formatCurrency(indirect.operatingCashFlow)}
+              </p>
+            </div>
+            <div className="cq-card bg-[#0a0c10] border border-white/10 rounded-xl p-2.5 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Investing Cash Flow</span>
+              <p className={`fluid-kpi-xl font-black mt-1 font-mono tabular-nums whitespace-nowrap ${indirect.investingCashFlow >= 0 ? "text-emerald-400" : "text-amber-300"}`}>
+                {formatCurrency(indirect.investingCashFlow)}
+              </p>
+            </div>
+            <div className="cq-card bg-[#0a0c10] border border-white/10 rounded-xl p-2.5 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">Financing Cash Flow</span>
+              <p className={`fluid-kpi-xl font-black mt-1 font-mono tabular-nums whitespace-nowrap ${indirect.financingCashFlow >= 0 ? "text-sky-300" : "text-amber-300"}`}>
+                {formatCurrency(indirect.financingCashFlow)}
+              </p>
+            </div>
+            <div className="cq-card bg-cyan-500/10 border border-cyan-500/30 rounded-xl p-2.5 sm:p-3.5 min-w-0">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">Ending Cash</span>
+              <p className="fluid-kpi-xl font-black mt-1 font-mono tabular-nums text-cyan-200 whitespace-nowrap">
+                {formatCurrency(indirect.endingCash)}
+              </p>
+            </div>
+          </div>
+
+          <div className="bg-[#0a0c10] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4 text-xs">
+            <div>
+              <h4 className="font-bold uppercase tracking-wider text-emerald-300 mb-2">
+                Cash Flows from Operating Activities
+              </h4>
+              <div className="divide-y divide-white/[0.06]">
+                <div className="py-2 flex justify-between font-semibold text-white">
+                  <span>Net Income</span>
+                  <span className="font-mono tabular-nums">{formatCurrency(indirect.netIncome)}</span>
+                </div>
+                {(indirect.nonCashAdjustments || []).map((l, idx) => (
+                  <button
+                    type="button"
+                    key={`nc-${idx}`}
+                    disabled={!l.accountCode || !onInspectAccount}
+                    onClick={() => l.accountCode && onInspectAccount?.(l.accountCode)}
+                    className={`w-full text-left py-2 flex justify-between text-zinc-300 pl-3 rounded ${
+                      l.accountCode && onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer" : ""
+                    }`}
+                  >
+                    <span>{l.label}</span>
+                    <span className="font-mono tabular-nums">{formatCurrency(l.amount)}</span>
+                  </button>
+                ))}
+                {(indirect.workingCapitalChanges || []).map((l, idx) => (
+                  <button
+                    type="button"
+                    key={`wc-${idx}`}
+                    disabled={!l.accountCode || !onInspectAccount}
+                    onClick={() => l.accountCode && onInspectAccount?.(l.accountCode)}
+                    className={`w-full text-left py-2 flex justify-between text-zinc-300 pl-3 rounded ${
+                      l.accountCode && onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer" : ""
+                    }`}
+                  >
+                    <span>{l.label}</span>
+                    <span className="font-mono tabular-nums">{formatCurrency(l.amount)}</span>
+                  </button>
+                ))}
+                <div className="py-2 flex justify-between font-bold text-emerald-300 border-t border-white/10">
+                  <span>Net Cash Provided by Operating Activities</span>
+                  <span className="font-mono tabular-nums">{formatCurrency(indirect.operatingCashFlow)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="font-bold uppercase tracking-wider text-amber-300 mb-2">
+                Cash Flows from Investing Activities
+              </h4>
+              <div className="divide-y divide-white/[0.06]">
+                {(indirect.investingActivities || []).length === 0 ? (
+                  <div className="py-2 text-zinc-500 italic">No investing activities in this period</div>
+                ) : (
+                  (indirect.investingActivities || []).map((l, idx) => (
+                    <button
+                      type="button"
+                      key={`inv-${idx}`}
+                      disabled={!l.accountCode || !onInspectAccount}
+                      onClick={() => l.accountCode && onInspectAccount?.(l.accountCode)}
+                      className={`w-full text-left py-2 flex justify-between text-zinc-300 pl-3 rounded ${
+                        l.accountCode && onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer" : ""
+                      }`}
+                    >
+                      <span>{l.label}</span>
+                      <span className="font-mono tabular-nums">{formatCurrency(l.amount)}</span>
+                    </button>
+                  ))
+                )}
+                <div className="py-2 flex justify-between font-bold text-amber-300 border-t border-white/10">
+                  <span>Net Cash Used in Investing Activities</span>
+                  <span className="font-mono tabular-nums">{formatCurrency(indirect.investingCashFlow)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="font-bold uppercase tracking-wider text-sky-300 mb-2">
+                Cash Flows from Financing Activities
+              </h4>
+              <div className="divide-y divide-white/[0.06]">
+                {(indirect.financingActivities || []).length === 0 ? (
+                  <div className="py-2 text-zinc-500 italic">No financing activities in this period</div>
+                ) : (
+                  (indirect.financingActivities || []).map((l, idx) => (
+                    <button
+                      type="button"
+                      key={`fin-${idx}`}
+                      disabled={!l.accountCode || !onInspectAccount}
+                      onClick={() => l.accountCode && onInspectAccount?.(l.accountCode)}
+                      className={`w-full text-left py-2 flex justify-between text-zinc-300 pl-3 rounded ${
+                        l.accountCode && onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer" : ""
+                      }`}
+                    >
+                      <span>{l.label}</span>
+                      <span className="font-mono tabular-nums">{formatCurrency(l.amount)}</span>
+                    </button>
+                  ))
+                )}
+                <div className="py-2 flex justify-between font-bold text-sky-300 border-t border-white/10">
+                  <span>Net Cash Provided by Financing Activities</span>
+                  <span className="font-mono tabular-nums">{formatCurrency(indirect.financingCashFlow)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t-2 border-white/15 space-y-1.5 font-mono">
+              <div className="flex justify-between text-zinc-300">
+                <span className="font-sans font-semibold">Net Change in Cash</span>
+                <span>{formatCurrency(indirect.netChangeInCash)}</span>
+              </div>
+              <div className="flex justify-between text-zinc-400">
+                <span className="font-sans">Cash at Beginning of Period</span>
+                <span>{formatCurrency(indirect.beginningCash)}</span>
+              </div>
+              <div className="flex justify-between text-white font-bold text-sm pt-1 border-t border-white/10">
+                <span className="font-sans">Cash at End of Period</span>
+                <span className="text-cyan-300">{formatCurrency(indirect.endingCash)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 min-[340px]:grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+            <div className="cq-card bg-[#0a0c10] border border-white/10 rounded-xl p-2.5 sm:p-3.5 min-w-0">
               <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                 Total Cash In (Deposits)
               </span>
-              <p className="text-xl sm:text-2xl font-black text-emerald-400 mt-1 font-mono tabular-nums">
+              <p className="fluid-kpi-xl font-black text-emerald-400 mt-1 font-mono tabular-nums whitespace-nowrap">
                 {formatCurrency(report.totalCashIn)}
               </p>
               <span className="text-[10px] text-zinc-400 font-mono tabular-nums">
@@ -52,11 +424,11 @@ export function CashFlowTab({ report, isLoading }: CashFlowTabProps) {
               </span>
             </div>
 
-            <div className="surface-glass border border-white/10 rounded-xl p-3 sm:p-3.5">
+            <div className="cq-card bg-[#0a0c10] border border-white/10 rounded-xl p-2.5 sm:p-3.5 min-w-0">
               <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                 Total Cash Out (Disbursements)
               </span>
-              <p className="text-xl sm:text-2xl font-black text-red-400 mt-1 font-mono tabular-nums">
+              <p className="fluid-kpi-xl font-black text-rose-400 mt-1 font-mono tabular-nums whitespace-nowrap">
                 {formatCurrency(report.totalCashOut)}
               </p>
               <span className="text-[10px] text-zinc-400 font-mono tabular-nums">
@@ -64,13 +436,13 @@ export function CashFlowTab({ report, isLoading }: CashFlowTabProps) {
               </span>
             </div>
 
-            <div className="surface-glass border border-white/10 rounded-xl p-3 sm:p-3.5">
+            <div className="cq-card bg-[#0a0c10] border border-white/10 rounded-xl p-2.5 sm:p-3.5 min-w-0">
               <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                 Net Cash Flow
               </span>
               <p
-                className={`text-xl sm:text-2xl font-black mt-1 font-mono tabular-nums ${
-                  report.netCashFlow >= 0 ? "text-emerald-400" : "text-red-400"
+                className={`fluid-kpi-xl font-black mt-1 font-mono tabular-nums whitespace-nowrap ${
+                  report.netCashFlow >= 0 ? "text-emerald-400" : "text-rose-400"
                 }`}
               >
                 {report.netCashFlow >= 0 ? "+" : ""}
@@ -81,121 +453,54 @@ export function CashFlowTab({ report, isLoading }: CashFlowTabProps) {
               </span>
             </div>
 
-            <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-xl p-3 sm:p-3.5 glow-cyan">
-              <div className="flex items-center justify-between">
+            <div className="cq-card bg-cyan-500/10 border border-cyan-500/30 rounded-xl p-2.5 sm:p-3.5 min-w-0">
+              <div className="flex items-center justify-between gap-1 flex-wrap">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">
                   Cash Savings Rate
                 </span>
                 <Badge variant="cyan" size="sm">Retention</Badge>
               </div>
-              <p className="text-xl sm:text-2xl font-black text-cyan-300 mt-1 font-mono tabular-nums">
+              <p className="fluid-kpi-xl font-black text-cyan-300 mt-1 font-mono tabular-nums whitespace-nowrap">
                 {report.savingsRatePercent.toFixed(1)}%
               </p>
-              <span className="text-[10px] text-cyan-400/80">
-                Retained of gross cash inflow
-              </span>
+              <span className="text-[10px] text-cyan-400/80">Retained of gross cash inflow</span>
             </div>
           </div>
 
-          <div className="surface-glass border border-white/5 rounded-xl p-4 sm:p-5 space-y-3">
-            <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
-              <div>
-                <h4 className="text-xs font-bold text-white uppercase tracking-wider">Monthly Cash Flow Trajectory</h4>
-                <p className="text-[11px] text-zinc-400">
-                  Month-by-month inflow vs outflow with cumulative position
-                </p>
-              </div>
-              <span className="text-[11px] font-mono tabular-nums text-zinc-400">
-                {(report.periods ?? []).length} months tracked
-              </span>
-            </div>
-
-            {(report.periods ?? []).length === 0 ? (
-              <div className="py-6 text-center text-zinc-400 text-xs">
-                No cash transactions recorded within this date range.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead>
-                    <tr className="border-b border-white/10 text-zinc-400 uppercase tracking-wider text-[10px]">
-                      <th className="py-2 px-2.5 font-bold">Month</th>
-                      <th className="py-2 px-2.5 font-bold text-right">Cash In (+)</th>
-                      <th className="py-2 px-2.5 font-bold text-right">Cash Out (-)</th>
-                      <th className="py-2 px-2.5 font-bold text-right">Net Flow</th>
-                      <th className="py-2 px-2.5 font-bold text-center">Direction</th>
-                      <th className="py-2 px-2.5 font-bold text-right">Running Position</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/5">
-                    {(report.periods ?? []).map((p) => {
-                      const isPositive = p.netCashFlow >= 0;
-                      return (
-                        <tr key={p.period} className="hover:bg-white/5 transition-colors">
-                          <td className="py-1.5 px-2.5 font-medium text-white">
-                            {formatMonthLabel(p.period)}
-                            <span className="text-zinc-400 text-[10px] ml-1.5 font-mono">({p.period})</span>
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-emerald-400">
-                            {formatCurrency(p.cashIn)}
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-red-400">
-                            {formatCurrency(p.cashOut)}
-                          </td>
-                          <td
-                            className={`py-1.5 px-2.5 text-right font-mono tabular-nums font-bold ${
-                              isPositive ? "text-emerald-400" : "text-red-400"
-                            }`}
-                          >
-                            {isPositive ? "+" : ""}
-                            {formatCurrency(p.netCashFlow)}
-                          </td>
-                          <td className="py-1.5 px-2.5 text-center">
-                            <Badge variant={isPositive ? "success" : "danger"} size="sm" glow={isPositive}>
-                              {isPositive ? "▲ Surplus" : "▼ Burn"}
-                            </Badge>
-                          </td>
-                          <td className="py-1.5 px-2.5 text-right font-mono tabular-nums font-bold text-zinc-200">
-                            {p.runningCashTotal >= 0 ? "+" : ""}
-                            {formatCurrency(p.runningCashTotal)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                  <tfoot>
-                    <tr className="border-t-2 border-white/20 font-bold text-zinc-100">
-                      <td className="py-2 px-2.5 uppercase tracking-wider text-[11px]">Total Period</td>
-                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-emerald-400">
-                        {formatCurrency(report.totalCashIn)}
-                      </td>
-                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-red-400">
-                        {formatCurrency(report.totalCashOut)}
-                      </td>
-                      <td
-                        className={`py-2 px-2.5 text-right font-mono tabular-nums ${
-                          report.netCashFlow >= 0 ? "text-emerald-400" : "text-red-400"
-                        }`}
-                      >
-                        {report.netCashFlow >= 0 ? "+" : ""}
-                        {formatCurrency(report.netCashFlow)}
-                      </td>
-                      <td className="py-2 px-2.5 text-center">
-                        <span className="text-[10px] text-zinc-400 uppercase font-mono">
-                          Net Position
-                        </span>
-                      </td>
-                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-white">
-                        {formatCurrency(report.netCashFlow)}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+          <div className="flex items-center justify-between text-xs px-1">
+            <span className="font-semibold text-zinc-300">
+              Monthly Cash Flow Trajectory ({sortedPeriods.length} shown)
+            </span>
+            {burnMonths.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setBurnOnly((b) => !b)}
+                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                  burnOnly
+                    ? "bg-amber-500/20 border-amber-500/40 text-amber-200"
+                    : "bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10"
+                }`}
+              >
+                {burnOnly ? "Showing Burn Months Only (Reset)" : `Filter Burn Months (${burnMonths.length})`}
+              </button>
             )}
           </div>
-        </div>
-      ) : null}
+
+          <DataTable
+            columns={columns}
+            data={sortedPeriods}
+            rowKey={(p) => p.period}
+            sortField={sortField}
+            sortDirection={sortDir}
+            onSort={handleSort}
+            emptyState={
+              <div className="py-8 text-center text-zinc-400 text-xs rounded-xl border border-white/10 bg-[#0a0c10]">
+                No cash transactions recorded within this date range.
+              </div>
+            }
+          />
+        </>
+      )}
     </div>
   );
 }

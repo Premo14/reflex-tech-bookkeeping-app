@@ -46,7 +46,7 @@ export function Badge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full font-bold uppercase tracking-wider border backdrop-blur-sm ${badgeVariantClasses[variant]} ${sizes[size]} ${glowClass} ${className}`.trim()}
+      className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full font-bold uppercase tracking-wider border backdrop-blur-sm ${badgeVariantClasses[variant]} ${sizes[size]} ${glowClass} ${className}`.trim()}
     >
       {children}
     </span>

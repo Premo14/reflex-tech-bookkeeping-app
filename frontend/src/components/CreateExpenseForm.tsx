@@ -2,8 +2,8 @@ import { useId } from "react";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
 import { MoneyInput } from "./ui/MoneyInput";
-import type { ChartAccount, Expense } from "../types/models";
-import { getGroupedAccounts } from "../utils/accountHierarchy";
+import { ExpenseLineItemsEditor } from "./ExpenseLineItemsEditor";
+import type { ChartAccount, Expense, ExpenseLineItem } from "../types/models";
 
 export type ManualExpenseFormState = Partial<Expense> & {
   date?: string;
@@ -31,9 +31,15 @@ export default function CreateExpenseForm({
   accounts,
 }: CreateExpenseFormProps) {
   const fileInputId = useId();
-  const categoryGroups = getGroupedAccounts(accounts, ["EXPENSE"], {
-    currentSelectedId: form.chartAccountId,
-  });
+
+  const computeTotalFromLines = (items: ExpenseLineItem[], taxVal: number) => {
+    const subtotalCents = items.reduce(
+      (sum, li) => sum + Math.round((Number(li.amount) || 0) * 100),
+      0
+    );
+    const taxCents = Math.round((Number(taxVal) || 0) * 100);
+    return (subtotalCents + taxCents) / 100;
+  };
 
   return (
     <div className="space-y-4">
@@ -69,20 +75,27 @@ export default function CreateExpenseForm({
       <div className="flex flex-col sm:flex-row gap-3 sm:gap-4">
         <div className="flex-1">
           <MoneyInput
-            label="Total"
+            label="Total (Incl. Tax)"
             value={form.amount}
             onChange={(val) => setForm({ ...form, amount: val })}
           />
         </div>
-        <div className="flex gap-3 sm:gap-4">
-          <div className="w-28 sm:w-24">
+        <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:flex gap-3 sm:gap-4">
+          <div className="sm:w-32 min-w-0">
             <MoneyInput
-              label="Tax"
+              label="Tax (In Total)"
               value={form.taxAmount || 0}
-              onChange={(val) => setForm({ ...form, taxAmount: val })}
+              onChange={(val) => {
+                const items = form.lineItems || [];
+                setForm({
+                  ...form,
+                  taxAmount: val,
+                  ...(items.length > 0 ? { amount: computeTotalFromLines(items, val) } : {}),
+                });
+              }}
             />
           </div>
-          <div className="w-28 sm:w-24">
+          <div className="sm:w-24 min-w-0">
             <Select
               searchable
               label="Currency"
@@ -115,34 +128,46 @@ export default function CreateExpenseForm({
         value={form.description || ""}
         onChange={(e) => setForm({ ...form, description: e.target.value })}
       />
-      <Select
-        searchable
-        label="Category (Optional)"
-        value={form.chartAccountId || ""}
-        onChange={(e) =>
-          setForm({
-            ...form,
-            chartAccountId: e.target.value ? Number(e.target.value) : undefined,
-          })
-        }
-      >
-        <option value="">None (Uncategorized)</option>
-        {categoryGroups.map((group) => (
-          <optgroup key={group.subClassId} label={group.label}>
-            {group.options.map((opt) => (
-              <option key={opt.account.id} value={opt.account.id}>
-                {opt.displayName}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-      </Select>
       <Input
         type="text"
         label="Notes (Optional)"
         placeholder="Additional details..."
         value={form.notes || ""}
         onChange={(e) => setForm({ ...form, notes: e.target.value })}
+      />
+
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
+        <Select
+          label="Payment Status"
+          value={form.paymentStatus || "PAID"}
+          onChange={(e) => setForm({ ...form, paymentStatus: e.target.value })}
+        >
+          <option value="PAID">Paid</option>
+          <option value="UNPAID">Unpaid (Accounts Payable)</option>
+          <option value="PARTIALLY_PAID">Partially Paid</option>
+        </Select>
+        {form.paymentStatus === "UNPAID" || form.paymentStatus === "PARTIALLY_PAID" ? (
+          <Input
+            type="date"
+            label="Due Date"
+            value={form.dueDate || ""}
+            onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+          />
+        ) : (
+          <div />
+        )}
+      </div>
+
+      <ExpenseLineItemsEditor
+        lineItems={form.lineItems || []}
+        onChange={(items) =>
+          setForm({
+            ...form,
+            lineItems: items,
+            amount: computeTotalFromLines(items, Number(form.taxAmount) || 0),
+          })
+        }
+        accounts={accounts}
       />
 
       <div>

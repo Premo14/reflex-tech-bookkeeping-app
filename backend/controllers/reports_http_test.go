@@ -18,7 +18,9 @@ func setupReportRoutes(app *fiber.App) {
 	api.Get("/cash-flow", GetCashFlowSummary)
 	api.Get("/vendor-spend", GetVendorSpendReport)
 	api.Get("/ar-aging", GetARAgingReport)
+	api.Get("/ap-aging", GetAPAgingReport)
 	api.Get("/trial-balance", GetTrialBalance)
+	api.Get("/general-ledger", GetGeneralLedgerReport)
 }
 
 func TestReportsNilDBGuards(t *testing.T) {
@@ -275,5 +277,170 @@ func TestReportsHTTPEndpointsFullIntegration(t *testing.T) {
 	}
 	if found9998 != 25.0 {
 		t.Fatalf("expected Trial Balance 9998 Uncategorized Income = 25.0 (excluding $300 LIABILITY card payment), got %v", found9998)
+	}
+}
+
+func TestReportsBasisFilteringAndSubledgerGuards(t *testing.T) {
+	testDB := setupTestDB(t)
+	defer teardownTestDB()
+
+	app := fiber.New()
+	setupReportRoutes(app)
+
+	checking := models.ChartAccount{Code: "1010", Name: "Operating Checking", Type: "ASSET", Active: true}
+	ar := models.ChartAccount{Code: "1100", Name: "Accounts Receivable", Type: "ASSET", Active: true}
+	rev := models.ChartAccount{Code: "4010", Name: "Consulting Revenue", Type: "REVENUE", Active: true}
+	expCat := models.ChartAccount{Code: "5010", Name: "Office Supplies", Type: "EXPENSE", Active: true}
+	testDB.Create(&checking)
+	testDB.Create(&ar)
+	testDB.Create(&rev)
+	testDB.Create(&expCat)
+
+	// Seed a vendor for AP aging vendorId check
+	vendor := models.Vendor{Name: "Prior Vendor LLC", Active: true}
+	testDB.Create(&vendor)
+
+	// 1. Journal entries for GL basis filtering (BOTH vs ACCRUAL_ONLY vs VOIDED)
+	dIn := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	jeBoth := models.JournalEntry{
+		EntryNumber: "JE-GL-BOTH",
+		EntryDate:   dIn,
+		SourceType:  "MANUAL",
+		Status:      "POSTED",
+		BasisScope:  "BOTH",
+		Memo:        "Cash Retainer",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: checking.ID, Debit: models.NewMoney(500), Credit: models.NewMoney(0)},
+			{LineOrder: 2, ChartAccountID: rev.ID, Debit: models.NewMoney(0), Credit: models.NewMoney(500)},
+		},
+	}
+	jeAccrualOnly := models.JournalEntry{
+		EntryNumber: "JE-GL-ACCRUAL",
+		EntryDate:   dIn,
+		SourceType:  "INVOICE",
+		Status:      "POSTED",
+		BasisScope:  "ACCRUAL_ONLY",
+		Memo:        "Open Unpaid Invoice",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: ar.ID, Debit: models.NewMoney(1200), Credit: models.NewMoney(0)},
+			{LineOrder: 2, ChartAccountID: rev.ID, Debit: models.NewMoney(0), Credit: models.NewMoney(1200)},
+		},
+	}
+	jeVoided := models.JournalEntry{
+		EntryNumber: "JE-GL-VOIDED",
+		EntryDate:   dIn,
+		SourceType:  "MANUAL",
+		Status:      "VOIDED",
+		BasisScope:  "BOTH",
+		Memo:        "Voided Entry",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: checking.ID, Debit: models.NewMoney(999), Credit: models.NewMoney(0)},
+			{LineOrder: 2, ChartAccountID: rev.ID, Debit: models.NewMoney(0), Credit: models.NewMoney(999)},
+		},
+	}
+	testDB.Create(&jeBoth)
+	testDB.Create(&jeAccrualOnly)
+	testDB.Create(&jeVoided)
+
+	code, glCash := doJSONMap(t, app, "GET", "/api/reports/general-ledger?startDate=2026-06-01&endDate=2026-06-30&basis=CASH", nil)
+	if code != 200 || glCash["basis"] != "CASH" {
+		t.Fatalf("expected 200 CASH general ledger, got code=%d body=%v", code, glCash)
+	}
+	cashEntries := glCash["entries"].([]interface{})
+	if len(cashEntries) != 1 || cashEntries[0].(map[string]interface{})["entryNumber"] != "JE-GL-BOTH" {
+		t.Fatalf("CASH GL should only include BOTH entries (not ACCRUAL_ONLY or VOIDED), got %v", cashEntries)
+	}
+
+	code, glAccrual := doJSONMap(t, app, "GET", "/api/reports/general-ledger?startDate=2026-06-01&endDate=2026-06-30&basis=ACCRUAL", nil)
+	if code != 200 || glAccrual["basis"] != "ACCRUAL" {
+		t.Fatalf("expected 200 ACCRUAL general ledger, got code=%d body=%v", code, glAccrual)
+	}
+	if len(glAccrual["entries"].([]interface{})) != 2 {
+		t.Fatalf("ACCRUAL GL should include BOTH + ACCRUAL_ONLY (2 entries), got %v", glAccrual["entries"])
+	}
+
+	// 2. AP Aging asOfDate cutoff, vendorId, and basis
+	testDB.Create(&models.Expense{
+		Timestamp:      time.Date(2026, 6, 5, 12, 0, 0, 0, time.UTC),
+		Vendor:         "Prior Vendor LLC",
+		VendorID:       &vendor.ID,
+		Description:    "Before cutoff unpaid bill",
+		Amount:         models.NewMoney(350),
+		BalanceDue:     models.NewMoney(350),
+		PaymentStatus:  "UNPAID",
+		ChartAccountID: &expCat.ID,
+		ReviewStatus:   "APPROVED",
+	})
+	testDB.Create(&models.Expense{
+		Timestamp:      time.Date(2026, 6, 20, 12, 0, 0, 0, time.UTC),
+		Vendor:         "Future Vendor LLC",
+		Description:    "After cutoff unpaid bill",
+		Amount:         models.NewMoney(900),
+		BalanceDue:     models.NewMoney(900),
+		PaymentStatus:  "UNPAID",
+		ChartAccountID: &expCat.ID,
+		ReviewStatus:   "APPROVED",
+	})
+	code, apResp := doJSONMap(t, app, "GET", "/api/reports/ap-aging?asOfDate=2026-06-15&basis=CASH", nil)
+	if code != 200 {
+		t.Fatalf("expected 200 ap-aging, got %d", code)
+	}
+	apRep := apResp["report"].(map[string]interface{})
+	if apRep["basis"] != "CASH" || apRep["totalPayables"] != 350.0 {
+		t.Fatalf("expected ap-aging basis=CASH and totalPayables=350 (excluding post-cutoff bill), got %v", apRep)
+	}
+	foundVendorID := false
+	for _, b := range apRep["buckets"].([]interface{}) {
+		for _, item := range b.(map[string]interface{})["expenses"].([]interface{}) {
+			if item.(map[string]interface{})["vendorId"] != nil {
+				foundVendorID = true
+			}
+		}
+	}
+	if !foundVendorID {
+		t.Fatalf("expected ap-aging bill item to include vendorId")
+	}
+
+	// 3. AR Aging excludes PENDING, IGNORED, and DELETED invoices
+	testDB.Create(&models.Invoice{InvoiceNumber: "INV-ACTIVE", ClientName: "Good Client", IssueDate: dIn, DueDate: dIn.AddDate(0, 0, 10), TotalAmount: models.NewMoney(200), BalanceDue: models.NewMoney(200), Status: "SENT"})
+	testDB.Create(&models.Invoice{InvoiceNumber: "INV-PEND", ClientName: "Pending Client", IssueDate: dIn, DueDate: dIn.AddDate(0, 0, 10), TotalAmount: models.NewMoney(111), BalanceDue: models.NewMoney(111), Status: "PENDING"})
+	testDB.Create(&models.Invoice{InvoiceNumber: "INV-IGN", ClientName: "Ignored Client", IssueDate: dIn, DueDate: dIn.AddDate(0, 0, 10), TotalAmount: models.NewMoney(222), BalanceDue: models.NewMoney(222), Status: "IGNORED"})
+	testDB.Create(&models.Invoice{InvoiceNumber: "INV-DEL", ClientName: "Deleted Client", IssueDate: dIn, DueDate: dIn.AddDate(0, 0, 10), TotalAmount: models.NewMoney(333), BalanceDue: models.NewMoney(333), Status: "DELETED"})
+	code, arResp := doJSONMap(t, app, "GET", "/api/reports/ar-aging?asOfDate=2026-06-30", nil)
+	if code != 200 {
+		t.Fatalf("expected 200 ar-aging, got %d", code)
+	}
+	arRep := arResp["report"].(map[string]interface{})
+	if arRep["totalReceivables"] != 200.0 {
+		t.Fatalf("expected ar-aging totalReceivables=200 (excluding PENDING/IGNORED/DELETED), got %v", arRep["totalReceivables"])
+	}
+
+	// 4. Cash Flow subtracts prior unlinked physical cash-tender expense from beginningCash and returns basis
+	testDB.Create(&models.BankTransaction{
+		Date:        time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC),
+		Description: "OPENING DEPOSIT",
+		Amount:      models.NewMoney(1000),
+		FITID:       "CF-BEG-1",
+		ChartAccountID: &checking.ID,
+		CategoryAccountID: &rev.ID,
+		ReviewStatus: "APPROVED",
+	})
+	testDB.Create(&models.Expense{
+		Timestamp:     time.Date(2026, 5, 15, 12, 0, 0, 0, time.UTC),
+		Vendor:        "Cash Hardware",
+		Description:   "Prior physical cash spend",
+		Amount:        models.NewMoney(125),
+		Tender:        "cash",
+		PaymentStatus: "PAID",
+		ChartAccountID: &expCat.ID,
+		ReviewStatus:  "APPROVED",
+	})
+	code, cfResp := doJSONMap(t, app, "GET", "/api/reports/cash-flow?startDate=2026-06-01&endDate=2026-06-30&basis=CASH", nil)
+	if code != 200 {
+		t.Fatalf("expected 200 cash-flow, got %d", code)
+	}
+	cfRep := cfResp["report"].(map[string]interface{})
+	if cfRep["basis"] != "CASH" || cfRep["beginningCash"] != 875.0 {
+		t.Fatalf("expected cash-flow basis=CASH and beginningCash=875 (1000 bank - 125 prior cash expense), got %v", cfRep)
 	}
 }

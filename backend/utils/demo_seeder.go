@@ -140,22 +140,70 @@ func RemoveDemoDataset() (DemoDatasetStatus, error) {
 			return err
 		}
 
-		// 4. Hard-delete demo expenses
+		// 4. Hard-delete demo expenses & child line items
 		if len(demoExpIDs) > 0 {
+			if tx.Migrator().HasTable(&models.ExpenseLineItem{}) {
+				if err := tx.Where("expense_id IN ?", demoExpIDs).Delete(&models.ExpenseLineItem{}).Error; err != nil {
+					return err
+				}
+			}
+			if tx.Migrator().HasTable(&models.JournalEntry{}) {
+				var jeIDs []uint
+				tx.Model(&models.JournalEntry{}).Where("source_type = 'EXPENSE' AND source_id IN ?", demoExpIDs).Pluck("id", &jeIDs)
+				if len(jeIDs) > 0 {
+					tx.Where("journal_entry_id IN ?", jeIDs).Delete(&models.JournalLine{})
+					tx.Where("id IN ?", jeIDs).Delete(&models.JournalEntry{})
+				}
+			}
 			if err := tx.Unscoped().Where("id IN ?", demoExpIDs).Delete(&models.Expense{}).Error; err != nil {
 				return err
 			}
 		}
 
-		// 5. Delete demo invoices
+		// 5. Delete demo invoices & child line items / payments
 		if len(demoInvIDs) > 0 {
+			if tx.Migrator().HasTable(&models.InvoiceLineItem{}) {
+				_ = tx.Where("invoice_id IN ?", demoInvIDs).Delete(&models.InvoiceLineItem{}).Error
+			}
+			if tx.Migrator().HasTable(&models.InvoicePayment{}) {
+				var pmtIDs []uint
+				tx.Model(&models.InvoicePayment{}).Where("invoice_id IN ?", demoInvIDs).Pluck("id", &pmtIDs)
+				if len(pmtIDs) > 0 && tx.Migrator().HasTable(&models.JournalEntry{}) {
+					var jeIDs []uint
+					tx.Model(&models.JournalEntry{}).Where("source_type = 'INVOICE_PAYMENT' AND source_id IN ?", pmtIDs).Pluck("id", &jeIDs)
+					if len(jeIDs) > 0 {
+						tx.Where("journal_entry_id IN ?", jeIDs).Delete(&models.JournalLine{})
+						tx.Where("id IN ?", jeIDs).Delete(&models.JournalEntry{})
+					}
+				}
+				_ = tx.Where("invoice_id IN ?", demoInvIDs).Delete(&models.InvoicePayment{}).Error
+			}
+			if tx.Migrator().HasTable(&models.JournalEntry{}) {
+				var jeIDs []uint
+				tx.Model(&models.JournalEntry{}).Where("source_type = 'INVOICE' AND source_id IN ?", demoInvIDs).Pluck("id", &jeIDs)
+				if len(jeIDs) > 0 {
+					tx.Where("journal_entry_id IN ?", jeIDs).Delete(&models.JournalLine{})
+					tx.Where("id IN ?", jeIDs).Delete(&models.JournalEntry{})
+				}
+			}
 			if err := tx.Where("id IN ?", demoInvIDs).Delete(&models.Invoice{}).Error; err != nil {
 				return err
 			}
 		}
 
-		// 6. Hard-delete demo bank transactions
+		// 6. Hard-delete demo bank transactions & splits
 		if len(demoTxIDs) > 0 {
+			if tx.Migrator().HasTable(&models.BankTransactionSplit{}) {
+				_ = tx.Where("bank_transaction_id IN ?", demoTxIDs).Delete(&models.BankTransactionSplit{}).Error
+			}
+			if tx.Migrator().HasTable(&models.JournalEntry{}) {
+				var jeIDs []uint
+				tx.Model(&models.JournalEntry{}).Where("source_type = 'BANK_TRANSACTION' AND source_id IN ?", demoTxIDs).Pluck("id", &jeIDs)
+				if len(jeIDs) > 0 {
+					tx.Where("journal_entry_id IN ?", jeIDs).Delete(&models.JournalLine{})
+					tx.Where("id IN ?", jeIDs).Delete(&models.JournalEntry{})
+				}
+			}
 			if err := tx.Unscoped().Where("id IN ?", demoTxIDs).Delete(&models.BankTransaction{}).Error; err != nil {
 				return err
 			}
@@ -486,12 +534,26 @@ func SeedDemoDataset() (DemoDatasetStatus, error) {
 		if IsCashTender(NormalizeTender(tender)) {
 			alloc = "BALANCED"
 		}
+		totalM := models.NewMoney(amount)
+		taxM := models.NewMoney(tax)
+		subM := totalM.Sub(taxM)
+		if subM.Cents < 0 {
+			subM = totalM
+		}
+		ledgerStatus := "UNCATEGORIZED"
+		if catID != nil {
+			ledgerStatus = "POSTED"
+		}
 		exp := models.Expense{
 			Timestamp:        mustDate(dateStr),
 			Vendor:           vendor,
 			Description:      desc,
-			Amount:           models.NewMoney(amount),
-			TaxAmount:        models.NewMoney(tax),
+			Subtotal:         subM,
+			Amount:           totalM,
+			TaxAmount:        taxM,
+			AmountPaid:       totalM,
+			BalanceDue:       models.NewMoney(0),
+			PaymentStatus:    "PAID",
 			CurrencyCode:     "USD",
 			Tender:           NormalizeTender(tender),
 			ChartAccountID:   catID,
@@ -499,9 +561,24 @@ func SeedDemoDataset() (DemoDatasetStatus, error) {
 			Notes:            demoMarker + " Demo scenario record",
 			IsManual:         !withReceipt,
 			AllocationStatus: alloc,
+			LedgerStatus:     ledgerStatus,
 			ReviewStatus:     reviewStatus,
 			ExclusionReason:  exclReason,
 			ExclusionNote:    exclNote,
+		}
+		if db.DB.Migrator().HasTable(&models.ExpenseLineItem{}) && totalM.Cents > 0 {
+			exp.LineItems = []models.ExpenseLineItem{
+				{
+					LineOrder:       0,
+					Description:     desc,
+					Quantity:        1,
+					UnitPrice:       subM,
+					Amount:          subM,
+					AllocatedTax:    taxM,
+					TotalLineAmount: totalM,
+					ChartAccountID:  catID,
+				},
+			}
 		}
 		db.DB.Create(&exp)
 		attachDemoReceipt(&exp, withReceipt)
@@ -1011,8 +1088,9 @@ func SeedDemoDataset() (DemoDatasetStatus, error) {
 	}
 	db.DB.Create(&inv9)
 
-	// Final recompute of all allocation statuses
+	// Final recompute of all allocation statuses & double-entry General Ledger JournalEntries
 	UpdateAllocationStatuses()
+	_ = SyncAllJournalEntries(db.DB)
 
 	log.Println("Rich Jan–Nov 2026 demo dataset seeded successfully!")
 	return GetDemoDatasetStatus()

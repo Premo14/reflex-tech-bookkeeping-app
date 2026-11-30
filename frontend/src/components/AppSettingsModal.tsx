@@ -1,45 +1,59 @@
 import { useState, useEffect, useRef } from "react";
-import { Modal } from "./ui/Modal";
 import { Button } from "./ui/Button";
 import { Badge } from "./ui/Badge";
 import { Input } from "./ui/Input";
+import { Select } from "./ui/Select";
 import { useConfirm } from "./ui/confirmContext";
-import { updateSettings, browseHostDirectories, getSystemBackupDownloadUrl, restoreSystemBackup } from "../services/api";
-import BankRulesTab from "./BankRulesTab";
+import {
+  updateSettings,
+  browseHostDirectories,
+  getSystemBackupDownloadUrl,
+  restoreSystemBackup,
+} from "../services/api";
+import {
+  APP_THEMES,
+  BRAND_PALETTES,
+  applyAppearanceToDocument,
+  resizeImageToDataUrl,
+  type AppThemeId,
+  type BrandPaletteId,
+} from "../utils/theme";
 
 interface AppSettingsModalProps {
-  isOpen: boolean;
+  isOpen?: boolean;
   suspended?: boolean;
-  onClose: () => void;
+  onClose?: () => void;
   settings: Record<string, string>;
   refreshSettings: () => void;
-  initialTab?: 'storage' | 'rules';
-  initialRuleData?: {
-    name?: string;
-    descriptionKeyword?: string;
-    categoryAccountId?: number | null;
-  } | null;
-  onRulesApplied?: () => void;
 }
 
+const FISCAL_MONTHS = [
+  { value: "01", label: "January (Calendar Year)" },
+  { value: "02", label: "February" },
+  { value: "03", label: "March" },
+  { value: "04", label: "April" },
+  { value: "05", label: "May" },
+  { value: "06", label: "June" },
+  { value: "07", label: "July" },
+  { value: "08", label: "August" },
+  { value: "09", label: "September" },
+  { value: "10", label: "October" },
+  { value: "11", label: "November" },
+  { value: "12", label: "December" },
+];
+
 export default function AppSettingsModal({
-  isOpen,
-  suspended = false,
-  onClose,
+  isOpen = true,
   settings,
   refreshSettings,
-  initialTab = 'storage',
-  initialRuleData,
-  onRulesApplied,
 }: AppSettingsModalProps) {
   const { confirm } = useConfirm();
   const hostHome = settings["HostHomePath"] || "/Users/aj";
   const defaultDropboxPath = settings["DefaultDocumentDropboxPath"] || `${hostHome}/Documents/document-data`;
   const currentPath = settings["DocumentDropboxPath"] || defaultDropboxPath;
-  const [activeTab, setActiveTab] = useState<'storage' | 'rules'>(initialTab);
   const [folderPath, setFolderPath] = useState(currentPath);
   const [isSaving, setIsSaving] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   // Host folder browser state
   const [showBrowser, setShowBrowser] = useState(false);
@@ -48,13 +62,33 @@ export default function AppSettingsModal({
   const [browserDirs, setBrowserDirs] = useState<string[]>([]);
   const [isLoadingDirs, setIsLoadingDirs] = useState(false);
 
+  // Company & Tax profile state
   const [companyNameInput, setCompanyNameInput] = useState(settings["CompanyName"] || "Unnamed Company");
-  const [isSavingCompany, setIsSavingCompany] = useState(false);
+  const [companyEmailInput, setCompanyEmailInput] = useState(settings["CompanyEmail"] || "");
+  const [companyPhoneInput, setCompanyPhoneInput] = useState(settings["CompanyPhone"] || "");
+  const [companyAddressInput, setCompanyAddressInput] = useState(settings["CompanyAddress"] || "");
+  const [companyIcon, setCompanyIcon] = useState(settings["CompanyIcon"] || "");
+  const [entityTypeInput, setEntityTypeInput] = useState(settings["EntityType"] || "SOLE_PROP");
+  const [taxMethodInput, setTaxMethodInput] = useState(settings["TaxAccountingMethod"] || "CASH");
+  const [defaultBasisInput, setDefaultBasisInput] = useState(settings["DefaultAccountingBasis"] || "ACCRUAL");
+  const [fiscalYearStartInput, setFiscalYearStartInput] = useState(settings["FiscalYearStart"] || "01");
+  const [isUploadingIcon, setIsUploadingIcon] = useState(false);
   const [companySaveStatus, setCompanySaveStatus] = useState<string | null>(null);
+  const iconInputRef = useRef<HTMLInputElement>(null);
+  const saveTimersRef = useRef<Record<string, number>>({});
+
+  // Appearance & Branding state
+  const [selectedTheme, setSelectedTheme] = useState<AppThemeId>(
+    (settings["AppTheme"] as AppThemeId) || "obsidian"
+  );
+  const [selectedPalette, setSelectedPalette] = useState<BrandPaletteId>(
+    (settings["BrandPalette"] as BrandPaletteId) || "emerald"
+  );
+  const [customHexInput, setCustomHexInput] = useState(settings["BrandCustomHex"] || "#10b981");
+  const [appearanceStatus, setAppearanceStatus] = useState<string | null>(null);
 
   const [isRestoring, setIsRestoring] = useState(false);
-  const [restoreStatus, setRestoreStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [isEditingRule, setIsEditingRule] = useState(false);
+  const [restoreStatus, setRestoreStatus] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -77,14 +111,14 @@ export default function AppSettingsModal({
       const txCount = result.restored.transactions ?? 0;
       const expCount = result.restored.expenses ?? 0;
       setRestoreStatus({
-        type: 'success',
+        type: "success",
         text: `Backup restored successfully! (${txCount} transactions, ${expCount} expenses processed)`,
       });
       refreshSettings();
       setTimeout(() => setRestoreStatus(null), 6000);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to restore backup";
-      setRestoreStatus({ type: 'error', text: `Restore failed: ${msg}` });
+      setRestoreStatus({ type: "error", text: `Restore failed: ${msg}` });
     } finally {
       setIsRestoring(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -92,17 +126,17 @@ export default function AppSettingsModal({
   };
 
   const getNormalizedTarget = (input: string) => {
-    let trimmed = input.trim().replace(/\/+$/, '');
-    if (!trimmed || trimmed === '.' || trimmed === './document-data' || trimmed === 'document-data') {
+    let trimmed = input.trim().replace(/\/+$/, "");
+    if (!trimmed || trimmed === "." || trimmed === "./document-data" || trimmed === "document-data") {
       return defaultDropboxPath;
     }
-    if (trimmed.startsWith('~')) {
+    if (trimmed.startsWith("~")) {
       trimmed = trimmed.replace(/^~/, hostHome);
     }
-    if (trimmed.startsWith('home/') || trimmed.startsWith('Users/')) {
-      trimmed = '/' + trimmed;
+    if (trimmed.startsWith("home/") || trimmed.startsWith("Users/")) {
+      trimmed = "/" + trimmed;
     }
-    if (trimmed.endsWith('/document-data')) {
+    if (trimmed.endsWith("/document-data")) {
       return trimmed;
     }
     return `${trimmed}/document-data`;
@@ -117,35 +151,142 @@ export default function AppSettingsModal({
     let active = true;
     void Promise.resolve().then(() => {
       if (!active) return;
-      setActiveTab(initialTab || 'storage');
       setFolderPath(settings["DocumentDropboxPath"] || defaultDropboxPath);
       setCompanyNameInput(settings["CompanyName"] || "Unnamed Company");
+      setCompanyEmailInput(settings["CompanyEmail"] || "");
+      setCompanyPhoneInput(settings["CompanyPhone"] || "");
+      setCompanyAddressInput(settings["CompanyAddress"] || "");
+      setCompanyIcon(settings["CompanyIcon"] || "");
+      setEntityTypeInput(settings["EntityType"] || "SOLE_PROP");
+      setTaxMethodInput(settings["TaxAccountingMethod"] || "CASH");
+      setDefaultBasisInput(settings["DefaultAccountingBasis"] || "ACCRUAL");
+      setFiscalYearStartInput(settings["FiscalYearStart"] || "01");
+      setSelectedTheme((settings["AppTheme"] as AppThemeId) || "obsidian");
+      setSelectedPalette((settings["BrandPalette"] as BrandPaletteId) || "emerald");
+      setCustomHexInput(settings["BrandCustomHex"] || "#10b981");
       setCompanySaveStatus(null);
+      setAppearanceStatus(null);
       setStatusMessage(null);
       setShowBrowser(false);
     });
     return () => {
       active = false;
     };
-  }, [isOpen, settings, initialTab, defaultDropboxPath]);
+  }, [isOpen, settings, defaultDropboxPath]);
 
-  const handleSaveCompany = async () => {
-    setIsSavingCompany(true);
+  useEffect(() => {
+    const timers = saveTimersRef.current;
+    return () => {
+      Object.values(timers).forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
+
+  const saveFieldNow = async (key: string, value: string) => {
+    setCompanySaveStatus("Saving...");
     try {
-      await updateSettings("CompanyName", companyNameInput.trim() || "Unnamed Company");
-      setCompanySaveStatus("Company name saved!");
+      await updateSettings(key, value);
+      setCompanySaveStatus("Saved");
+      refreshSettings();
+      window.setTimeout(() => {
+        setCompanySaveStatus((prev) => (prev === "Saved" ? null : prev));
+      }, 2000);
+    } catch (err: unknown) {
+      setCompanySaveStatus(err instanceof Error ? err.message : "Failed to save");
+    }
+  };
+
+  const scheduleSaveField = (key: string, value: string) => {
+    if (saveTimersRef.current[key]) {
+      window.clearTimeout(saveTimersRef.current[key]);
+    }
+    setCompanySaveStatus("Saving...");
+    saveTimersRef.current[key] = window.setTimeout(() => {
+      void saveFieldNow(key, value);
+    }, 350);
+  };
+
+  const handleIconUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsUploadingIcon(true);
+    try {
+      const dataUrl = await resizeImageToDataUrl(file, 256);
+      await updateSettings("CompanyIcon", dataUrl);
+      setCompanyIcon(dataUrl);
+      setCompanySaveStatus("Company icon updated!");
       refreshSettings();
       setTimeout(() => setCompanySaveStatus(null), 3000);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to update company name";
-      setCompanySaveStatus(msg);
+      setCompanySaveStatus(err instanceof Error ? err.message : "Failed to upload icon");
     } finally {
-      setIsSavingCompany(false);
+      setIsUploadingIcon(false);
+      if (iconInputRef.current) iconInputRef.current.value = "";
+    }
+  };
+
+  const handleRemoveIcon = async () => {
+    setIsUploadingIcon(true);
+    try {
+      await updateSettings("CompanyIcon", "");
+      setCompanyIcon("");
+      setCompanySaveStatus("Company icon removed.");
+      refreshSettings();
+      setTimeout(() => setCompanySaveStatus(null), 3000);
+    } catch (err: unknown) {
+      setCompanySaveStatus(err instanceof Error ? err.message : "Failed to remove icon");
+    } finally {
+      setIsUploadingIcon(false);
+    }
+  };
+
+  const handleThemeChange = async (themeId: AppThemeId) => {
+    setSelectedTheme(themeId);
+    applyAppearanceToDocument({
+      ...settings,
+      AppTheme: themeId,
+      BrandPalette: selectedPalette,
+      BrandCustomHex: customHexInput,
+    });
+    try {
+      await updateSettings("AppTheme", themeId);
+      setAppearanceStatus("Theme saved.");
+      refreshSettings();
+      setTimeout(() => setAppearanceStatus(null), 2500);
+    } catch (err: unknown) {
+      setAppearanceStatus(err instanceof Error ? err.message : "Failed to save theme");
+    }
+  };
+
+  const handlePaletteChange = async (paletteId: BrandPaletteId, customHex?: string) => {
+    const nextHex = customHex ?? customHexInput;
+    setSelectedPalette(paletteId);
+    if (customHex !== undefined) setCustomHexInput(customHex);
+    applyAppearanceToDocument({
+      ...settings,
+      AppTheme: selectedTheme,
+      BrandPalette: paletteId,
+      BrandCustomHex: nextHex,
+    });
+    try {
+      await updateSettings("BrandPalette", paletteId);
+      if (paletteId === "custom" && /^#[0-9a-fA-F]{6}$/.test(nextHex)) {
+        await updateSettings("BrandCustomHex", nextHex);
+      }
+      setAppearanceStatus("Brand palette saved.");
+      refreshSettings();
+      setTimeout(() => setAppearanceStatus(null), 2500);
+    } catch (err: unknown) {
+      setAppearanceStatus(err instanceof Error ? err.message : "Failed to save brand palette");
     }
   };
 
   const handleOpenBrowser = async (startPath?: string) => {
-    const p = startPath || (folderPath.startsWith('/') || folderPath.startsWith('home/') || folderPath.startsWith('Users/') ? folderPath.replace(/\/document-data$/, '') : hostHome);
+    const p =
+      startPath !== undefined
+        ? startPath
+        : folderPath.startsWith("/") || folderPath.startsWith("home/") || folderPath.startsWith("Users/")
+        ? folderPath.replace(/\/document-data$/, "") || "/"
+        : hostHome;
     setShowBrowser(true);
     await navigateBrowser(p);
   };
@@ -158,7 +299,6 @@ export default function AppSettingsModal({
       setBrowserParent(res.parentPath);
       setBrowserDirs(res.directories || []);
     } catch {
-      // Fallback to hostHome
       try {
         const fallback = await browseHostDirectories(hostHome);
         setBrowserPath(fallback.currentPath);
@@ -175,7 +315,7 @@ export default function AppSettingsModal({
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!folderPath.trim()) {
-      setStatusMessage({ type: 'error', text: 'Folder path cannot be empty.' });
+      setStatusMessage({ type: "error", text: "Folder path cannot be empty." });
       return;
     }
 
@@ -185,14 +325,14 @@ export default function AppSettingsModal({
     try {
       await updateSettings("DocumentDropboxPath", folderPath.trim());
       setStatusMessage({
-        type: 'success',
-        text: `Successfully moved document-data to ${normalizedTarget}! All child files preserved, permissions set to 0777.`
+        type: "success",
+        text: `Moved document-data to ${normalizedTarget}.`,
       });
       refreshSettings();
     } catch (err: unknown) {
       setStatusMessage({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to update dropbox location.'
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to update dropbox location.",
       });
     } finally {
       setIsSaving(false);
@@ -204,274 +344,379 @@ export default function AppSettingsModal({
     setShowBrowser(false);
   };
 
+  if (!isOpen) return null;
+
   return (
-    <Modal
-      isOpen={isOpen}
-      suspended={suspended}
-      onClose={onClose}
-      title={
-        <div className="flex items-center gap-2">
-          <svg className="w-5 h-5 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-          </svg>
-          <span className="font-bold text-white">Settings</span>
-        </div>
-      }
-      maxWidth="4xl"
-      bodyClassName="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0 custom-scrollbar max-h-[85vh]"
-      footer={
-        activeTab === 'storage' ? (
-          <div className="flex justify-end w-full gap-2">
-            <Button variant="secondary" size="sm" onClick={onClose}>
-              Close
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              glow
-              onClick={() => void handleSave()}
-              disabled={isSaving || !isChanged}
-            >
-              {isSaving ? "Moving Folder..." : isChanged ? "Move Folder & Connect" : "Location Connected"}
-            </Button>
-          </div>
-        ) : isEditingRule ? null : (
-          <div className="flex justify-end w-full">
-            <Button variant="secondary" size="sm" onClick={onClose}>
-              Close
-            </Button>
-          </div>
-        )
-      }
-    >
-      <div className="space-y-4">
-        {/* Navigation Tabs */}
-        <div role="tablist" aria-label="Settings Sections" className="flex border-b border-white/10 gap-1 pb-1">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'storage'}
-            onClick={() => setActiveTab('storage')}
-            className={`px-4 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-2 cursor-pointer touch-glow-emerald ${
-              activeTab === 'storage'
-                ? 'border-emerald-500 text-emerald-400 bg-white/5 rounded-t-lg'
-                : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/5 rounded-t-lg'
-            }`}
-          >
-            <svg className="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-            </svg>
-            Storage & System
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'rules'}
-            onClick={() => setActiveTab('rules')}
-            className={`px-4 py-2 text-xs font-bold transition-all border-b-2 flex items-center gap-2 cursor-pointer touch-glow-emerald ${
-              activeTab === 'rules'
-                ? 'border-emerald-500 text-emerald-400 bg-white/5 rounded-t-lg'
-                : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/5 rounded-t-lg'
-            }`}
-          >
-            <svg className="w-4 h-4 text-emerald-400" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            Bank Rules
-          </button>
+    <div className="w-full max-w-4xl mx-auto py-2 space-y-8 text-xs">
+      {/* Page Header */}
+      <div className="border-b border-white/[0.08] pb-4">
+        <h2 className="text-lg font-semibold text-white tracking-tight">Settings</h2>
+        <p className="text-xs text-zinc-400 mt-0.5">
+          Company profile, appearance, document storage, and backups.
+        </p>
+      </div>
+
+      {/* Section 1: Company & Tax Profile */}
+      <section className="grid grid-cols-1 md:grid-cols-12 gap-6 pb-8 border-b border-white/[0.08]">
+        <div className="md:col-span-4 space-y-1">
+          <h3 className="text-sm font-semibold text-white">Company &amp; Tax</h3>
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Shown on invoices, financial reports, and tax filings.
+          </p>
+          {companySaveStatus && (
+            <p className="text-xs font-medium text-emerald-400 pt-1">{companySaveStatus}</p>
+          )}
         </div>
 
-        {activeTab === 'rules' ? (
-          <BankRulesTab
-            initialRuleData={initialRuleData}
-            onRulesApplied={onRulesApplied}
-            onEditingChange={setIsEditingRule}
-          />
-        ) : (
-          <div className="space-y-4">
-            {/* Company Profile Card */}
-            <div className="p-4 rounded-xl surface-glass border border-white/10 space-y-3">
-              <div className="flex items-center justify-between">
-                <label htmlFor="settings-company-name" className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
-                  Company Profile & Legal Entity
-                </label>
-                {companySaveStatus && (
-                  <span className="text-[11px] font-semibold text-emerald-400">
-                    {companySaveStatus}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-zinc-400 leading-relaxed">
-                Set the registered company name displayed on your sidebar, client invoices, and Schedule C tax summaries.
-              </p>
-              <div className="flex gap-2">
-                <Input
-                  id="settings-company-name"
-                  type="text"
-                  value={companyNameInput}
-                  onChange={(e) => setCompanyNameInput(e.target.value)}
-                  placeholder="e.g. Acme Contracting LLC"
-                  className="text-xs flex-1"
-                />
+        <div className="md:col-span-8 space-y-4">
+          {/* Company Icon Upload */}
+          <div className="flex items-center gap-4 pb-2">
+            <div className="w-12 h-12 rounded-xl border border-white/15 brand-icon-badge flex items-center justify-center overflow-hidden shrink-0">
+              {companyIcon ? (
+                <img src={companyIcon} alt="Company icon" className="w-full h-full object-cover" />
+              ) : (
+                <span className="text-base font-black">
+                  {(companyNameInput || "U").charAt(0).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={iconInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                onChange={handleIconUpload}
+                className="hidden"
+                aria-label="Upload company icon image"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                isLoading={isUploadingIcon}
+                onClick={() => iconInputRef.current?.click()}
+              >
+                {companyIcon ? "Change Icon" : "Upload Icon"}
+              </Button>
+              {companyIcon && (
                 <Button
                   type="button"
-                  variant="primary"
+                  variant="ghost"
                   size="sm"
-                  glow
-                  onClick={handleSaveCompany}
-                  isLoading={isSavingCompany}
-                  className="shrink-0"
+                  disabled={isUploadingIcon}
+                  onClick={() => void handleRemoveIcon()}
                 >
-                  Save Name
+                  Remove
                 </Button>
-              </div>
+              )}
+              <span className="text-[11px] text-zinc-400">PNG, JPG, WebP, or SVG</span>
             </div>
-
-            {/* Document Intake & Storage Card */}
-        <div className="p-4 rounded-xl surface-glass border border-white/10 space-y-3.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
-              Document Intake & Dropbox Directory
-            </span>
-            <Badge variant="success">24/7 Daemon Active</Badge>
           </div>
 
-          <p className="text-xs text-zinc-400 leading-relaxed">
-            Specify where the <span className="font-mono text-emerald-400 font-semibold">document-data</span> folder lives on your computer. When you change this path, the entire folder and all its child files will be safely moved.
-          </p>
+          <Input
+            id="settings-company-name"
+            label="Company Name"
+            type="text"
+            value={companyNameInput}
+            onChange={(e) => {
+              const val = e.target.value;
+              setCompanyNameInput(val);
+              scheduleSaveField("CompanyName", val.trim() || "Unnamed Company");
+            }}
+            placeholder="e.g. Acme Contracting LLC"
+            className="text-xs"
+          />
 
-          <form onSubmit={handleSave} className="space-y-2.5">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="settings-dropbox-path" className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest pl-0.5">
-                Host Path / Parent Directory
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              id="settings-company-email"
+              label="Contact Email"
+              type="email"
+              value={companyEmailInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCompanyEmailInput(val);
+                scheduleSaveField("CompanyEmail", val.trim());
+              }}
+              placeholder="billing@company.com"
+              className="text-xs"
+            />
+            <Input
+              id="settings-company-phone"
+              label="Phone Number"
+              type="tel"
+              value={companyPhoneInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCompanyPhoneInput(val);
+                scheduleSaveField("CompanyPhone", val.trim());
+              }}
+              placeholder="(555) 123-4567"
+              className="text-xs"
+            />
+          </div>
+
+          <Input
+            id="settings-company-address"
+            label="Business Address"
+            type="text"
+            value={companyAddressInput}
+            onChange={(e) => {
+              const val = e.target.value;
+              setCompanyAddressInput(val);
+              scheduleSaveField("CompanyAddress", val.trim());
+            }}
+            placeholder="123 Main St, Suite 400, Austin, TX 78701"
+            className="text-xs"
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              id="settings-entity-type"
+              label="Entity Classification"
+              value={entityTypeInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setEntityTypeInput(val);
+                void saveFieldNow("EntityType", val);
+              }}
+              className="text-xs"
+            >
+              <option value="SOLE_PROP">Sole Prop / Single-Member LLC (Schedule C)</option>
+              <option value="PARTNERSHIP">Partnership / Multi-Member LLC (Form 1065)</option>
+              <option value="S_CORP">S-Corporation (Form 1120-S)</option>
+              <option value="C_CORP">C-Corporation (Form 1120)</option>
+            </Select>
+            <Select
+              id="settings-tax-method"
+              label="Tax Accounting Method"
+              value={taxMethodInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setTaxMethodInput(val);
+                void saveFieldNow("TaxAccountingMethod", val);
+              }}
+              className="text-xs"
+            >
+              <option value="CASH">Cash Basis (Default)</option>
+              <option value="ACCRUAL">Accrual Basis</option>
+            </Select>
+            <Select
+              id="settings-default-basis"
+              label="Default Report Basis"
+              value={defaultBasisInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setDefaultBasisInput(val);
+                void saveFieldNow("DefaultAccountingBasis", val);
+              }}
+              className="text-xs"
+            >
+              <option value="ACCRUAL">Accrual Basis</option>
+              <option value="CASH">Cash Basis</option>
+            </Select>
+            <Select
+              id="settings-fiscal-year"
+              label="Fiscal Year Start"
+              value={fiscalYearStartInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFiscalYearStartInput(val);
+                void saveFieldNow("FiscalYearStart", val);
+              }}
+              className="text-xs"
+            >
+              {FISCAL_MONTHS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </Select>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 2: Appearance & Branding */}
+      <section className="grid grid-cols-1 md:grid-cols-12 gap-6 pb-8 border-b border-white/[0.08]">
+        <div className="md:col-span-4 space-y-1">
+          <h3 className="text-sm font-semibold text-white">Appearance &amp; Branding</h3>
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Customize app theme and accent colors for buttons and active highlights.
+          </p>
+          {appearanceStatus && (
+            <p className="text-xs font-medium text-emerald-400 pt-1">{appearanceStatus}</p>
+          )}
+        </div>
+
+        <div className="md:col-span-8 space-y-5">
+          {/* Themes */}
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-zinc-300">App Theme</span>
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {APP_THEMES.map((theme) => {
+                const active = selectedTheme === theme.id;
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => void handleThemeChange(theme.id)}
+                    aria-pressed={active}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      active
+                        ? "brand-active-item ring-1 ring-[var(--brand-primary)]"
+                        : "bg-[#0a0c10] border-white/10 hover:border-white/25"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1 mb-2">
+                      {theme.swatches.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="w-4 h-4 rounded-md border border-white/15"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                    <div className="text-xs font-semibold text-white">{theme.name}</div>
+                    <div className="text-[11px] text-zinc-400 truncate">{theme.description}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Brand Accent Palettes */}
+          <div className="space-y-2">
+            <span className="block text-xs font-medium text-zinc-300">
+              Brand Accent &amp; Touchpoints
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {BRAND_PALETTES.map((pal) => {
+                const active = selectedPalette === pal.id;
+                return (
+                  <button
+                    key={pal.id}
+                    type="button"
+                    onClick={() => void handlePaletteChange(pal.id)}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-all cursor-pointer ${
+                      active
+                        ? "bg-white/10 border-white/30 text-white font-semibold"
+                        : "bg-[#0a0c10] border-white/10 text-zinc-300 hover:border-white/25 hover:text-white"
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 rounded-full shrink-0"
+                      style={{ backgroundColor: pal.hex }}
+                    />
+                    <span>{pal.name}</span>
+                  </button>
+                );
+              })}
+
+              <label
+                className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border text-xs font-medium transition-all cursor-pointer ${
+                  selectedPalette === "custom"
+                    ? "bg-white/10 border-white/30 text-white font-semibold"
+                    : "bg-[#0a0c10] border-white/10 text-zinc-300 hover:border-white/25"
+                }`}
+              >
+                <input
+                  type="color"
+                  aria-label="Custom brand color"
+                  value={/^#[0-9a-fA-F]{6}$/.test(customHexInput) ? customHexInput : "#10b981"}
+                  onChange={(e) => void handlePaletteChange("custom", e.target.value)}
+                  className="w-4 h-4 rounded bg-transparent border-0 p-0 cursor-pointer"
+                />
+                <span>Custom</span>
               </label>
-              <div className="flex gap-2">
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 3: Document Storage */}
+      <section className="grid grid-cols-1 md:grid-cols-12 gap-6 pb-8 border-b border-white/[0.08]">
+        <div className="md:col-span-4 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-white">Document Storage</h3>
+            <Badge variant="success">Active</Badge>
+          </div>
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Watched <span className="font-mono text-zinc-300">document-data</span> folder on your computer.
+          </p>
+        </div>
+
+        <div className="md:col-span-8 space-y-3">
+          <form onSubmit={handleSave} className="space-y-3">
+            <div className="flex flex-col sm:flex-row items-end gap-2">
+              <div className="flex-1 w-full">
                 <Input
                   id="settings-dropbox-path"
+                  label="Folder Path"
                   type="text"
                   value={folderPath}
                   onChange={(e) => setFolderPath(e.target.value)}
-                  placeholder={`${hostHome}/Desktop`}
-                  className="font-mono text-xs flex-1 break-all"
+                  placeholder={defaultDropboxPath}
+                  className="font-mono text-xs"
                 />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => handleOpenBrowser()}
-                  className="shrink-0 flex items-center gap-1.5 px-3! text-xs font-semibold touch-glow-emerald"
-                >
-                  <svg className="w-4 h-4 text-emerald-400" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-                  </svg>
-                  Browse...
-                </Button>
               </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  if (showBrowser) {
+                    setShowBrowser(false);
+                  } else {
+                    void handleOpenBrowser();
+                  }
+                }}
+                className="w-full sm:w-auto h-9 px-3 shrink-0"
+              >
+                {showBrowser ? "Hide Browser" : "Browse..."}
+              </Button>
             </div>
 
-            {/* Host Directory Browser Drawer */}
             {showBrowser && (
-              <div className="p-3.5 rounded-xl bg-zinc-900 border border-emerald-500/30 space-y-3 animate-in fade-in zoom-in-95 duration-150">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <svg className="w-4 h-4 text-emerald-400" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
-                    </svg>
-                    <span className="text-xs font-bold text-white uppercase tracking-wider">Host Folder Browser</span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Close directory browser"
-                    onClick={() => setShowBrowser(false)}
-                    className="text-zinc-500 hover:text-white text-xs p-1 cursor-pointer"
-                  >
-                    ✕ Close
-                  </button>
-                </div>
-
-                {/* Quick shortcuts */}
-                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                  <span className="text-zinc-400 text-[10px] uppercase font-bold pr-1">Jump to:</span>
-                  <button
-                    type="button"
-                    onClick={() => navigateBrowser(`${hostHome}/Desktop`)}
-                    className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors touch-glow-emerald cursor-pointer"
-                  >
-                    Desktop
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateBrowser(`${hostHome}/Documents`)}
-                    className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors touch-glow-emerald cursor-pointer"
-                  >
-                    Documents
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateBrowser(`${hostHome}/Downloads`)}
-                    className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors touch-glow-emerald cursor-pointer"
-                  >
-                    Downloads
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigateBrowser(hostHome)}
-                    className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors touch-glow-emerald cursor-pointer"
-                  >
-                    Home (~)
-                  </button>
-                </div>
-
-                {/* Current path bar */}
-                <div className="flex items-center gap-2 p-2 rounded bg-black/60 border border-white/5 font-mono text-xs text-zinc-300 break-all">
-                  <span className="text-zinc-500 select-none" aria-hidden="true"></span>
-                  <span className="text-white font-semibold flex-1">{browserPath}</span>
-                  {browserParent && (
+              <div className="rounded-xl border border-white/10 bg-[#0b0d12] overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white/[0.03] border-b border-white/10">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    {browserParent && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenBrowser(browserParent)}
+                        className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-zinc-200 cursor-pointer shrink-0"
+                      >
+                        ↑ Up
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => navigateBrowser(browserParent)}
-                      className="px-2 py-0.5 text-[11px] rounded bg-white/10 hover:bg-white/20 text-zinc-300 shrink-0 cursor-pointer"
+                      onClick={() => void handleOpenBrowser(hostHome)}
+                      className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-zinc-300 cursor-pointer shrink-0"
                     >
-                      Up
+                      Home
                     </button>
-                  )}
-                </div>
-
-                {/* Directory items list */}
-                <div className="max-h-48 overflow-y-auto custom-scrollbar border border-white/5 rounded-lg bg-black/30 divide-y divide-white/5">
-                  {isLoadingDirs ? (
-                    <div className="p-4 text-center text-xs text-zinc-500">Loading directories...</div>
-                  ) : browserDirs.length === 0 ? (
-                    <div className="p-4 text-center text-xs text-zinc-500">No subfolders in this directory</div>
-                  ) : (
-                    browserDirs.map((dir) => (
-                      <button
-                        key={dir}
-                        type="button"
-                        onClick={() => navigateBrowser(`${browserPath.replace(/\/+$/, '')}/${dir}`)}
-                        className="w-full text-left px-3 py-2 text-xs text-zinc-300 hover:bg-emerald-500/10 hover:text-emerald-400 transition-colors flex items-center justify-between group cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 font-mono">
-                          <span className="text-amber-400/80" aria-hidden="true"></span>
-                          <span>{dir}</span>
-                        </span>
-                        <span className="text-[10px] text-zinc-500 group-hover:text-emerald-400">Open ➔</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-
-                {/* Select folder button */}
-                <div className="flex items-center justify-between pt-1">
-                  <span className="text-[11px] text-zinc-400">
-                    Will create <span className="font-mono text-emerald-400 font-semibold">document-data</span> in this folder
-                  </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenBrowser(`${hostHome}/Documents`)}
+                      className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-zinc-300 cursor-pointer shrink-0"
+                    >
+                      Documents
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenBrowser("/")}
+                      className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-zinc-300 cursor-pointer shrink-0 font-mono"
+                    >
+                      /
+                    </button>
+                    <span className="font-mono text-[11px] text-zinc-300 truncate ml-1">{browserPath}</span>
+                  </div>
                   <Button
                     type="button"
                     variant="primary"
                     size="sm"
-                    glow
                     onClick={() => {
                       setFolderPath(browserPath);
                       setShowBrowser(false);
@@ -480,188 +725,125 @@ export default function AppSettingsModal({
                     Select This Folder
                   </Button>
                 </div>
+                <div className="max-h-48 overflow-y-auto divide-y divide-white/5">
+                  {isLoadingDirs ? (
+                    <div className="p-4 text-center text-zinc-400">Loading folders...</div>
+                  ) : browserDirs.length === 0 ? (
+                    <div className="p-4 text-center text-zinc-400">No subfolders found.</div>
+                  ) : (
+                    browserDirs.map((dir) => {
+                      const nextPath =
+                        browserPath === "/"
+                          ? `/${dir}`
+                          : `${browserPath.replace(/\/$/, "")}/${dir}`;
+                      return (
+                        <button
+                          key={dir}
+                          type="button"
+                          onClick={() => void handleOpenBrowser(nextPath)}
+                          className="w-full text-left px-3 py-2 hover:bg-white/[0.04] flex items-center justify-between text-xs text-zinc-300 cursor-pointer"
+                        >
+                          <span className="font-mono truncate">{dir}</span>
+                          <span className="text-[10px] text-zinc-400">Open →</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             )}
 
-            {/* Target Folder Preview (Dedicated separate lines) */}
-            <div className="flex flex-col gap-2 p-3 rounded-lg bg-zinc-900 border border-white/5 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">Folder Name:</span>
-                <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-mono text-[11px] font-semibold">
-                  document-data
-                </span>
-                <span className="text-zinc-500 text-[10px]">(permanently fixed)</span>
-              </div>
-              <div className="pt-2 border-t border-white/5 flex flex-col gap-1">
-                <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-400">
-                  Target Destination Path:
-                </span>
-                <div className="font-mono text-xs text-emerald-300 font-semibold break-all bg-black/50 px-3 py-2 rounded-lg border border-white/5 select-all">
-                  {normalizedTarget}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <button
                 type="button"
-                className="text-xs text-zinc-500 hover:text-zinc-300 transition-colors underline cursor-pointer"
                 onClick={handleResetDefault}
+                className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2 cursor-pointer"
               >
-                Reset to default ({defaultDropboxPath})
+                Reset to Default ({defaultDropboxPath})
               </button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                glow
+                disabled={isSaving || !isChanged}
+              >
+                {isSaving ? "Moving Folder..." : isChanged ? "Move Folder & Connect" : "Location Connected"}
+              </Button>
             </div>
           </form>
 
           {statusMessage && (
             <div
-              role={statusMessage.type === 'error' ? 'alert' : 'status'}
-              className={`p-2.5 rounded-lg text-xs leading-relaxed break-words ${
-                statusMessage.type === 'success'
-                  ? 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-300'
-                  : 'bg-red-500/10 border border-red-500/20 text-red-300'
+              role="status"
+              className={`p-2.5 rounded-lg border text-xs ${
+                statusMessage.type === "error"
+                  ? "bg-rose-500/10 border-rose-500/25 text-rose-300"
+                  : "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
               }`}
             >
               {statusMessage.text}
             </div>
           )}
+        </div>
+      </section>
 
-          {/* Subdirectories Preview (Non-redundant, explains layout) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
-            <div className="p-2.5 bg-zinc-900 border border-white/5 rounded-lg space-y-1">
-              <span className="block text-[10px] font-bold text-emerald-400 uppercase tracking-wider">
-                Incoming Folder
-              </span>
-              <p className="font-mono text-xs text-zinc-200">
-                /inbox
-              </p>
-              <p className="text-[11px] text-zinc-500 leading-snug">
-                Drop OFX, QFX, PNG, JPG, HEIC, or PDF files here
-              </p>
-            </div>
-            <div className="p-2.5 bg-zinc-900 border border-white/5 rounded-lg space-y-1">
-              <span className="block text-[10px] font-bold text-blue-400 uppercase tracking-wider">
-                Archive Folder
-              </span>
-              <p className="font-mono text-xs text-zinc-200">
-                /processed
-              </p>
-              <p className="text-[11px] text-zinc-500 leading-snug">
-                Indexed vouchers & receipts stored here
-              </p>
-            </div>
-          </div>
-
-          {/* Frictionless Permissions Note */}
-          <div className="p-2.5 bg-zinc-900/80 border border-white/5 rounded-lg flex items-start gap-2.5 text-xs text-zinc-400">
-            <svg className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-            </svg>
-            <div className="leading-relaxed">
-              <span className="font-semibold text-zinc-200">Zero-Friction Permissions (0777): </span>
-              Subfolders and documents are created with wide-open read/write access for all users, scripts, and local scanners on this machine.
-            </div>
-          </div>
+      {/* Section 4: Backup & Restore */}
+      <section className="grid grid-cols-1 md:grid-cols-12 gap-6 pb-4">
+        <div className="md:col-span-4 space-y-1">
+          <h3 className="text-sm font-semibold text-white">Backup &amp; Restore</h3>
+          <p className="text-xs text-zinc-400 leading-relaxed">
+            Export or restore a full JSON snapshot of your database.
+          </p>
         </div>
 
-        {/* General Preferences Card */}
-        <div className="p-3.5 rounded-xl bg-zinc-900/50 border border-white/10 space-y-2">
-          <span className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
-            General Preferences
-          </span>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-            <div className="p-2.5 bg-zinc-900 border border-white/5 rounded-lg space-y-0.5">
-              <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Accounting Basis</span>
-              <p className="font-bold text-zinc-200">Single-Entry Cash Basis</p>
-              <p className="text-zinc-400 text-[11px] leading-snug">With voucher & bank reconciliation</p>
-            </div>
-            <div className="p-2.5 bg-zinc-900 border border-white/5 rounded-lg space-y-0.5">
-              <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Base Currency</span>
-              <p className="font-bold text-zinc-200">USD ($)</p>
-              <p className="text-zinc-400 text-[11px] leading-snug">Standard decimal precision</p>
-            </div>
-          </div>
-        </div>
+        <div className="md:col-span-8 space-y-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <a
+              href={getSystemBackupDownloadUrl()}
+              download
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition-colors"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+              </svg>
+              Download Backup (.json)
+            </a>
 
-        {/* Local Data Sovereignty & Full System Backup Card */}
-        <div className="p-3.5 rounded-xl surface-glass border border-white/10 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <span className="text-xs font-bold text-zinc-300 uppercase tracking-wider block">
-                Local Data Sovereignty & Full Backup
-              </span>
-              <p className="text-[11px] text-zinc-400 mt-0.5">
-                Download a complete, self-contained JSON snapshot of your entire Reflex bookkeeping database.
-              </p>
-            </div>
-            <Badge variant="success">100% Private</Badge>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleRestoreFile}
+              className="hidden"
+              aria-label="Restore backup JSON file"
+            />
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              isLoading={isRestoring}
+              onClick={() => fileInputRef.current?.click()}
+              className="h-8.5"
+            >
+              Restore from Backup
+            </Button>
           </div>
 
           {restoreStatus && (
             <div
-              role={restoreStatus.type === 'error' ? 'alert' : 'status'}
-              className={`p-2.5 rounded-lg text-xs font-medium flex items-center justify-between ${
-              restoreStatus.type === 'success'
-                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                : 'bg-red-500/10 text-red-400 border border-red-500/20'
-            }`}>
-              <span>{restoreStatus.text}</span>
-              <button
-                type="button"
-                aria-label="Dismiss restore status"
-                onClick={() => setRestoreStatus(null)}
-                className="text-zinc-400 hover:text-white ml-2 text-xs cursor-pointer"
-              >
-                ✕
-              </button>
+              role="status"
+              className={`p-2.5 rounded-lg border text-xs ${
+                restoreStatus.type === "error"
+                  ? "bg-rose-500/10 border-rose-500/25 text-rose-300"
+                  : "bg-emerald-500/10 border-emerald-500/25 text-emerald-300"
+              }`}
+            >
+              {restoreStatus.text}
             </div>
           )}
-
-          <div className="bg-zinc-900/80 border border-white/5 rounded-lg p-3 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <div className="text-xs text-zinc-400 space-y-0.5">
-              <span className="font-semibold text-zinc-200">Portable JSON Database Archive</span>
-              <p className="text-[11px] text-zinc-500">
-                Includes Chart of Accounts, Bank Transactions, Receipts, Invoices, Bank Rules & Audit Logs.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                aria-label="Restore backup JSON file"
-                onChange={handleRestoreFile}
-                className="hidden"
-              />
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => fileInputRef.current?.click()}
-                isLoading={isRestoring}
-                className="text-xs shrink-0 flex items-center gap-1.5 touch-glow-amber"
-              >
-                <svg className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
-                </svg>
-                Restore Backup
-              </Button>
-              <a
-                href={getSystemBackupDownloadUrl()}
-                download
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-black transition-all cursor-pointer shrink-0 shadow-sm glow-emerald touch-glow-emerald"
-              >
-                <svg className="w-3.5 h-3.5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                </svg>
-                Download Backup
-              </a>
-            </div>
-          </div>
         </div>
-      </div>
-    )}
-  </div>
-</Modal>
+      </section>
+    </div>
   );
 }

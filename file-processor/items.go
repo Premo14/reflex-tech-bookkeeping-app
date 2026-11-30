@@ -111,3 +111,172 @@ func sentenceCase(s string) string {
 	}
 	return string(r)
 }
+
+// isUnknownItemLabel reports whether an item description indicates an unidentifiable item.
+func isUnknownItemLabel(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || pureDigitsPunctRe.MatchString(trimmed) {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return lower == "unknown" || lower == "unknown item" || strings.HasPrefix(lower, "unknown item")
+}
+
+// isNegativeAmount reports whether an item's amount carries a negative sign.
+func isNegativeAmount(val any) bool {
+	switch v := val.(type) {
+	case float64:
+		return v < 0
+	case int:
+		return v < 0
+	case int64:
+		return v < 0
+	case string:
+		s := strings.TrimSpace(v)
+		return strings.HasPrefix(s, "-") || strings.HasSuffix(s, "-")
+	default:
+		return false
+	}
+}
+
+// NormalizeExtractedLineItems converts raw extracted ReceiptLineItems into verified OutputLineItems,
+// preserving EVERY purchased line item (labeling unreadable/SKU-only items as "Unknown Item" with
+// uncategorized ChartAccountID = nil), summing negative coupon/discount lines into discountCents,
+// and appending an explicit "Unknown Item (Unitemized Receipt Balance)" line if the extracted items
+// sum to less than the receipt subtotal.
+func NormalizeExtractedLineItems(
+	items []ReceiptLineItem,
+	categories []CategoryItem,
+	subtotalCents int64,
+	totalCents int64,
+	taxCents int64,
+	tipCents int64,
+	fallbackHeaderCode string,
+	fallbackHeaderID any,
+) ([]OutputLineItem, int64, []string) {
+	var out []OutputLineItem
+	var discountCents int64
+	var sumItemCents int64
+	var warnings []string
+
+	codeToCat := make(map[string]CategoryItem, len(categories))
+	for _, c := range categories {
+		code := strings.ToUpper(strings.TrimSpace(c.Code))
+		if code != "" {
+			codeToCat[code] = c
+		}
+	}
+
+	for _, it := range items {
+		amtCents, hasAmt := ParseAmountCents(it.Amount)
+		name := strings.Join(strings.Fields(it.Name), " ")
+		isNeg := isNegativeAmount(it.Amount)
+
+		// Negative lines or explicit discount/coupon lines accumulate into discountCents
+		if isNeg || (name != "" && adjustmentLineRe.MatchString(name)) {
+			// Skip informational "YOU SAVED" lines that are not subtracted from subtotal
+			lowerName := strings.ToLower(name)
+			if !strings.Contains(lowerName, "you saved") && !strings.Contains(lowerName, "total savings") && isNeg && amtCents > 0 {
+				discountCents += amtCents
+			}
+			continue
+		}
+
+		if !hasAmt && name == "" {
+			continue
+		}
+
+		isUnknown := isUnknownItemLabel(name)
+		displayName := sentenceCase(name)
+		if isUnknown {
+			if name != "" && !strings.EqualFold(name, "Unknown Item") && !strings.EqualFold(name, "Unknown") {
+				displayName = fmt.Sprintf("Unknown Item (%s)", name)
+			} else {
+				displayName = "Unknown Item"
+			}
+		}
+
+		qty := it.Quantity
+		if qty <= 0 {
+			qty = 1
+		}
+		unitCents := amtCents
+		if u, ok := ParseAmountCents(it.UnitPrice); ok && u > 0 {
+			unitCents = u
+		}
+
+		taxFlag := strings.ToUpper(strings.TrimSpace(it.TaxFlag))
+		isTaxExempt := it.IsTaxExempt || taxFlag == "N" || taxFlag == "F" || taxFlag == "E"
+
+		var lineAccountID any
+		lineAccountCode := strings.TrimSpace(it.CategoryCode)
+		if isUnknown {
+			// Never guess or assign a category to an Unknown Item
+			lineAccountCode = ""
+			lineAccountID = nil
+		} else {
+			if lineAccountCode == "" && fallbackHeaderCode != "" {
+				lineAccountCode = fallbackHeaderCode
+			}
+			if len(categories) > 0 && lineAccountCode != "" {
+				if matchedCat, ok := codeToCat[strings.ToUpper(lineAccountCode)]; ok {
+					lineAccountCode = strings.TrimSpace(matchedCat.Code)
+					if matchedCat.ID > 0 {
+						lineAccountID = matchedCat.ID
+					}
+				} else {
+					lineAccountCode = ""
+					lineAccountID = nil
+				}
+			} else if len(categories) == 0 && fallbackHeaderID != nil {
+				lineAccountID = fallbackHeaderID
+			}
+		}
+
+		out = append(out, OutputLineItem{
+			Description:      displayName,
+			Quantity:         qty,
+			UnitPrice:        float64(unitCents) / 100.0,
+			Amount:           float64(amtCents) / 100.0,
+			IsTaxExempt:      isTaxExempt,
+			IsPersonal:       it.IsPersonal,
+			IsUnknownItem:    isUnknown,
+			ChartAccountID:   lineAccountID,
+			ChartAccountCode: lineAccountCode,
+		})
+		sumItemCents += amtCents
+	}
+
+	expectedPreTaxCents := subtotalCents
+	if expectedPreTaxCents <= 0 && totalCents > 0 {
+		expectedPreTaxCents = totalCents - taxCents - tipCents
+		if expectedPreTaxCents < 0 {
+			expectedPreTaxCents = totalCents
+		}
+	}
+
+	netItemsCents := sumItemCents - discountCents
+	if expectedPreTaxCents > 0 {
+		if len(out) == 0 {
+			out = append(out, OutputLineItem{
+				Description:   "Unknown Item",
+				Quantity:      1,
+				UnitPrice:     float64(expectedPreTaxCents) / 100.0,
+				Amount:        float64(expectedPreTaxCents) / 100.0,
+				IsUnknownItem: true,
+			})
+		} else if netItemsCents+2 < expectedPreTaxCents {
+			gapCents := expectedPreTaxCents - netItemsCents
+			out = append(out, OutputLineItem{
+				Description:   "Unknown Item (Unitemized Receipt Balance)",
+				Quantity:      1,
+				UnitPrice:     float64(gapCents) / 100.0,
+				Amount:        float64(gapCents) / 100.0,
+				IsUnknownItem: true,
+			})
+			warnings = append(warnings, fmt.Sprintf("[LINE ITEMS INCOMPLETE - Extracted items ($%.2f) were $%.2f less than receipt subtotal ($%.2f); added 'Unknown Item' for the difference]", float64(netItemsCents)/100.0, float64(gapCents)/100.0, float64(expectedPreTaxCents)/100.0))
+		}
+	}
+
+	return out, discountCents, warnings
+}

@@ -14,7 +14,7 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const variantClasses: Record<ButtonVariant, string> = {
-  primary: 'bg-emerald-500 hover:bg-emerald-400 text-black shadow-sm touch-glow-emerald focus-visible:ring-emerald-400/70',
+  primary: 'brand-btn-primary shadow-sm',
   secondary: 'bg-white/5 hover:bg-white/10 text-white border border-white/10 hover:border-white/20 backdrop-blur-md shadow-sm hover:shadow-[0_0_14px_-2px_rgba(255,255,255,0.14)] active:shadow-[0_0_18px_0_rgba(255,255,255,0.2)] focus-visible:ring-white/40',
   danger: 'bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 touch-glow-rose focus-visible:ring-rose-400/70',
   warning: 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 hover:text-amber-300 border border-amber-500/25 touch-glow-amber focus-visible:ring-amber-400/70',
@@ -25,7 +25,7 @@ const variantClasses: Record<ButtonVariant, string> = {
 };
 
 const variantGlowClasses: Record<ButtonVariant, string> = {
-  primary: 'glow-emerald',
+  primary: 'shadow-[var(--brand-glow)]',
   secondary: 'shadow-[0_0_14px_-2px_rgba(255,255,255,0.16)]',
   danger: 'glow-rose',
   warning: 'glow-amber',

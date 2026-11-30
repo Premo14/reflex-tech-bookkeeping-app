@@ -39,7 +39,9 @@ import type {
   BankTransaction,
   Expense,
   ChartAccount,
+  InheritedLineItem,
   Invoice,
+  JournalEntry,
   ScoredDepositCandidate,
   ScoredExpenseCandidate,
   ScoredTransactionCandidate,
@@ -73,8 +75,17 @@ interface DetailDrawerProps {
   type: "transaction" | "receipt" | "invoice" | null;
   id: number | null;
   suspended?: boolean;
+  headerExtra?: React.ReactNode;
   onClose: () => void;
-  onCreateRule?: (data: { name: string; descriptionKeyword: string; categoryAccountId?: number | null }) => void;
+  onCreateRule?: (data: {
+    name: string;
+    descriptionKeyword: string;
+    categoryAccountId?: number | null;
+    ruleScope?: "BANK_FEED" | "TRANSACTION_EXPENSE" | "EXPENSE_LINE_ITEM";
+    normalizedItemName?: string;
+    vendorFilter?: string;
+    ofxAccountId?: string;
+  }) => void;
   onOpenInvoices?: () => void;
   onEditInvoice?: (inv: Invoice) => void;
   onPrintInvoice?: (inv: Invoice) => void;
@@ -86,6 +97,7 @@ export default function DetailDrawer({
   type,
   id,
   suspended = false,
+  headerExtra,
   onClose,
   onCreateRule,
   onOpenInvoices,
@@ -168,6 +180,9 @@ export default function DetailDrawer({
   const [linkPage, setLinkPage] = useState(1);
   const [unlinkedTotalPages, setUnlinkedTotalPages] = useState(1);
   const [showSplitCategories, setShowSplitCategories] = useState(false);
+  const [txInheritedLineItems, setTxInheritedLineItems] = useState<InheritedLineItem[]>([]);
+  const [txJournalEntries, setTxJournalEntries] = useState<JournalEntry[]>([]);
+  const [expenseJournalEntries, setExpenseJournalEntries] = useState<JournalEntry[]>([]);
 
   // List of expenses to display/tab through
   const expensesList: Expense[] = (() => {
@@ -251,6 +266,9 @@ export default function DetailDrawer({
           setSuggestedTransactionCandidates([]);
           setLinkedInvoice(data.linkedInvoice || null);
           setSuggestedInvoices(data.suggestedInvoices || []);
+          setTxInheritedLineItems(data.inheritedLineItems || []);
+          setTxJournalEntries(data.journalEntries || []);
+          setExpenseJournalEntries([]);
 
           if (data.transaction.amount > 0 && !data.linkedInvoice) {
             try {
@@ -285,6 +303,9 @@ export default function DetailDrawer({
           setConfirmedTransactions(data.confirmedTransactions);
           setSuggestedTransactionCandidates(data.suggestedTransactionCandidates || []);
           setSuggestedExpenseCandidates([]);
+          setExpenseJournalEntries(data.journalEntries || []);
+          setTxInheritedLineItems([]);
+          setTxJournalEntries([]);
 
           const activeTxItem = data.confirmedTransactions[0];
           if (activeTxItem?.expenses && activeTxItem.expenses.length > 0) {
@@ -533,7 +554,7 @@ export default function DetailDrawer({
     };
   }, [showLinkPanel, loadUnlinkedData]);
 
-  useLiveEvent(["TRANSACTIONS_UPDATED", "EXPENSES_UPDATED", "RECONCILIATION_UPDATED", "INVOICES_UPDATED"], () => {
+  useLiveEvent(["TRANSACTIONS_UPDATED", "EXPENSES_UPDATED", "RECONCILIATION_UPDATED", "INVOICES_UPDATED", "ACCOUNTS_UPDATED"], () => {
     if (!id || !type) return;
     if (isEditingExpense || isEditingTx) {
       setHasBackgroundUpdate(true);
@@ -718,6 +739,7 @@ export default function DetailDrawer({
         tender: expenseForm.tender,
         notes: expenseForm.notes,
         chartAccountId: expenseForm.chartAccountId ? Number(expenseForm.chartAccountId) : null,
+        lineItems: expenseForm.lineItems,
       });
 
       if (categoryChanged && transactionsList.length > 0) {
@@ -1301,13 +1323,13 @@ export default function DetailDrawer({
         onClick={handleClose}
       />
       <div
-        className={`fixed inset-y-0 right-0 z-[110] w-full lg:w-[85vw] lg:max-w-5xl bg-zinc-950/90 backdrop-blur-3xl border-l border-white/10 flex flex-col shadow-2xl transform transition-transform duration-300 ease-out ${
+        className={`fixed inset-y-0 right-0 z-[110] w-full lg:w-[92vw] xl:w-[85vw] lg:max-w-5xl bg-[#07080b] lg:border-l lg:border-white/10 flex flex-col shadow-2xl transform transition-transform duration-300 ease-out ${
           isVisible ? "translate-x-0" : "translate-x-full"
         } ${suspended ? "invisible pointer-events-none" : ""}`}
       >
-        <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-zinc-800 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-base font-bold text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-4 sm:px-5 py-3 border-b border-zinc-800 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-base font-bold text-white truncate">
               {type === "invoice"
                 ? `Invoice #${invoice?.invoiceNumber || id} — ${invoice?.clientName || "Client"}`
                 : type === "transaction"
@@ -1318,20 +1340,23 @@ export default function DetailDrawer({
             </h2>
             {isLoading && <LoadingSpinner size="sm" color="text-emerald-400" />}
           </div>
-          <Button
-            variant="ghost"
-            onClick={handleClose}
-            aria-label="Close detail drawer"
-            className="p-0! w-7 h-7 flex items-center justify-center rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            {headerExtra}
+            <Button
+              variant="ghost"
+              onClick={handleClose}
+              aria-label="Close detail drawer"
+              className="p-0! w-7 h-7 flex items-center justify-center rounded-full text-zinc-400 hover:text-white hover:bg-zinc-800"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </Button>
+          </div>
         </div>
 
         {hasBackgroundUpdate && (
-          <div className="mx-4 sm:mx-5 mt-3 p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl flex items-center justify-between gap-3 text-xs text-amber-300">
+          <div className="mx-4 sm:mx-5 mt-3 p-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs text-amber-300">
             <div className="flex items-center gap-2">
               <svg className="w-4 h-4 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -1574,6 +1599,7 @@ export default function DetailDrawer({
                           tender: activeExpense.tender,
                           notes: activeExpense.notes || "",
                           chartAccountId: activeExpense.chartAccountId || "",
+                          lineItems: activeExpense.lineItems || [],
                         });
                       }
                       setIsEditingExpense(true);
@@ -1598,10 +1624,12 @@ export default function DetailDrawer({
                     }}
                     onAllowExpenseClosed={setAllowConfirmTarget}
                     onCardAction={handleCardAction}
+                    onCreateRule={onCreateRule}
+                    journalEntries={expenseJournalEntries}
                   />
 
                   {activeExpense && activeTx && !isClosed && !isEditingExpense && !isEditingTx && (
-                    <div className="lg:hidden flex justify-center -my-4 relative z-20">
+                    <div className="lg:hidden flex justify-center -my-1 relative z-20">
                       <Button
                         onClick={handleUnlink}
                         variant="secondary"
@@ -1624,6 +1652,8 @@ export default function DetailDrawer({
                     type={type === "transaction" ? "transaction" : "receipt"}
                     activeTx={activeTx}
                     activeExpense={activeExpense}
+                    inheritedLineItems={txInheritedLineItems}
+                    journalEntries={txJournalEntries}
                     transactionsList={transactionsList}
                     expensesList={expensesList}
                     activeTxIdx={activeTxIdx}

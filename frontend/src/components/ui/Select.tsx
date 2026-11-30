@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useId, forwardRef } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useId, forwardRef } from 'react';
+import { createPortal } from 'react-dom';
 
 export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'onChange'> {
   label?: string;
@@ -47,8 +48,10 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
     const [isOpen, setIsOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
+    const [menuStyle, setMenuStyle] = useState<React.CSSProperties>({});
 
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
     const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -100,13 +103,63 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
 
     useEffect(() => {
       function handleClickOutside(event: MouseEvent) {
-        if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+        const target = event.target as Node;
+        const inTrigger = dropdownRef.current?.contains(target);
+        const inMenu = menuRef.current?.contains(target);
+        if (!inTrigger && !inMenu) {
           setIsOpen(false);
         }
       }
       document.addEventListener('mousedown', handleClickOutside);
       return () => document.removeEventListener('mousedown', handleClickOutside);
     }, []);
+
+    useEffect(() => {
+      if (!isOpen) return;
+      const updatePosition = () => {
+        const rect = triggerRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const spaceBelow = window.innerHeight - rect.bottom;
+        const openUp = spaceBelow < 240 && rect.top > spaceBelow;
+        const style: React.CSSProperties = {
+          position: 'fixed',
+          minWidth: Math.min(rect.width, window.innerWidth - 16),
+          maxWidth: 'calc(100dvw - 16px)',
+          maxHeight: Math.min(340, Math.max(160, (openUp ? rect.top : spaceBelow) - 16)),
+          zIndex: 220,
+        };
+        if (openUp) {
+          style.bottom = window.innerHeight - rect.top + 6;
+        } else {
+          style.top = rect.bottom + 6;
+        }
+        if (dropdownAlign === 'right') {
+          style.right = Math.max(8, Math.min(window.innerWidth - rect.right, window.innerWidth - 16));
+        } else {
+          style.left = Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 180) - 8));
+        }
+        setMenuStyle(style);
+      };
+      updatePosition();
+      window.addEventListener('resize', updatePosition);
+      window.addEventListener('scroll', updatePosition, true);
+      return () => {
+        window.removeEventListener('resize', updatePosition);
+        window.removeEventListener('scroll', updatePosition, true);
+      };
+    }, [isOpen, dropdownAlign]);
+
+    useLayoutEffect(() => {
+      if (!isOpen || !menuRef.current || !triggerRef.current || dropdownAlign === 'right') return;
+      const menuW = menuRef.current.offsetWidth;
+      if (!menuW) return;
+      const rect = triggerRef.current.getBoundingClientRect();
+      const clampedLeft = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+      setMenuStyle((prev) => {
+        if (typeof prev.left === 'number' && Math.abs(prev.left - clampedLeft) < 1) return prev;
+        return { ...prev, left: clampedLeft };
+      });
+    }, [isOpen, dropdownAlign, filteredOptions.length]);
 
     useEffect(() => {
       if (isOpen && searchable) {
@@ -192,7 +245,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
 
     return (
       <div
-        className={`${isAuto ? 'w-auto' : 'w-full'} flex flex-col gap-1.5 text-left ${isOpen ? 'relative z-50' : ''}`}
+        className={`${isAuto ? 'w-auto' : 'w-full'} min-w-0 flex flex-col gap-1.5 text-left ${isOpen ? 'relative z-50' : ''}`}
         ref={dropdownRef}
         onKeyDown={handleKeyDown}
       >
@@ -205,7 +258,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
             {label}
           </label>
         )}
-        <div className={`relative ${isOpen ? 'z-50' : ''}`}>
+        <div className={`relative min-w-0 ${isOpen ? 'z-50' : ''}`}>
           {icon && (
             <div className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none z-10">
               {icon}
@@ -227,7 +280,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
               isOpen && highlightedIndex >= 0 ? `${generatedId}-opt-${highlightedIndex}` : undefined
             }
             className={`
-              ${isAuto ? 'w-auto' : 'w-full'} ${hasCustomHeight ? '' : 'min-h-[38px]'} bg-white/5 border ${
+              ${isAuto ? 'w-auto' : 'w-full'} min-w-0 ${hasCustomHeight ? '' : 'min-h-[38px]'} bg-white/5 border ${
               isOpen
                 ? 'border-emerald-500/70 ring-1 ring-emerald-500/40 glow-border-emerald'
                 : 'border-white/10 hover:border-white/20 focus-visible:border-emerald-500/60 focus-visible:ring-1 focus-visible:ring-emerald-500/40'
@@ -251,14 +304,15 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
             </svg>
           </button>
 
-          {isOpen && (
-            <div
-              className={`absolute top-full ${
-                dropdownAlign === 'right' ? 'right-0' : 'left-0'
-              } mt-2 min-w-full ${
-                dropdownWidth || 'w-max'
-              } max-w-[calc(100vw-32px)] border border-white/10 rounded-xl shadow-2xl z-50 py-1.5 animate-in fade-in zoom-in-95 duration-200 backdrop-blur-xl bg-zinc-900/95 max-h-[340px] flex flex-col`}
-            >
+          {isOpen &&
+            createPortal(
+              <div
+                ref={menuRef}
+                style={menuStyle}
+                className={`${
+                  dropdownWidth || 'w-max'
+                } max-w-[calc(100vw-32px)] border border-white/10 rounded-xl shadow-2xl py-1.5 backdrop-blur-xl bg-zinc-900/95 flex flex-col`}
+              >
               {searchable && (
                 <div className="px-2 pb-1.5 border-b border-white/10 shrink-0">
                   <input
@@ -321,7 +375,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
                           `.trim()}
                           title={typeof opt.label === 'string' ? opt.label : undefined}
                         >
-                          <span className="whitespace-nowrap pr-2">{opt.label}</span>
+                          <span className="truncate min-w-0 pr-2">{opt.label}</span>
                           {isSelected && (
                             <svg
                               className="w-4 h-4 text-emerald-400 shrink-0 ml-auto"
@@ -343,8 +397,9 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
                   </div>
                 )}
               </div>
-            </div>
-          )}
+            </div>,
+              document.body
+            )}
 
           {/* Hidden native select for form accessibility/refs if needed */}
           <select ref={ref} value={value} className="hidden" onChange={() => {}} aria-hidden="true" tabIndex={-1} {...props}>

@@ -111,8 +111,45 @@ func ParseOfx(filePath string) {
 		return
 	}
 
-	// Resolve or adopt a ChartAccount for this statement's bank account.
-	chartAccountID := resolveOrCreateChartAccount(accountID, bankID, accountType, institution, subType)
+	// Check Tier 1 BANK_FEED rules before falling back to Smart Adoption / auto-creation
+	matchedFeedRule := MatchBankFeedRule(db.DB, BankFeedMatchContext{
+		AccountID:      accountID,
+		BankID:         bankID,
+		Institution:    institution,
+		AccountSubType: subType,
+		Filename:       filepath.Base(filePath),
+	})
+	var chartAccountID *uint
+	if matchedFeedRule != nil && matchedFeedRule.TargetChartAccountID != nil {
+		var targetAcc models.ChartAccount
+		if err := db.DB.Where("id = ? AND active = ?", *matchedFeedRule.TargetChartAccountID, true).First(&targetAcc).Error; err == nil {
+			updates := map[string]interface{}{}
+			if cleanName := strings.TrimSpace(matchedFeedRule.NormalizedAccountName); cleanName != "" && targetAcc.Name != cleanName {
+				updates["name"] = cleanName
+			}
+			if (targetAcc.OfxAccountID == nil || *targetAcc.OfxAccountID == "") && accountID != "" {
+				updates["ofx_account_id"] = accountID
+			}
+			if len(updates) > 0 {
+				db.DB.Model(&targetAcc).Updates(updates)
+				events.Broadcast("ACCOUNTS_UPDATED", nil)
+			}
+			recordRuleApplyMetric(db.DB, matchedFeedRule.ID)
+			idCopy := targetAcc.ID
+			chartAccountID = &idCopy
+		}
+	}
+	if chartAccountID == nil {
+		// Resolve or adopt a ChartAccount for this statement's bank account.
+		chartAccountID = resolveOrCreateChartAccount(accountID, bankID, accountType, institution, subType)
+		if chartAccountID != nil && matchedFeedRule != nil {
+			if cleanName := strings.TrimSpace(matchedFeedRule.NormalizedAccountName); cleanName != "" {
+				db.DB.Model(&models.ChartAccount{}).Where("id = ?", *chartAccountID).Update("name", cleanName)
+				events.Broadcast("ACCOUNTS_UPDATED", nil)
+			}
+			recordRuleApplyMetric(db.DB, matchedFeedRule.ID)
+		}
+	}
 
 	// Create the BankStatement record
 	bankStatement := models.BankStatement{
@@ -120,6 +157,8 @@ func ParseOfx(filePath string) {
 		FileExt:        fileExt,
 		AccountID:      accountID,
 		BankID:         bankID,
+		Institution:    institution,
+		AccountSubType: subType,
 		StartDate:      startDate,
 		EndDate:        endDate,
 		EndingBalance:  endingBalance,
@@ -163,6 +202,7 @@ func ParseOfx(filePath string) {
 			ChartAccountID:  chartAccountID, // denormalized from the statement
 			Date:            date,
 			Description:     fullDesc,
+			RawDescription:  fullDesc,
 			Amount:          models.NewMoney(val),
 			TransactionType: fmt.Sprintf("%v", tx.TrnType),
 			FITID:           fitID,

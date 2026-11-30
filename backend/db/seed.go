@@ -22,20 +22,31 @@ var defaultAccounts = []seedEntry{
 	{Code: "1010", Name: "Checking Account", Type: "ASSET", Description: "Primary business checking account"},
 	{Code: "1020", Name: "Savings Account", Type: "ASSET", Description: "Business savings account"},
 	{Code: "1030", Name: "Cash on Hand", Type: "ASSET", Description: "Physical cash held by the business"},
+	{Code: "1040", Name: "Undeposited Funds", Type: "ASSET", Description: "Checks and cash received awaiting bank deposit"},
+	{Code: "1090", Name: "Payment Processor Clearing", Type: "ASSET", Description: "Stripe, Square, and PayPal funds in transit before bank payout"},
 	{Code: "1100", Name: "Accounts Receivable", Type: "ASSET", Description: "Money owed to the business by customers"},
+	{Code: "1150", Name: "Allowance for Doubtful Accounts", Type: "ASSET", Description: "Contra-asset reserve for uncollectible customer invoices"},
 	{Code: "1200", Name: "Inventory", Type: "ASSET", Description: "Goods held for sale"},
 	{Code: "1300", Name: "Equipment", Type: "ASSET", Description: "Business equipment and tools"},
+	{Code: "1350", Name: "Accumulated Depreciation", Type: "ASSET", Description: "Cumulative depreciation of business equipment and fixed assets"},
+	{Code: "1400", Name: "Prepaid Expenses", Type: "ASSET", Description: "Insurance, annual software, and rent paid in advance"},
+	{Code: "1450", Name: "Unbilled Receivables", Type: "ASSET", Description: "Earned revenue accrued before customer invoice issuance"},
 
 	// ── 2xxx Liabilities ──────────────────────────────────────────────────────
 	{Code: "2010", Name: "Accounts Payable", Type: "LIABILITY", Description: "Money the business owes to vendors"},
 	{Code: "2020", Name: "Credit Card", Type: "LIABILITY", Description: "Business credit card balance"},
 	{Code: "2030", Name: "Line of Credit", Type: "LIABILITY", Description: "Revolving business line of credit"},
+	{Code: "2050", Name: "Accrued Expenses", Type: "LIABILITY", Description: "Incurred expenses accrued prior to receiving vendor bills"},
 	{Code: "2100", Name: "Accrued Wages", Type: "LIABILITY", Description: "Wages earned but not yet paid"},
+	{Code: "2150", Name: "Sales Tax Payable", Type: "LIABILITY", Description: "Sales tax collected from customers and owed to tax authorities"},
+	{Code: "2200", Name: "Deferred Revenue", Type: "LIABILITY", Description: "Customer retainers and upfront billings not yet earned"},
+	{Code: "2300", Name: "Payroll Liabilities", Type: "LIABILITY", Description: "Withholdings, employer payroll taxes, and net pay clearing"},
 	{Code: "2510", Name: "Bank Loan", Type: "LIABILITY", Description: "Outstanding loan balances"},
 
 	// ── 3xxx Equity ───────────────────────────────────────────────────────────
 	{Code: "3010", Name: "Owner's Capital", Type: "EQUITY", Description: "Owner's investment in the business"},
 	{Code: "3020", Name: "Retained Earnings", Type: "EQUITY", Description: "Cumulative profit kept in the business"},
+	{Code: "3090", Name: "Opening Balance Equity", Type: "EQUITY", Description: "Temporary bootstrap offset for historical opening balances (should equal $0.00)"},
 	{Code: "3110", Name: "Owner's Draw", Type: "EQUITY", Description: "Distributions and withdrawals by owner"},
 
 	// ── 4xxx Revenue (IRS Schedule C Form 1040 Part I) ─────────────────────────
@@ -43,6 +54,7 @@ var defaultAccounts = []seedEntry{
 	{Code: "4090", Name: "Returns & Allowances", Type: "REVENUE", Description: "Customer refunds, sales returns, and discounts", ScheduleCLine: "Line 2 - Returns and allowances"},
 	{Code: "4110", Name: "Service Fees", Type: "REVENUE", Description: "Income from services rendered", ScheduleCLine: "Line 1 - Gross receipts or sales"},
 	{Code: "4210", Name: "Interest Income", Type: "REVENUE", Description: "Interest earned on accounts", ScheduleCLine: "Line 6 - Other income"},
+	{Code: "4290", Name: "Gain on Asset Disposal", Type: "REVENUE", Description: "Net realized gain from selling or disposing fixed assets", ScheduleCLine: "Line 6 - Other income"},
 
 	// ── 5xxx Expenses (IRS Schedule C Form 1040 Part II) ───────────────────────
 	{Code: "5000", Name: "Cost of Goods Sold (COGS)", Type: "EXPENSE", Description: "Direct inventory costs and materials for sold goods", ScheduleCLine: "Line 4 - Cost of goods sold"},
@@ -68,6 +80,7 @@ var defaultAccounts = []seedEntry{
 	{Code: "5720", Name: "Depreciation & Amortization", Type: "EXPENSE", Description: "Asset depreciation and Section 179 expense write-offs", ScheduleCLine: "Line 13 - Depreciation and section 179 expense deduction"},
 	{Code: "5810", Name: "Merchant & Processing Fees", Type: "EXPENSE", Description: "Credit card processing, Stripe, Square, and PayPal fees", ScheduleCLine: "Line 10 - Commissions and fees"},
 	{Code: "5910", Name: "Bank Fees", Type: "EXPENSE", Description: "Bank service charges and fees", ScheduleCLine: "Line 27a - Other expenses (Bank & merchant fees)"},
+	{Code: "5990", Name: "Loss on Asset Disposal", Type: "EXPENSE", Description: "Net realized loss from selling or retiring fixed assets", ScheduleCLine: "Line 27a - Other expenses (Loss on asset disposal)"},
 }
 
 // SeedChartOfAccounts inserts or updates the default accounts idempotently.
@@ -79,16 +92,25 @@ func SeedChartOfAccounts() {
 	log.Println("Ensuring standard Chart of Accounts & Schedule C tax lines...")
 	seeded := 0
 	for _, entry := range defaultAccounts {
+		isContra := models.InferIsContra(entry.Code)
+		normalBal := models.InferNormalBalance(entry.Type, isContra)
+		subType := models.InferAccountSubType(entry.Code, entry.Type)
+		isControl := models.InferIsControlAccount(entry.Code)
+
 		var existing models.ChartAccount
 		if err := DB.Where("code = ?", entry.Code).First(&existing).Error; err != nil {
 			account := models.ChartAccount{
-				Code:          entry.Code,
-				Name:          entry.Name,
-				Type:          entry.Type,
-				Description:   entry.Description,
-				ScheduleCLine: entry.ScheduleCLine,
-				Active:        true,
-				IsDefault:     true,
+				Code:             entry.Code,
+				Name:             entry.Name,
+				Type:             entry.Type,
+				NormalBalance:    normalBal,
+				IsContra:         isContra,
+				SubType:          subType,
+				Description:      entry.Description,
+				ScheduleCLine:    entry.ScheduleCLine,
+				Active:           true,
+				IsDefault:        true,
+				IsControlAccount: isControl,
 			}
 			if err := DB.Create(&account).Error; err != nil {
 				log.Printf("Failed to seed account %s (%s): %v\n", entry.Code, entry.Name, err)
@@ -96,13 +118,25 @@ func SeedChartOfAccounts() {
 				seeded++
 			}
 		} else {
-			// Update schedule_c_line or is_default if missing
+			// Update schedule_c_line, normal_balance, is_contra, sub_type, is_control_account or is_default if missing
 			updates := make(map[string]interface{})
 			if existing.ScheduleCLine == "" && entry.ScheduleCLine != "" {
 				updates["schedule_c_line"] = entry.ScheduleCLine
 			}
 			if !existing.IsDefault {
 				updates["is_default"] = true
+			}
+			if existing.NormalBalance != normalBal {
+				updates["normal_balance"] = normalBal
+			}
+			if existing.IsContra != isContra {
+				updates["is_contra"] = isContra
+			}
+			if existing.SubType == "" {
+				updates["sub_type"] = subType
+			}
+			if isControl && !existing.IsControlAccount {
+				updates["is_control_account"] = true
 			}
 			if existing.Code == "5060" && existing.Description != entry.Description {
 				updates["description"] = entry.Description
@@ -117,59 +151,22 @@ func SeedChartOfAccounts() {
 	}
 }
 
-// defaultBankRuleEntry defines the template for common retailer/payee automated rules.
+// defaultBankRuleEntry defines the template for curated starter rules in the 3-tier Rules Engine.
 type defaultBankRuleEntry struct {
-	Name          string
-	RenamedVendor string
-	AccountCode   string
-	Keywords      []string
+	Name             string
+	RenamedVendor    string
+	AccountCode      string
+	ContinueMatching bool
+	Keywords         []string
 }
 
+// defaultBankRules is the curated 226-rule v2 starter set:
+//   - Specific cloud/SaaS services (AWS, Google Cloud, Azure) prioritized before broad Amazon normalization
+//   - 9 Mixed-cart retailer normalization-only chaining rules (normalize vendor name, chain to categorization/line-item rules)
+//   - 217 Unambiguous business categorization rules across all major Schedule C expense categories
 var defaultBankRules = []defaultBankRuleEntry{
-	// ── 1. Tools, Hardware, Building Supplies & Maintenance (5060 / 5040) ────
-	{Name: "The Home Depot", RenamedVendor: "The Home Depot", AccountCode: "5060", Keywords: []string{"home depot", "homedepot", "homedepot.com", "thd store", "the home depot", "thd #"}},
-	{Name: "Lowe's", RenamedVendor: "Lowe's", AccountCode: "5060", Keywords: []string{"lowes", "lowe's", "lowes.com", "lowes #"}},
-	{Name: "Menards", RenamedVendor: "Menards", AccountCode: "5060", Keywords: []string{"menards", "menards.com", "menard"}},
-	{Name: "Ace Hardware", RenamedVendor: "Ace Hardware", AccountCode: "5060", Keywords: []string{"ace hardware", "ace hdwe", "acehardware.com"}},
-	{Name: "Harbor Freight Tools", RenamedVendor: "Harbor Freight Tools", AccountCode: "5060", Keywords: []string{"harbor freight", "harbor freight tools", "harborfreight.com", "hft store"}},
-	{Name: "Tractor Supply", RenamedVendor: "Tractor Supply", AccountCode: "5060", Keywords: []string{"tractor supply", "tsc store", "tractorsupply.com"}},
-	{Name: "Grainger", RenamedVendor: "Grainger", AccountCode: "5060", Keywords: []string{"grainger", "w.w. grainger", "ww grainger", "grainger.com"}},
-	{Name: "McMaster-Carr", RenamedVendor: "McMaster-Carr", AccountCode: "5060", Keywords: []string{"mcmaster", "mcmaster-carr", "mcmaster carr", "mcmaster.com"}},
-	{Name: "Fastenal", RenamedVendor: "Fastenal", AccountCode: "5060", Keywords: []string{"fastenal", "fastenal company", "fastenal.com"}},
-	{Name: "Northern Tool + Equipment", RenamedVendor: "Northern Tool", AccountCode: "5060", Keywords: []string{"northern tool", "northern tool + equipment", "northerntool.com"}},
-	{Name: "MSC Industrial Supply", RenamedVendor: "MSC Industrial", AccountCode: "5060", Keywords: []string{"msc industrial", "msc direct", "mscdirect.com", "sid tool"}},
-	{Name: "Ferguson Enterprises", RenamedVendor: "Ferguson", AccountCode: "5060", Keywords: []string{"ferguson", "ferguson enterprises", "ferguson plumbing", "ferguson.com"}},
-	{Name: "ABC Supply Co.", RenamedVendor: "ABC Supply", AccountCode: "5060", Keywords: []string{"abc supply", "abc supply co", "abcsupply.com"}},
-	{Name: "Sherwin-Williams", RenamedVendor: "Sherwin-Williams", AccountCode: "5060", Keywords: []string{"sherwin-williams", "sherwin williams", "sherwin-will"}},
-	{Name: "Rockler Woodworking", RenamedVendor: "Rockler", AccountCode: "5060", Keywords: []string{"rockler", "rockler woodworking", "rockler.com"}},
-	{Name: "Woodcraft", RenamedVendor: "Woodcraft", AccountCode: "5060", Keywords: []string{"woodcraft", "woodcraft supply", "woodcraft.com"}},
-	{Name: "Global Industrial", RenamedVendor: "Global Industrial", AccountCode: "5060", Keywords: []string{"global industrial", "globalequipment", "systemax"}},
-	{Name: "Build.com", RenamedVendor: "Build.com", AccountCode: "5060", Keywords: []string{"build.com", "build with ferguson"}},
-
-	// ── 3. Office Supplies, Packaging, Shipping & Electronics (5050 Office) ───
-	{Name: "Amazon", RenamedVendor: "Amazon", AccountCode: "5050", Keywords: []string{"amzn", "amazon.com", "amazon prime", "amazon mktp", "amazon retail", "amzn mktp"}},
-	{Name: "Staples", RenamedVendor: "Staples", AccountCode: "5050", Keywords: []string{"staples", "staples.com", "staples direct", "staples store"}},
-	{Name: "Office Depot", RenamedVendor: "Office Depot", AccountCode: "5050", Keywords: []string{"office depot", "officedepot", "officemax", "office max", "officedepot.com"}},
-	{Name: "Uline", RenamedVendor: "Uline", AccountCode: "5050", Keywords: []string{"uline", "uline shipping", "uline.com", "uline corp"}},
-	{Name: "USPS Postage", RenamedVendor: "USPS", AccountCode: "5050", Keywords: []string{"usps", "us postal service", "post office", "usps.com", "stamps post"}},
-	{Name: "FedEx Shipping", RenamedVendor: "FedEx", AccountCode: "5050", Keywords: []string{"fedex", "fedex freight", "federal express", "fedex ground", "fedex express", "fedex.com"}},
-	{Name: "The UPS Store", RenamedVendor: "The UPS Store", AccountCode: "5050", Keywords: []string{"ups store", "the ups store", "united parcel svc", "ups freight", "ups shipping", "ups.com"}},
-	{Name: "DHL Express", RenamedVendor: "DHL Express", AccountCode: "5050", Keywords: []string{"dhl express", "dhl supply", "dhl.com", "dhl parcel"}},
-	{Name: "Pirate Ship", RenamedVendor: "Pirate Ship", AccountCode: "5050", Keywords: []string{"pirate ship", "pirateship", "pirateship.com"}},
-	{Name: "Stamps.com", RenamedVendor: "Stamps.com", AccountCode: "5050", Keywords: []string{"stamps.com"}},
-	{Name: "ShipStation", RenamedVendor: "ShipStation", AccountCode: "5050", Keywords: []string{"shipstation", "shipstation.com"}},
-	{Name: "Pitney Bowes", RenamedVendor: "Pitney Bowes", AccountCode: "5050", Keywords: []string{"pitney bowes", "pitneybowes"}},
-	{Name: "Best Buy", RenamedVendor: "Best Buy", AccountCode: "5050", Keywords: []string{"best buy", "bestbuy.com", "bby #", "best buy geek"}},
-	{Name: "B&H Photo Video", RenamedVendor: "B&H Photo Video", AccountCode: "5050", Keywords: []string{"b&h photo", "bh photo", "bhphotovideo", "b&h photo video"}},
-	{Name: "Micro Center", RenamedVendor: "Micro Center", AccountCode: "5050", Keywords: []string{"micro center", "microcenter", "microcenter.com"}},
-	{Name: "Newegg", RenamedVendor: "Newegg", AccountCode: "5050", Keywords: []string{"newegg", "newegg.com"}},
-	{Name: "CDW Direct", RenamedVendor: "CDW Direct", AccountCode: "5050", Keywords: []string{"cdw direct", "cdw.com", "cdw logistics"}},
-	{Name: "Dell Technologies", RenamedVendor: "Dell", AccountCode: "5050", Keywords: []string{"dell", "dell technologies", "dell.com"}},
-	{Name: "HP Inc", RenamedVendor: "HP", AccountCode: "5050", Keywords: []string{"hp inc", "hewlett-packard", "hp.com"}},
-	{Name: "Apple Retail", RenamedVendor: "Apple", AccountCode: "5050", Keywords: []string{"apple store", "apple retail"}},
-
-	// ── 4. Cloud Infrastructure, Developer Tools & SaaS (5210 Software) ───────
-	// Specific cloud services precede broader accounts
+	// ── 1. Cloud Infrastructure, Developer Tools & SaaS (5210 Software) ───────
+	// Prioritized before broad Amazon / Apple retail normalization
 	{Name: "Amazon Web Services (AWS)", RenamedVendor: "Amazon Web Services (AWS)", AccountCode: "5210", Keywords: []string{"aws.amazon", "amazon web services", "aws cloud", "aws charge", "aws*"}},
 	{Name: "Google Cloud Platform", RenamedVendor: "Google Cloud", AccountCode: "5210", Keywords: []string{"google cloud", "google*cloud", "gcp cloud", "g.co/cloud"}},
 	{Name: "Google Workspace", RenamedVendor: "Google Workspace", AccountCode: "5210", Keywords: []string{"google workspace", "google*workspace", "google services", "google storage", "gsuite", "google*gsuite"}},
@@ -227,6 +224,61 @@ var defaultBankRules = []defaultBankRuleEntry{
 	{Name: "Apple Services", RenamedVendor: "Apple", AccountCode: "5210", Keywords: []string{"apple.com/bill", "itunes.com/bill", "apple developer"}},
 	{Name: "JetBrains", RenamedVendor: "JetBrains", AccountCode: "5210", Keywords: []string{"jetbrains", "jetbrains s.r.o."}},
 	{Name: "Zendesk", RenamedVendor: "Zendesk", AccountCode: "5210", Keywords: []string{"zendesk", "zendesk inc"}},
+	{Name: "Cursor AI", RenamedVendor: "Cursor", AccountCode: "5210", Keywords: []string{"cursor.sh", "cursor ai", "anysphere"}},
+	{Name: "Calendly", RenamedVendor: "Calendly", AccountCode: "5210", Keywords: []string{"calendly", "calendly.com"}},
+	{Name: "Zapier", RenamedVendor: "Zapier", AccountCode: "5210", Keywords: []string{"zapier", "zapier.com"}},
+
+	// ── 2. Mixed-Cart Retailers (Normalization-Only Chaining Rules) ───────────
+	// Clean up messy store strings and continue to downstream categorization or Tier 3 line-item rules
+	{Name: "Walmart", RenamedVendor: "Walmart", AccountCode: "", ContinueMatching: true, Keywords: []string{"wal-mart", "walmart", "wm supercenter", "wmt store"}},
+	{Name: "Amazon", RenamedVendor: "Amazon", AccountCode: "", ContinueMatching: true, Keywords: []string{"amzn", "amazon.com", "amazon mktp", "amazon prime", "amazon retail", "amzn mktp"}},
+	{Name: "Costco", RenamedVendor: "Costco", AccountCode: "", ContinueMatching: true, Keywords: []string{"costco whse", "costco wholesale", "costco.com"}},
+	{Name: "Target", RenamedVendor: "Target", AccountCode: "", ContinueMatching: true, Keywords: []string{"target.com", "target t-", "target store"}},
+	{Name: "Sam's Club", RenamedVendor: "Sam's Club", AccountCode: "", ContinueMatching: true, Keywords: []string{"sams club", "sam's club", "samsclub.com"}},
+	{Name: "BJ's Wholesale", RenamedVendor: "BJ's Wholesale", AccountCode: "", ContinueMatching: true, Keywords: []string{"bjs wholesale", "bj's wholesale", "bjs.com"}},
+	{Name: "Best Buy", RenamedVendor: "Best Buy", AccountCode: "", ContinueMatching: true, Keywords: []string{"best buy", "bestbuy.com", "bby #", "best buy geek"}},
+	{Name: "CVS Pharmacy", RenamedVendor: "CVS", AccountCode: "", ContinueMatching: true, Keywords: []string{"cvs/pharmacy", "cvs pharmacy", "cvs #"}},
+	{Name: "Walgreens", RenamedVendor: "Walgreens", AccountCode: "", ContinueMatching: true, Keywords: []string{"walgreens", "walgreens #"}},
+
+	// ── 3. Tools, Hardware, Building Supplies & Maintenance (5060) ────────────
+	{Name: "The Home Depot", RenamedVendor: "The Home Depot", AccountCode: "5060", Keywords: []string{"home depot", "homedepot", "homedepot.com", "thd store", "the home depot", "thd #"}},
+	{Name: "Lowe's", RenamedVendor: "Lowe's", AccountCode: "5060", Keywords: []string{"lowes", "lowe's", "lowes.com", "lowes #"}},
+	{Name: "Menards", RenamedVendor: "Menards", AccountCode: "5060", Keywords: []string{"menards", "menards.com", "menard"}},
+	{Name: "Ace Hardware", RenamedVendor: "Ace Hardware", AccountCode: "5060", Keywords: []string{"ace hardware", "ace hdwe", "acehardware.com"}},
+	{Name: "Harbor Freight Tools", RenamedVendor: "Harbor Freight Tools", AccountCode: "5060", Keywords: []string{"harbor freight", "harbor freight tools", "harborfreight.com", "hft store"}},
+	{Name: "Tractor Supply", RenamedVendor: "Tractor Supply", AccountCode: "5060", Keywords: []string{"tractor supply", "tsc store", "tractorsupply.com"}},
+	{Name: "Grainger", RenamedVendor: "Grainger", AccountCode: "5060", Keywords: []string{"grainger", "w.w. grainger", "ww grainger", "grainger.com"}},
+	{Name: "McMaster-Carr", RenamedVendor: "McMaster-Carr", AccountCode: "5060", Keywords: []string{"mcmaster", "mcmaster-carr", "mcmaster carr", "mcmaster.com"}},
+	{Name: "Fastenal", RenamedVendor: "Fastenal", AccountCode: "5060", Keywords: []string{"fastenal", "fastenal company", "fastenal.com"}},
+	{Name: "Northern Tool + Equipment", RenamedVendor: "Northern Tool", AccountCode: "5060", Keywords: []string{"northern tool", "northern tool + equipment", "northerntool.com"}},
+	{Name: "MSC Industrial Supply", RenamedVendor: "MSC Industrial", AccountCode: "5060", Keywords: []string{"msc industrial", "msc direct", "mscdirect.com", "sid tool"}},
+	{Name: "Ferguson Enterprises", RenamedVendor: "Ferguson", AccountCode: "5060", Keywords: []string{"ferguson", "ferguson enterprises", "ferguson plumbing", "ferguson.com"}},
+	{Name: "ABC Supply Co.", RenamedVendor: "ABC Supply", AccountCode: "5060", Keywords: []string{"abc supply", "abc supply co", "abcsupply.com"}},
+	{Name: "Sherwin-Williams", RenamedVendor: "Sherwin-Williams", AccountCode: "5060", Keywords: []string{"sherwin-williams", "sherwin williams", "sherwin-will"}},
+	{Name: "Rockler Woodworking", RenamedVendor: "Rockler", AccountCode: "5060", Keywords: []string{"rockler", "rockler woodworking", "rockler.com"}},
+	{Name: "Woodcraft", RenamedVendor: "Woodcraft", AccountCode: "5060", Keywords: []string{"woodcraft", "woodcraft supply", "woodcraft.com"}},
+	{Name: "Global Industrial", RenamedVendor: "Global Industrial", AccountCode: "5060", Keywords: []string{"global industrial", "globalequipment", "systemax"}},
+	{Name: "Build.com", RenamedVendor: "Build.com", AccountCode: "5060", Keywords: []string{"build.com", "build with ferguson"}},
+
+	// ── 4. Office Supplies, Packaging, Shipping & Electronics (5050 Office) ───
+	{Name: "Staples", RenamedVendor: "Staples", AccountCode: "5050", Keywords: []string{"staples", "staples.com", "staples direct", "staples store"}},
+	{Name: "Office Depot", RenamedVendor: "Office Depot", AccountCode: "5050", Keywords: []string{"office depot", "officedepot", "officemax", "office max", "officedepot.com"}},
+	{Name: "Uline", RenamedVendor: "Uline", AccountCode: "5050", Keywords: []string{"uline", "uline shipping", "uline.com", "uline corp"}},
+	{Name: "USPS Postage", RenamedVendor: "USPS", AccountCode: "5050", Keywords: []string{"usps", "us postal service", "post office", "usps.com", "stamps post"}},
+	{Name: "FedEx Shipping", RenamedVendor: "FedEx", AccountCode: "5050", Keywords: []string{"fedex", "fedex freight", "federal express", "fedex ground", "fedex express", "fedex.com"}},
+	{Name: "UPS Shipping", RenamedVendor: "UPS", AccountCode: "5050", Keywords: []string{"ups store", "the ups store", "united parcel svc", "ups freight", "ups shipping", "ups.com"}},
+	{Name: "DHL Express", RenamedVendor: "DHL Express", AccountCode: "5050", Keywords: []string{"dhl express", "dhl supply", "dhl.com", "dhl parcel"}},
+	{Name: "Pirate Ship", RenamedVendor: "Pirate Ship", AccountCode: "5050", Keywords: []string{"pirate ship", "pirateship", "pirateship.com"}},
+	{Name: "Stamps.com", RenamedVendor: "Stamps.com", AccountCode: "5050", Keywords: []string{"stamps.com"}},
+	{Name: "ShipStation", RenamedVendor: "ShipStation", AccountCode: "5050", Keywords: []string{"shipstation", "shipstation.com"}},
+	{Name: "Pitney Bowes", RenamedVendor: "Pitney Bowes", AccountCode: "5050", Keywords: []string{"pitney bowes", "pitneybowes"}},
+	{Name: "B&H Photo Video", RenamedVendor: "B&H Photo Video", AccountCode: "5050", Keywords: []string{"b&h photo", "bh photo", "bhphotovideo", "b&h photo video"}},
+	{Name: "Micro Center", RenamedVendor: "Micro Center", AccountCode: "5050", Keywords: []string{"micro center", "microcenter", "microcenter.com"}},
+	{Name: "Newegg", RenamedVendor: "Newegg", AccountCode: "5050", Keywords: []string{"newegg", "newegg.com"}},
+	{Name: "CDW Direct", RenamedVendor: "CDW Direct", AccountCode: "5050", Keywords: []string{"cdw direct", "cdw.com", "cdw logistics"}},
+	{Name: "Dell Technologies", RenamedVendor: "Dell", AccountCode: "5050", Keywords: []string{"dell", "dell technologies", "dell.com"}},
+	{Name: "HP Inc", RenamedVendor: "HP", AccountCode: "5050", Keywords: []string{"hp inc", "hewlett-packard", "hp.com"}},
+	{Name: "Apple Retail", RenamedVendor: "Apple", AccountCode: "5050", Keywords: []string{"apple store", "apple retail"}},
 
 	// ── 5. Telecom, Internet & Office Utilities (5030 Utilities) ──────────────
 	{Name: "Verizon", RenamedVendor: "Verizon", AccountCode: "5030", Keywords: []string{"verizon wireless", "vzw wireless", "verizon", "verizon business"}},
@@ -280,7 +332,7 @@ var defaultBankRules = []defaultBankRuleEntry{
 	{Name: "Yelp Advertising", RenamedVendor: "Yelp Advertising", AccountCode: "5310", Keywords: []string{"yelp inc", "yelp advertise"}},
 	{Name: "Pinterest Ads", RenamedVendor: "Pinterest Ads", AccountCode: "5310", Keywords: []string{"pinterest ads"}},
 
-	// ── 8. Payroll, Legal & Professional Services (5020 Payroll / 5110 Legal) ─
+	// ── 8. Payroll, Legal & Professional Services (5020 / 5120 / 5110) ────────
 	{Name: "Gusto Payroll", RenamedVendor: "Gusto", AccountCode: "5020", Keywords: []string{"gusto", "gusto payroll", "zenpayroll"}},
 	{Name: "ADP Payroll", RenamedVendor: "ADP", AccountCode: "5020", Keywords: []string{"adp payroll", "adp direct deposit", "adp tax", "automatic data proc"}},
 	{Name: "Paychex", RenamedVendor: "Paychex", AccountCode: "5020", Keywords: []string{"paychex", "paychex payroll"}},
@@ -335,7 +387,6 @@ var defaultBankRules = []defaultBankRuleEntry{
 	{Name: "Next Insurance", RenamedVendor: "Next Insurance", AccountCode: "5080", Keywords: []string{"next insurance", "next insurance inc"}},
 
 	// ── 12. Meals & Dining (5090 Meals & Entertainment) ───────────────────────
-	// Placed at the end with lower evaluation priority than core business purchases
 	{Name: "McDonald's", RenamedVendor: "McDonald's", AccountCode: "5090", Keywords: []string{"mcdonald", "mcds", "mcd's", "mcdonalds"}},
 	{Name: "Starbucks", RenamedVendor: "Starbucks", AccountCode: "5090", Keywords: []string{"starbucks", "sbux"}},
 	{Name: "Dunkin'", RenamedVendor: "Dunkin'", AccountCode: "5090", Keywords: []string{"dunkin", "dnkn", "dunkin donuts"}},
@@ -367,21 +418,34 @@ var defaultBankRules = []defaultBankRuleEntry{
 	{Name: "Instacart", RenamedVendor: "Instacart", AccountCode: "5090", Keywords: []string{"instacart"}},
 }
 
-// SeedDefaultBankRules inserts default automated bank categorization rules if not already present.
+// SeedDefaultBankRules inserts the curated v2 starter rules idempotently and migrates legacy v1 rules once.
 func SeedDefaultBankRules() {
 	if DB == nil {
 		return
 	}
 
-	// 1. Clean up legacy duplicate and multi-category grocery/supercenter rules that previously
-	// forced groceries and general merchandise into 5060 (Supplies & Materials).
-	legacyRules := []string{
-		"McDonalds Fast Food",
-		"Walmart", "Target", "Costco", "Sam's Club", "BJ's Wholesale Club",
-		"Walgreens", "CVS Pharmacy", "Dollar General", "Dollar Tree",
-		"Kroger", "ALDI", "Trader Joe's", "Whole Foods", "Publix", "Wegmans", "H-E-B", "Meijer",
+	// Ensure legacy rules without rule_scope/target_record_type are normalized cleanly
+	DB.Model(&models.BankRule{}).Where("rule_scope IS NULL OR rule_scope = ''").Update("rule_scope", models.RuleScopeTransactionExpense)
+	DB.Model(&models.BankRule{}).Where("target_record_type IS NULL OR target_record_type = ''").Update("target_record_type", "BOTH")
+
+	// One-time cleanup of unused v1 216-rule boilerplate when upgrading to the 3-tier Rules Engine
+	var v2Flag models.AppSetting
+	v2Done := DB.Migrator().HasTable(&models.AppSetting{}) &&
+		DB.Where("key = ? AND value = ?", "RulesEngineV2Seeded", "true").First(&v2Flag).Error == nil
+	if !v2Done {
+		keepNames := make(map[string]bool, len(defaultBankRules))
+		for _, r := range defaultBankRules {
+			keepNames[r.Name] = true
+		}
+		var existingAll []models.BankRule
+		if err := DB.Find(&existingAll).Error; err == nil {
+			for _, ex := range existingAll {
+				if ex.ApplyCount == 0 && !keepNames[ex.Name] && ex.EffectiveScope() == models.RuleScopeTransactionExpense {
+					DB.Delete(&models.BankRule{}, ex.ID)
+				}
+			}
+		}
 	}
-	DB.Where("name IN ?", legacyRules).Delete(&models.BankRule{})
 
 	var accounts []models.ChartAccount
 	if err := DB.Find(&accounts).Error; err != nil {
@@ -397,10 +461,11 @@ func SeedDefaultBankRules() {
 	seeded := 0
 	updated := 0
 	for idx, entry := range defaultBankRules {
-		targetAccountID, ok := codeToID[entry.AccountCode]
 		var catIDPtr *uint
-		if ok {
-			catIDPtr = &targetAccountID
+		if entry.AccountCode != "" {
+			if targetAccountID, ok := codeToID[entry.AccountCode]; ok {
+				catIDPtr = &targetAccountID
+			}
 		}
 
 		var conditions []models.RuleCondition
@@ -417,13 +482,16 @@ func SeedDefaultBankRules() {
 			continue
 		}
 
-		priority := (idx + 1) * 10
+		priority := idx + 1
 
 		var existing models.BankRule
 		if err := DB.Where("name = ?", entry.Name).First(&existing).Error; err == nil {
-			// Update default rule priority and aliases to reflect business priority
 			DB.Model(&existing).Updates(map[string]interface{}{
 				"priority":            priority,
+				"rule_scope":          models.RuleScopeTransactionExpense,
+				"target_record_type":  "BOTH",
+				"is_default":          true,
+				"continue_matching":   entry.ContinueMatching,
 				"conditions_json":     string(condsJSON),
 				"renamed_vendor":      entry.RenamedVendor,
 				"category_account_id": catIDPtr,
@@ -436,6 +504,10 @@ func SeedDefaultBankRules() {
 			Name:              entry.Name,
 			Priority:          priority,
 			Active:            true,
+			RuleScope:         models.RuleScopeTransactionExpense,
+			TargetRecordType:  "BOTH",
+			IsDefault:         true,
+			ContinueMatching:  entry.ContinueMatching,
 			MatchLogic:        "OR",
 			ConditionsJSON:    string(condsJSON),
 			CategoryAccountID: catIDPtr,
@@ -448,6 +520,10 @@ func SeedDefaultBankRules() {
 		} else {
 			seeded++
 		}
+	}
+
+	if !v2Done && DB.Migrator().HasTable(&models.AppSetting{}) {
+		DB.Save(&models.AppSetting{Key: "RulesEngineV2Seeded", Value: "true"})
 	}
 
 	if seeded > 0 || updated > 0 {

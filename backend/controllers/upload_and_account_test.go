@@ -42,16 +42,35 @@ func setupTestDB(t *testing.T) *gorm.DB {
 
 	err = gormDB.AutoMigrate(
 		&models.ChartAccount{},
+		&models.Vendor{},
+		&models.Customer{},
+		&models.CustomerRetainer{},
+		&models.CustomerRetainerApplication{},
+		&models.BillPayment{},
+		&models.BillPaymentAllocation{},
+		&models.StatementReconciliation{},
 		&models.Expense{},
+		&models.ExpenseLineItem{},
 		&models.Receipt{},
 		&models.BankTransaction{},
+		&models.BankTransactionSplit{},
 		&models.BankStatement{},
 		&models.Invoice{},
+		&models.InvoiceLineItem{},
+		&models.InvoicePayment{},
 		&models.BankRule{},
 		&models.AppSetting{},
 		&models.PeriodAuditLog{},
 		&models.ItemAuditLog{},
 		&models.ExpenseBankTransaction{},
+		&models.JournalEntry{},
+		&models.JournalLine{},
+		&models.AccrualSchedule{},
+		&models.AccrualPeriodLine{},
+		&models.FixedAsset{},
+		&models.FixedAssetDepreciationEntry{},
+		&models.LoanAccount{},
+		&models.LoanScheduleLine{},
 	)
 	require.NoError(t, err)
 
@@ -66,6 +85,17 @@ func teardownTestDB() {
 			// Clear all tables before closing to ensure test isolation
 			// Order matters: child tables first, then parent tables
 			tables := []interface{}{
+				&models.AccrualPeriodLine{},
+				&models.AccrualSchedule{},
+				&models.FixedAssetDepreciationEntry{},
+				&models.FixedAsset{},
+				&models.LoanScheduleLine{},
+				&models.LoanAccount{},
+				&models.BillPaymentAllocation{},
+				&models.BillPayment{},
+				&models.CustomerRetainerApplication{},
+				&models.CustomerRetainer{},
+				&models.StatementReconciliation{},
 				&models.ExpenseBankTransaction{},
 				&models.ItemAuditLog{},
 				&models.PeriodAuditLog{},
@@ -74,6 +104,8 @@ func teardownTestDB() {
 				&models.BankTransaction{},
 				&models.BankStatement{},
 				&models.Invoice{},
+				&models.Vendor{},
+				&models.Customer{},
 				&models.BankRule{},
 				&models.ChartAccount{},
 				&models.AppSetting{},
@@ -2161,12 +2193,62 @@ func TestHealthSettingsAndDemoFullBranches(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 200, respMoveDrop.StatusCode)
 
-	// 4. BrowseDirectories: relative Users/, tilde ~, and outside-home fallback
-	for _, q := range []string{"", "?path=~", "?path=Users/test", "?path=/etc"} {
-		reqBrowse := httptest.NewRequest(http.MethodGet, "/settings/browse"+q, nil)
-		respBrowse, err := app.Test(reqBrowse)
+	// 4. BrowseDirectories: unrestricted navigation including parent directory and root
+	subBrowseDir := filepath.Join(tmpDir, "docs", "sub")
+	require.NoError(t, os.MkdirAll(subBrowseDir, 0755))
+	reqSub := httptest.NewRequest(http.MethodGet, "/settings/browse?path="+subBrowseDir, nil)
+	respSub, err := app.Test(reqSub)
+	require.NoError(t, err)
+	require.Equal(t, 200, respSub.StatusCode)
+	var subResult struct {
+		CurrentPath string   `json:"currentPath"`
+		ParentPath  string   `json:"parentPath"`
+		Directories []string `json:"directories"`
+	}
+	require.NoError(t, json.NewDecoder(respSub.Body).Decode(&subResult))
+	require.Equal(t, filepath.Clean(subBrowseDir), subResult.CurrentPath)
+	require.Equal(t, filepath.Dir(filepath.Clean(subBrowseDir)), subResult.ParentPath)
+
+	reqRoot := httptest.NewRequest(http.MethodGet, "/settings/browse?path=/", nil)
+	respRoot, err := app.Test(reqRoot)
+	require.NoError(t, err)
+	require.Equal(t, 200, respRoot.StatusCode)
+	var rootResult struct {
+		CurrentPath string `json:"currentPath"`
+		ParentPath  string `json:"parentPath"`
+	}
+	require.NoError(t, json.NewDecoder(respRoot.Body).Decode(&rootResult))
+	require.Equal(t, "/", rootResult.CurrentPath)
+	require.Equal(t, "", rootResult.ParentPath)
+
+	// 4b. UpdateSettings: theme, brand palette, company icon, contact & accounting defaults
+	for _, tc := range []struct {
+		key    string
+		val    string
+		expect int
+	}{
+		{"AppTheme", "slate", 200},
+		{"AppTheme", "neon", 400},
+		{"BrandPalette", "cobalt", 200},
+		{"BrandPalette", "invalid", 400},
+		{"BrandCustomHex", "#3b82f6", 200},
+		{"BrandCustomHex", "not-hex", 400},
+		{"CompanyIcon", "data:image/png;base64,iVBORw0KGgo=", 200},
+		{"CompanyIcon", "javascript:alert(1)", 400},
+		{"FiscalYearStart", "07", 200},
+		{"FiscalYearStart", "13", 400},
+		{"DefaultAccountingBasis", "CASH", 200},
+		{"DefaultAccountingBasis", "BAD", 400},
+		{"CompanyEmail", "billing@reflex.tech", 200},
+		{"CompanyPhone", "555-0100", 200},
+		{"CompanyAddress", "100 Main St", 200},
+	} {
+		body, _ := json.Marshal(map[string]string{"key": tc.key, "value": tc.val})
+		req := httptest.NewRequest(http.MethodPost, "/settings", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
 		require.NoError(t, err)
-		require.Contains(t, []int{200, 400}, respBrowse.StatusCode)
+		require.Equal(t, tc.expect, resp.StatusCode, "key=%s val=%s", tc.key, tc.val)
 	}
 
 	// 5. Demo endpoints with active DB (GetDemoStatus + RemoveDemoData)

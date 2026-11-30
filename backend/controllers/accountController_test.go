@@ -26,6 +26,7 @@ func TestValidateAccountCode(t *testing.T) {
 		{"Valid LIABILITY 2030", "2030", "LIABILITY", false, ""},
 		{"Valid LIABILITY 2100", "2100", "LIABILITY", false, ""},
 		{"Valid LIABILITY 2250", "2250", "LIABILITY", false, ""},
+		{"Valid LIABILITY 2300", "2300", "LIABILITY", false, ""},
 		{"Valid LIABILITY 2510", "2510", "LIABILITY", false, ""},
 
 		// Valid EQUITY codes
@@ -68,7 +69,6 @@ func TestValidateAccountCode(t *testing.T) {
 		// Invalid 2nd digit / sub-category prefix
 		{"Invalid ASSET prefix 16", "1600", "ASSET", true, "invalid sub-category prefix (16)"},
 		{"Invalid ASSET prefix 19", "1999", "ASSET", true, "invalid sub-category prefix (19)"},
-		{"Invalid LIABILITY prefix 23", "2300", "LIABILITY", true, "invalid sub-category prefix (23)"},
 		{"Invalid LIABILITY prefix 24", "2400", "LIABILITY", true, "invalid sub-category prefix (24)"},
 		{"Invalid EQUITY prefix 32", "3200", "EQUITY", true, "invalid sub-category prefix (32)"},
 		{"Invalid REVENUE prefix 43", "4300", "REVENUE", true, "invalid sub-category prefix (43)"},

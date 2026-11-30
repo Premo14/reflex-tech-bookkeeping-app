@@ -172,13 +172,18 @@ func UploadFile(c fiber.Ctx) error {
 
 	// Receipts need the local AI. Enqueue them sequentially so bulk uploads process one at a time.
 	queued := false
+	batchGroupID := strings.TrimSpace(c.FormValue("batchGroupId"))
 	if constants.IsAllowedReceiptExt(ext) {
+		if batchGroupID != "" {
+			utils.RegisterFileBatchGroup(savePath, batchGroupID)
+		}
 		queued = utils.EnqueueOrMarkExtracting(savePath, file.Filename)
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
-		"status": "success",
-		"queued": queued,
+		"status":       "success",
+		"queued":       queued,
+		"batchGroupId": batchGroupID,
 	})
 }
 
@@ -298,6 +303,12 @@ func UploadReceiptToExpense(c fiber.Ctx) error {
 
 	if err := db.DB.Create(&receipt).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to create receipt record"})
+	}
+
+	// Optional: run AI line-item extraction on the attached receipt and stitch into the target expense
+	if c.Query("extractLineItems") == "true" || c.FormValue("extractLineItems") == "true" {
+		_ = utils.ExtractAndStitchReceiptIntoExpense(documentURI, &receipt, &expense)
+		db.DB.Preload("LineItems.ChartAccount").Preload("Receipts").First(&expense, expense.ID)
 	}
 
 	events.Broadcast("EXPENSES_UPDATED", nil)

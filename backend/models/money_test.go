@@ -88,3 +88,26 @@ func TestMoney_JSON(t *testing.T) {
 		t.Fatalf("UnmarshalJSON expected 123.45, got %.2f", fromString.Dollars())
 	}
 }
+
+func TestAllocateCentsProportionally(t *testing.T) {
+	// $10.00 (1000 cents) distributed equally across 3 items -> 334, 333, 333 (sums to 1000)
+	got := models.AllocateCentsProportionally(1000, []int64{100, 100, 100})
+	if len(got) != 3 || got[0]+got[1]+got[2] != 1000 {
+		t.Fatalf("expected sum 1000 across 3 items, got %v", got)
+	}
+	if got[0] != 334 || got[1] != 333 || got[2] != 333 {
+		t.Fatalf("expected [334, 333, 333], got %v", got)
+	}
+
+	// Proportional tax allocation: $8.00 (800 cents) across items [$40.00, $20.00, $20.00] -> [400, 200, 200]
+	taxAlloc := models.AllocateCentsProportionally(800, []int64{4000, 2000, 2000})
+	if taxAlloc[0] != 400 || taxAlloc[1] != 200 || taxAlloc[2] != 200 {
+		t.Fatalf("expected [400, 200, 200], got %v", taxAlloc)
+	}
+
+	// Zero weights fallback
+	zeroWeights := models.AllocateCentsProportionally(5, []int64{0, 0})
+	if zeroWeights[0]+zeroWeights[1] != 5 {
+		t.Fatalf("expected sum 5 on zero weights, got %v", zeroWeights)
+	}
+}

@@ -3,6 +3,7 @@ package controllers
 import (
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/models"
+	"reflex-tech-bookkeeping-app-api/utils"
 	"strconv"
 
 	"github.com/gofiber/fiber/v3"
@@ -24,6 +25,7 @@ func GetSummary(c fiber.Ctx) error {
 	startDate := c.Query("startDate")
 	endDate := c.Query("endDate")
 	accountId := c.Query("accountId")
+	basis := resolveAccountingBasis(c)
 
 	var accountIDs []uint
 	if accountId != "" {
@@ -45,13 +47,6 @@ func GetSummary(c fiber.Ctx) error {
 		return q
 	}
 
-	applyJoinedTxAccountFilter := func(q *gorm.DB) *gorm.DB {
-		if len(accountIDs) > 0 {
-			return q.Where("bt.chart_account_id IN ? OR bt.category_account_id IN ?", accountIDs, accountIDs)
-		}
-		return q
-	}
-
 	applyExpAccountFilter := func(q *gorm.DB) *gorm.DB {
 		if len(accountIDs) > 0 {
 			return q.Where(
@@ -62,31 +57,39 @@ func GetSummary(c fiber.Ctx) error {
 		return q
 	}
 
-	// 1. Operating Income / Revenue:
-	// Matches P&L: bank transactions categorized as REVENUE + uncategorized bank deposits on ASSET accounts.
-	var revCategorized amtResult
-	revCatQ := db.DB.Table("bank_transactions bt").
-		Select("COALESCE(SUM(bt.amount), 0) as total").
-		Joins("JOIN chart_accounts ca ON ca.id = bt.category_account_id").
-		Where("ca.type = ?", "REVENUE").
-		Where(inBooksClauseBT)
-	revCatQ = applyJoinedTxAccountFilter(revCatQ)
-	revCatQ = ApplyDateRange(revCatQ, "bt.date", startDate, endDate)
-	_ = revCatQ.Scan(&revCategorized)
+	utils.EnsureMissingJournalEntriesSynced(db.DB)
 
-	var uncatDeposits amtResult
-	uncatDepQ := db.DB.Table("bank_transactions bt").
-		Select("COALESCE(SUM(bt.amount), 0) as total").
-		Joins("LEFT JOIN chart_accounts bank_ca ON bank_ca.id = bt.chart_account_id").
-		Where("bt.amount > 0").
-		Where("bt.category_account_id IS NULL").
-		Where("COALESCE(bank_ca.type, '') != ?", "LIABILITY").
-		Where(inBooksClauseBT)
-	uncatDepQ = applyJoinedTxAccountFilter(uncatDepQ)
-	uncatDepQ = ApplyDateRange(uncatDepQ, "bt.date", startDate, endDate)
-	_ = uncatDepQ.Scan(&uncatDeposits)
+	// 1. Operating Income & Expenses compiled strictly from General Ledger journal_lines:
+	type glTypeAgg struct {
+		AccountType string       `gorm:"column:account_type"`
+		Debits      models.Money `gorm:"column:debits"`
+		Credits     models.Money `gorm:"column:credits"`
+	}
+	var glAggs []glTypeAgg
+	glQ := db.DB.Table("journal_lines jl").
+		Select("ca.type as account_type, COALESCE(SUM(jl.debit), 0) as debits, COALESCE(SUM(jl.credit), 0) as credits").
+		Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
+		Joins("JOIN chart_accounts ca ON ca.id = jl.chart_account_id").
+		Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+		Where("COALESCE(je.source_type, '') != 'YEAR_END_CLOSE'").
+		Where("COALESCE(je.basis_scope, 'BOTH') IN ?", glBasisFilter(basis)).
+		Where("ca.type IN ('REVENUE', 'EXPENSE')")
+	if len(accountIDs) > 0 {
+		glQ = glQ.Where("(jl.chart_account_id IN ? OR je.id IN (SELECT jl2.journal_entry_id FROM journal_lines jl2 WHERE jl2.chart_account_id IN ?))", accountIDs, accountIDs)
+	}
+	glQ = ApplyDateRange(glQ, "je.entry_date", startDate, endDate)
+	_ = glQ.Group("ca.type").Scan(&glAggs).Error
 
-	totalIncome := revCategorized.Total.Add(uncatDeposits.Total)
+	var totalIncomeCents, totalExpensesCents int64
+	for _, row := range glAggs {
+		if row.AccountType == "REVENUE" {
+			totalIncomeCents += row.Credits.Cents - row.Debits.Cents
+		} else if row.AccountType == "EXPENSE" {
+			totalExpensesCents += row.Debits.Cents - row.Credits.Cents
+		}
+	}
+	totalIncome := models.Money{Cents: totalIncomeCents}
+	totalExpenses := models.Money{Cents: totalExpensesCents}
 
 	// 2. Bank Cash Flow (Deposits & Debits):
 	var totalDeposits amtResult
@@ -103,59 +106,6 @@ func GetSummary(c fiber.Ctx) error {
 
 	depositsMoney := totalDeposits.Total
 	debitsMoney := totalDebits.Total
-
-	// 3. Operating Expenses (matches P&L sources a–d):
-	var expFromReceipts amtResult
-	expQ := db.DB.Table("expenses").
-		Select("COALESCE(SUM(expenses.amount), 0) as total").
-		Joins("LEFT JOIN chart_accounts ca ON ca.id = expenses.chart_account_id").
-		Where("expenses.deleted_at IS NULL AND (expenses.review_status IS NULL OR expenses.review_status = '' OR expenses.review_status = 'APPROVED' OR expenses.review_status = 'WARNINGS_IGNORED')").
-		Where("(ca.type = 'EXPENSE' OR expenses.chart_account_id IS NULL)").
-		Where("(LOWER(TRIM(COALESCE(expenses.tender, ''))) IN ('cash', 'cash / paper', 'cash/paper', 'currency', 'paper') OR expenses.review_status = 'WARNINGS_IGNORED' OR expenses.id IN (SELECT expense_id FROM expense_bank_transactions WHERE status = 'confirmed'))")
-	expQ = applyExpAccountFilter(expQ)
-	expQ = ApplyDateRange(expQ, "expenses.timestamp", startDate, endDate)
-	_ = expQ.Scan(&expFromReceipts)
-
-	var unlinkedExpDebits amtResult
-	unlinkedDebQ := db.DB.Table("bank_transactions bt").
-		Select("COALESCE(SUM(-bt.amount), 0) as total").
-		Joins("JOIN chart_accounts ca ON ca.id = bt.category_account_id").
-		Where("ca.type = ?", "EXPENSE").
-		Where("bt.id NOT IN (SELECT bank_transaction_id FROM expense_bank_transactions WHERE status = 'confirmed')").
-		Where(inBooksClauseBT)
-	unlinkedDebQ = applyJoinedTxAccountFilter(unlinkedDebQ)
-	unlinkedDebQ = ApplyDateRange(unlinkedDebQ, "bt.date", startDate, endDate)
-	_ = unlinkedDebQ.Scan(&unlinkedExpDebits)
-
-	var uncatDebitTotal amtResult
-	udQ := db.DB.Model(&models.BankTransaction{}).
-		Select("COALESCE(SUM(ABS(amount)), 0) as total").
-		Where("amount < 0").
-		Where("category_account_id IS NULL").
-		Where("id NOT IN (SELECT bank_transaction_id FROM expense_bank_transactions WHERE status = 'confirmed')").
-		Where(inBooksClause)
-	udQ = applyTxAccountFilter(udQ)
-	udQ = ApplyDateRange(udQ, "date", startDate, endDate)
-	_ = udQ.Scan(&uncatDebitTotal)
-
-	var partialDebitRemainder amtResult
-	partQ := db.DB.Table("bank_transactions bt").
-		Select("COALESCE(SUM(ABS(bt.amount) - sub.allocated), 0) as total").
-		Joins("JOIN (SELECT bank_transaction_id, SUM(e.amount) as allocated FROM expense_bank_transactions ebt JOIN expenses e ON e.id = ebt.expense_id WHERE ebt.status = 'confirmed' AND e.deleted_at IS NULL GROUP BY bank_transaction_id) sub ON sub.bank_transaction_id = bt.id").
-		Joins("LEFT JOIN chart_accounts ca ON ca.id = bt.category_account_id").
-		Where("bt.amount < 0").
-		Where("bt.allocation_status IN ('PARTIALLY_ALLOCATED', 'PARTIAL')").
-		Where("ABS(bt.amount) > sub.allocated").
-		Where("(ca.type = 'EXPENSE' OR bt.category_account_id IS NULL)").
-		Where(inBooksClauseBT)
-	partQ = applyJoinedTxAccountFilter(partQ)
-	partQ = ApplyDateRange(partQ, "bt.date", startDate, endDate)
-	_ = partQ.Scan(&partialDebitRemainder)
-
-	totalExpenses := expFromReceipts.Total.
-		Add(unlinkedExpDebits.Total).
-		Add(uncatDebitTotal.Total).
-		Add(partialDebitRemainder.Total)
 
 	// Total transaction count
 	var txCount int64
@@ -190,6 +140,7 @@ func GetSummary(c fiber.Ctx) error {
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status":           "success",
+		"basis":            basis,
 		"totalIncome":      totalIncome,
 		"totalDeposits":    depositsMoney,
 		"totalDebits":      debitsMoney,

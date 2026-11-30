@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom/vitest";
 import InvoicingModal from "@/components/InvoicingModal";
+import { EventExportHubModal } from "@/components/workspace/EventExportHubModal";
 import { ConfirmationProvider } from "@/components/ui/ConfirmDialog";
 import type {
   BankTransaction,
@@ -23,6 +24,12 @@ vi.mock("@/services/api", () => ({
   unmatchInvoicePayment: vi.fn(),
   getInvoiceCandidates: vi.fn(),
   getChartAccounts: vi.fn(),
+  getCustomers: vi.fn(),
+  getAvailableTaxYears: vi.fn().mockResolvedValue([2026]),
+  getActivityAuditLogsExportUrl: vi.fn(() => "/api/audit-logs/export"),
+  getSystemBackupDownloadUrl: vi.fn(() => "/api/export/backup"),
+  getTaxPackDownloadUrl: vi.fn(() => "/api/export/tax-pack"),
+  getTrialBalanceExportUrl: vi.fn(() => "/api/reports/trial-balance/export"),
 }));
 
 vi.mock("@/components/DetailDrawer", () => ({
@@ -235,6 +242,7 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockedApi.getChartAccounts.mockResolvedValue(REVENUE_ACCOUNTS);
+    mockedApi.getCustomers.mockResolvedValue({ customers: [] });
     mockedApi.getInvoices.mockResolvedValue({
       status: "ok",
       invoices: SAMPLE_INVOICES,
@@ -380,6 +388,7 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
 
     // Edit INV-2026-002 (has "{bad-json" items -> falls back to Services single item)
     await screen.findByText("INV-2026-002");
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-002" }));
     await user.click(screen.getByRole("button", { name: "Edit invoice INV-2026-002" }));
     expect(await screen.findByText("Edit Invoice")).toBeInTheDocument();
     expect(screen.getByLabelText("Line item 1 description")).toHaveValue("Services");
@@ -393,13 +402,15 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
       );
     });
 
-    // Delete invoice: cancel -> fail -> succeed
+    // Delete invoice via row actions menu: cancel -> fail -> succeed
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-001" }));
     await user.click(screen.getByRole("button", { name: "Delete invoice INV-2026-001" }));
     expect(await screen.findByRole("dialog", { name: "Delete Invoice" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(mockedApi.deleteInvoice).not.toHaveBeenCalled();
 
     mockedApi.deleteInvoice.mockRejectedValueOnce(new Error("Protected linked invoice"));
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-001" }));
     await user.click(screen.getByRole("button", { name: "Delete invoice INV-2026-001" }));
     await user.click(await screen.findByRole("button", { name: "Delete Invoice" }));
     expect(await screen.findByRole("dialog", { name: "Error" })).toHaveTextContent(
@@ -407,6 +418,7 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
     );
     await user.click(screen.getByRole("button", { name: "OK" }));
 
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-001" }));
     await user.click(screen.getByRole("button", { name: "Delete invoice INV-2026-001" }));
     await user.click(await screen.findByRole("button", { name: "Delete Invoice" }));
     await waitFor(() => {
@@ -423,12 +435,12 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
 
     // Empty candidates branch
     mockedApi.getInvoiceCandidates.mockResolvedValueOnce({ status: "ok", candidates: [] });
-    await user.click(screen.getAllByRole("button", { name: "Match Deposit" })[0]);
+    await user.click(screen.getAllByRole("button", { name: "Record Payment" })[0]);
     expect(await screen.findByText("No matching bank deposits found.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Close" }));
 
     // With candidate match -> failure + success
-    await user.click(screen.getAllByRole("button", { name: "Match Deposit" })[0]);
+    await user.click(screen.getAllByRole("button", { name: "Record Payment" })[0]);
     expect(await screen.findByText("ACH NORTHSTAR LABS")).toBeInTheDocument();
     expect(screen.getByText("Exact Amount & Client Match")).toBeInTheDocument();
 
@@ -445,15 +457,16 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
     );
     await user.click(screen.getByRole("button", { name: "OK" }));
 
-    // Pay Cash from inside Match Deposit modal ("Or Mark Paid in Cash") -> cancel first, then confirm
-    await user.click(screen.getAllByRole("button", { name: "Match Deposit" })[0]);
+    // Pay Cash from inside Record Payment modal ("Or Mark Paid in Cash") -> cancel first, then confirm
+    await user.click(screen.getAllByRole("button", { name: "Record Payment" })[0]);
     await user.click(await screen.findByRole("button", { name: "Or Mark Paid in Cash" }));
     expect(await screen.findByRole("dialog", { name: "Mark Paid in Cash" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await user.click(screen.getByRole("button", { name: "Close" }));
 
-    // Pay Cash -> fail + succeed
-    await user.click(screen.getAllByRole("button", { name: "Pay Cash" })[0]);
+    // Pay Cash via row ⋯ menu -> fail + succeed
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-001" }));
+    await user.click(screen.getByRole("button", { name: "Pay in Cash" }));
     expect(await screen.findByRole("dialog", { name: "Mark Paid in Cash" })).toBeInTheDocument();
     mockedApi.markInvoicePaidCash.mockRejectedValueOnce(new Error("Cash ledger locked"));
     await user.click(screen.getByRole("button", { name: "Confirm Cash Payment" }));
@@ -462,21 +475,24 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
     );
     await user.click(screen.getByRole("button", { name: "OK" }));
 
-    await user.click(screen.getAllByRole("button", { name: "Pay Cash" })[0]);
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-001" }));
+    await user.click(screen.getByRole("button", { name: "Pay in Cash" }));
     await user.click(await screen.findByRole("button", { name: "Confirm Cash Payment" }));
     expect(await screen.findByRole("dialog", { name: "Marked Paid in Cash" })).toHaveTextContent(
       "Paid in cash via 1030"
     );
     await user.click(screen.getByRole("button", { name: "OK" }));
 
-    // Unmatch payment -> fail + succeed
-    await user.click(screen.getByRole("button", { name: "Unmatch" }));
+    // Unmatch payment via row ⋯ menu -> fail + succeed
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-002" }));
+    await user.click(screen.getByRole("button", { name: "Unlink Payment" }));
     mockedApi.unmatchInvoicePayment.mockRejectedValueOnce(new Error("Closed period"));
     await user.click(await screen.findByRole("button", { name: "Unlink Payment" }));
     expect(await screen.findByRole("dialog", { name: "Error" })).toHaveTextContent("Closed period");
     await user.click(screen.getByRole("button", { name: "OK" }));
 
-    await user.click(screen.getByRole("button", { name: "Unmatch" }));
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-002" }));
+    await user.click(screen.getByRole("button", { name: "Unlink Payment" }));
     await user.click(await screen.findByRole("button", { name: "Unlink Payment" }));
     await waitFor(() => {
       expect(mockedApi.unmatchInvoicePayment).toHaveBeenCalledWith(202);
@@ -490,6 +506,7 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
     wrapModal(<InvoicingModal isOpen onClose={vi.fn()} companyName="   " />);
 
     await screen.findByText("INV-2026-003");
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-003" }));
     await user.click(screen.getByRole("button", { name: "Print invoice INV-2026-003" }));
 
     const dialog = await screen.findByRole("dialog", { name: "Invoice INV-2026-003" });
@@ -555,14 +572,14 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
     });
   });
 
-  it("sorts invoices by invoice #, client, issue/due date, amount, and status with interactive arrow indicators", async () => {
+  it("sorts invoices by invoice #, client, due date, amount, and status with interactive arrow indicators", async () => {
     const user = userEvent.setup();
     wrapModal(<InvoicingModal isOpen onClose={vi.fn()} />);
 
     expect(await screen.findByText("INV-2026-001")).toBeInTheDocument();
 
     // Default sort is Date descending
-    const dateHeader = screen.getByRole("columnheader", { name: /Issue \/ Due/i });
+    const dateHeader = screen.getByRole("columnheader", { name: /^Due$/i });
     expect(dateHeader).toHaveAttribute("aria-sort", "descending");
 
     // 1. Sort by Invoice #
@@ -613,33 +630,83 @@ describe("S21 InvoicingModal & Extracted Subcomponents", () => {
     expect(statusHeader).toHaveAttribute("aria-sort", "ascending");
   });
 
-  it("renders trash can icon for delete actions and exports CSV cleanly", async () => {
+  it("keeps row actions behind a compact menu, moves exports to EventExportHubModal, and normalizes INV- numbers", async () => {
     const user = userEvent.setup();
 
-    // Mock URL object methods for CSV export
     const createObjectURLMock = vi.fn().mockReturnValue("blob:mock-url");
     const revokeObjectURLMock = vi.fn();
     window.URL.createObjectURL = createObjectURLMock;
     window.URL.revokeObjectURL = revokeObjectURLMock;
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
-    wrapModal(<InvoicingModal isOpen onClose={vi.fn()} />);
+    const { unmount } = wrapModal(<InvoicingModal isOpen onClose={vi.fn()} />);
     expect(await screen.findByText("INV-2026-001")).toBeInTheDocument();
 
-    // Verify Delete button has trash can icon (svg)
-    const deleteBtn = screen.getByRole("button", { name: "Delete invoice INV-2026-001" });
-    expect(deleteBtn.querySelector("svg")).toBeInTheDocument();
-    expect(deleteBtn).toHaveAttribute("title", "Delete invoice");
+    // 1. Export button must NOT appear inline on Invoices page
+    expect(screen.queryByRole("button", { name: /Export CSV/i })).not.toBeInTheDocument();
 
-    // Click Export CSV
-    const exportBtn = screen.getByRole("button", { name: /Export CSV/i });
-    expect(exportBtn).toBeInTheDocument();
-    await user.click(exportBtn);
+    // 2. Row actions consolidated into primary CTA + ⋯ menu
+    await user.click(screen.getByRole("button", { name: "Actions for INV-2026-001" }));
+    expect(screen.getByRole("button", { name: "Delete invoice INV-2026-001" })).toBeInTheDocument();
 
-    expect(createObjectURLMock).toHaveBeenCalledTimes(1);
-    const blobArg = createObjectURLMock.mock.calls[0][0] as Blob;
-    expect(blobArg).toBeInstanceOf(Blob);
-    expect(revokeObjectURLMock).toHaveBeenCalledTimes(1);
+    // 3. INV- normalization & validation in Invoice Editor
+    await user.click(screen.getByRole("button", { name: "+ New Invoice" }));
+    const editorDialog = await screen.findByRole("dialog", { name: "Create Client Invoice" });
+    await user.type(within(editorDialog).getByLabelText(/Client Name/i), "Mohawk Design");
+
+    const invNumInput = within(editorDialog).getByLabelText(/Invoice Number/i);
+    await user.type(invNumInput, "INV-");
+    await user.click(within(editorDialog).getByRole("button", { name: "Create Invoice" }));
+    expect(await screen.findByRole("dialog", { name: "Validation Error" })).toHaveTextContent(
+      /INV-\{number\}/i
+    );
+    await user.click(screen.getByRole("button", { name: "OK" }));
+
+    await user.clear(invNumInput);
+    await user.type(invNumInput, "2026-55");
+    await user.tab();
+    expect(invNumInput).toHaveValue("INV-2026-55");
+
+    await user.click(within(editorDialog).getByRole("button", { name: "Create Invoice" }));
+    await waitFor(() => {
+      expect(mockedApi.createInvoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          invoiceNumber: "INV-2026-55",
+          clientName: "Mohawk Design",
+        })
+      );
+    });
+    unmount();
+
+    // 4. Client Invoices export lives in topbar EventExportHubModal
+    const onExportToast = vi.fn();
+    render(
+      <EventExportHubModal
+        isOpen
+        onClose={vi.fn()}
+        startDate="2026-01-01"
+        endDate="2026-12-31"
+        activeAccountId={null}
+        basis="ACCRUAL"
+        onOpenReportTab={vi.fn()}
+        onExportToast={onExportToast}
+      />
+    );
+
+    expect(await screen.findByText("Client Invoices")).toBeInTheDocument();
+    const invRow = screen.getByText("Client Invoices").closest("div.px-3\\.5") as HTMLElement;
+    await user.click(within(invRow).getByRole("button", { name: /CSV/i }));
+    await waitFor(() => {
+      expect(mockedApi.getInvoices).toHaveBeenCalledWith({ status: "ALL" });
+      expect(onExportToast).toHaveBeenCalledWith("Exported Client Invoices (CSV)");
+    });
+    await user.click(within(invRow).getByRole("button", { name: /JSON/i }));
+    await waitFor(() => {
+      expect(onExportToast).toHaveBeenCalledWith("Exported Client Invoices (JSON)");
+    });
+
+    expect(createObjectURLMock).toHaveBeenCalledTimes(2);
+    expect(revokeObjectURLMock).toHaveBeenCalledTimes(2);
     expect(clickSpy).toHaveBeenCalled();
     clickSpy.mockRestore();
   });

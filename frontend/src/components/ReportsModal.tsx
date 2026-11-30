@@ -1,214 +1,253 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { DataTable, type DataTableColumn } from "./ui/DataTable";
+import { Input } from "./ui/Input";
+import { Modal } from "./ui/Modal";
+import { Select } from "./ui/Select";
+import DetailDrawer from "./DetailDrawer";
 import {
-  getProfitLoss,
-  getScheduleCReport,
-  getTaxPackDownloadUrl,
-  getCashFlowReport,
-  getVendorSpendReport,
+  getAPAgingReport,
   getARAgingReport,
+  getBalanceSheet,
+  getCashFlowReport,
+  getEntityTaxSummary,
+  getGeneralLedgerReport,
+  getProfitLoss,
+  getReportDrilldown,
+  getScheduleCReport,
+  getSettings,
+  getTaxPackDownloadUrl,
+  getTieOutDiagnostics,
   getTrialBalance,
   getTrialBalanceExportUrl,
+  getVendorSpendReport,
+  updateSettings,
 } from "../services/api";
 import type {
+  APAgingReport,
+  ARAgingReport,
+  BalanceSheetReport,
+  CashFlowReport,
+  DrilldownLineItem,
+  DrilldownResponse,
+  EntityTaxSummaryReport,
+  JournalEntry,
   ProfitLossReport,
   ScheduleCReport,
-  CashFlowReport,
-  VendorSpendReport,
-  ARAgingReport,
+  TieOutDiagnostics,
   TrialBalanceReport,
+  VendorSpendReport,
 } from "../types/models";
-import { Modal } from "./ui/Modal";
-import { Input } from "./ui/Input";
-import { Button } from "./ui/Button";
-import { LoadingSpinner } from "./ui/LoadingSpinner";
-import { toLocalISODate } from "../utils/dateUtils";
+import {
+  addDaysToISODate,
+  formatDateMMDDYYYY,
+  toLocalISODate,
+} from "../utils/dateUtils";
+import { formatCurrency } from "../utils/formatCurrency";
+import { useViewportTier } from "../utils/useViewportTier";
+import { APAgingTab } from "./reports/APAgingTab";
+import { ARAgingTab } from "./reports/ARAgingTab";
+import { BalanceSheetTab } from "./reports/BalanceSheetTab";
+import { CashFlowTab } from "./reports/CashFlowTab";
+import { GeneralLedgerTab } from "./reports/GeneralLedgerTab";
+import { ProfitLossTab } from "./reports/ProfitLossTab";
+import { ReportPrintDocument } from "./reports/ReportPrintDocument";
+import { ScheduleCTab } from "./reports/ScheduleCTab";
+import { TaxSummaryTab } from "./reports/TaxSummaryTab";
+import { TrialBalanceTab } from "./reports/TrialBalanceTab";
+import { VendorSpendTab } from "./reports/VendorSpendTab";
 import {
   computePresetRange,
+  exportAPAgingCSV,
   exportARAgingCSV,
+  exportBalanceSheetCSV,
   exportCashFlowCSV,
+  exportEntityTaxCSV,
+  exportGeneralLedgerCSV,
   exportProfitLossCSV,
   exportScheduleCCSV,
   exportVendorSpendCSV,
+  getReportBasisMeta,
   getReportPresetOptions,
   type ReportPreset,
 } from "./reports/reportHelpers";
-import { ProfitLossTab } from "./reports/ProfitLossTab";
-import { CashFlowTab } from "./reports/CashFlowTab";
-import { VendorSpendTab } from "./reports/VendorSpendTab";
-import { ARAgingTab } from "./reports/ARAgingTab";
-import { ScheduleCTab } from "./reports/ScheduleCTab";
-import { TrialBalanceTab } from "./reports/TrialBalanceTab";
-import { ReportPrintDocument } from "./reports/ReportPrintDocument";
-import DetailDrawer from "./DetailDrawer";
-import { useNavigationStack } from "../context/navigationStackContext";
 
-export type ReportTab = "pl" | "cash_flow" | "vendor_spend" | "ar_aging" | "schedule_c" | "trial_balance";
+export type ReportTab =
+  | "pl"
+  | "balance_sheet"
+  | "cash_flow"
+  | "vendor_spend"
+  | "ar_aging"
+  | "ap_aging"
+  | "schedule_c"
+  | "tax_summary"
+  | "trial_balance"
+  | "general_ledger";
 
 interface ReportsModalProps {
   isOpen?: boolean;
-  suspended?: boolean;
+  inline?: boolean;
   onClose: () => void;
+  initialTab?: ReportTab;
   initialStartDate?: string;
   initialEndDate?: string;
-  onViewUncategorized?: () => void;
-  onOpenInvoiceDetail?: (invoiceId: number) => void;
-  onCreateRule?: (data: { name: string; descriptionKeyword: string; categoryAccountId?: number | null }) => void;
-  initialTab?: ReportTab;
   companyName?: string;
+  companyIcon?: string;
+  companyEmail?: string;
+  companyPhone?: string;
+  companyAddress?: string;
   booksClosedDate?: string;
+  basis?: "ACCRUAL" | "CASH";
+  onBasisChange?: (basis: "ACCRUAL" | "CASH") => void;
+  onViewUncategorized?: () => void;
+  onCreateRule?: (data: {
+    name: string;
+    descriptionKeyword: string;
+    categoryAccountId?: number | null;
+    ruleScope?: "BANK_FEED" | "TRANSACTION_EXPENSE" | "EXPENSE_LINE_ITEM";
+    normalizedItemName?: string;
+    vendorFilter?: string;
+    ofxAccountId?: string;
+  }) => void;
+  onOpenInvoiceDetail?: (invoiceId: number) => void;
 }
 
-const TAX_YEAR_OPTIONS = [2027, 2026, 2025, 2024, 2023];
+const REPORT_TABS: Array<{ id: ReportTab; label: string }> = [
+  { id: "pl", label: "Profit & Loss" },
+  { id: "balance_sheet", label: "Balance Sheet" },
+  { id: "cash_flow", label: "Cash Flow" },
+  { id: "vendor_spend", label: "Vendor Spend" },
+  { id: "ar_aging", label: "A/R Aging" },
+  { id: "ap_aging", label: "A/P Aging" },
+  { id: "schedule_c", label: "Schedule C" },
+  { id: "tax_summary", label: "Tax Summary" },
+  { id: "trial_balance", label: "Trial Balance" },
+  { id: "general_ledger", label: "General Ledger" },
+];
+
+const RANGE_TABS = new Set<ReportTab>([
+  "pl",
+  "cash_flow",
+  "vendor_spend",
+  "trial_balance",
+  "general_ledger",
+]);
+
+const POINT_IN_TIME_TABS = new Set<ReportTab>([
+  "balance_sheet",
+  "ar_aging",
+  "ap_aging",
+]);
 
 export default function ReportsModal({
   isOpen = true,
-  suspended = false,
+  inline = false,
   onClose,
+  initialTab = "pl",
   initialStartDate,
   initialEndDate,
-  onViewUncategorized,
-  onOpenInvoiceDetail: _onOpenInvoiceDetail,
-  onCreateRule,
-  initialTab = "pl",
-  companyName = "Unnamed Company",
+  companyName = "My Business",
+  companyIcon = "",
+  companyEmail = "",
+  companyPhone = "",
+  companyAddress = "",
   booksClosedDate = "",
+  basis: controlledBasis,
+  onBasisChange,
+  onViewUncategorized,
+  onCreateRule,
+  onOpenInvoiceDetail,
 }: ReportsModalProps) {
-  const nav = useNavigationStack();
-  const [inspectingInvoiceId, setInspectingInvoiceId] = useState<number | null>(null);
-
-  const handleOpenInvoiceDetail = (id: number) => {
-    setInspectingInvoiceId(id);
-    nav.push("drawer", { drawerType: "invoice", id });
-  };
-  const presetOptions = useMemo(
-    () => getReportPresetOptions(new Date(), booksClosedDate),
-    [booksClosedDate]
-  );
-  const defaultFullYearRange = computePresetRange("full_year");
   const [activeTab, setActiveTab] = useState<ReportTab>(initialTab);
-  const [isPrinting, setIsPrinting] = useState(false);
-  const [startDate, setStartDate] = useState(
-    initialStartDate || (initialEndDate ? "1900-01-01" : defaultFullYearRange.start)
-  );
-  const [endDate, setEndDate] = useState(
-    initialEndDate || (initialStartDate ? toLocalISODate(new Date()) : defaultFullYearRange.end)
-  );
-  const [asOfDate, setAsOfDate] = useState<string>(toLocalISODate(new Date()));
-  const [dsoWindow, setDsoWindow] = useState<number>(90);
-  const [taxYear, setTaxYear] = useState<number>(new Date().getFullYear());
-  const [activePreset, setActivePreset] = useState<string>(
-    initialStartDate || initialEndDate ? "custom" : "full_year"
-  );
-  const [expandedLines, setExpandedLines] = useState<Record<string, boolean>>({});
+  const [localBasis, setLocalBasis] = useState<"ACCRUAL" | "CASH">(controlledBasis ?? "ACCRUAL");
+  const basis = controlledBasis ?? localBasis;
 
-  const [report, setReport] = useState<ProfitLossReport | null>(null);
-  const [cashFlowReport, setCashFlowReport] = useState<CashFlowReport | null>(null);
-  const [vendorSpendReport, setVendorSpendReport] = useState<VendorSpendReport | null>(null);
-  const [arAgingReport, setARAgingReport] = useState<ARAgingReport | null>(null);
-  const [scheduleCReport, setScheduleCReport] = useState<ScheduleCReport | null>(null);
-  const [trialBalanceReport, setTrialBalanceReport] = useState<TrialBalanceReport | null>(null);
+  const setBasis = useCallback(
+    (nextBasis: "ACCRUAL" | "CASH") => {
+      setLocalBasis(nextBasis);
+      onBasisChange?.(nextBasis);
+    },
+    [onBasisChange]
+  );
+
+  const [startDate, setStartDate] = useState<string>(() => {
+    if (initialStartDate !== undefined) return initialStartDate;
+    if (booksClosedDate) return addDaysToISODate(booksClosedDate, 1);
+    return "";
+  });
+  const [endDate, setEndDate] = useState<string>(() => {
+    if (initialEndDate !== undefined) return initialEndDate;
+    return "";
+  });
+
+  const [asOfDate, setAsOfDate] = useState<string>(() => toLocalISODate(new Date()));
+  const [dsoWindow, setDsoWindow] = useState<number>(365);
+  const [taxYear, setTaxYear] = useState<number>(new Date().getFullYear());
+  const [entityType, setEntityType] = useState<string>("SOLE_PROP");
+  const [taxMethod, setTaxMethod] = useState<string>("CASH");
   const [tbTypeFilter, setTbTypeFilter] = useState<string>("ALL");
 
-  const [isLoading, setIsLoading] = useState(false);
-  const [isCashFlowLoading, setIsCashFlowLoading] = useState(false);
-  const [isVendorLoading, setIsVendorLoading] = useState(false);
-  const [isARLoading, setIsARLoading] = useState(false);
-  const [isTaxLoading, setIsTaxLoading] = useState(false);
-  const [isTrialBalanceLoading, setIsTrialBalanceLoading] = useState(false);
+  const [compareEnabled, setCompareEnabled] = useState<boolean>(false);
+  const [compareStart, setCompareStart] = useState<string>("");
+  const [compareEnd, setCompareEnd] = useState<string>("");
 
-  const loadReport = useCallback(async (start: string, end: string) => {
-    setIsLoading(true);
-    try {
-      const data = await getProfitLoss(start, end);
-      setReport(data);
-    } catch (err) {
-      console.error("Failed to load P&L report:", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  // Loaded reports
+  const [plReport, setPlReport] = useState<ProfitLossReport | null>(null);
+  const [balanceSheetReport, setBalanceSheetReport] = useState<BalanceSheetReport | null>(null);
+  const [cashFlowReport, setCashFlowReport] = useState<CashFlowReport | null>(null);
+  const [vendorSpendReport, setVendorSpendReport] = useState<VendorSpendReport | null>(null);
+  const [arAgingReport, setArAgingReport] = useState<ARAgingReport | null>(null);
+  const [apAgingReport, setApAgingReport] = useState<APAgingReport | null>(null);
+  const [scheduleCReport, setScheduleCReport] = useState<ScheduleCReport | null>(null);
+  const [entityTaxReport, setEntityTaxReport] = useState<EntityTaxSummaryReport | null>(null);
+  const [trialBalanceReport, setTrialBalanceReport] = useState<TrialBalanceReport | null>(null);
+  const [glEntries, setGlEntries] = useState<JournalEntry[]>([]);
 
-  const loadCashFlow = useCallback(async (start: string, end: string) => {
-    setIsCashFlowLoading(true);
-    try {
-      const data = await getCashFlowReport({ startDate: start, endDate: end });
-      setCashFlowReport(data);
-    } catch (err) {
-      console.error("Failed to load Cash Flow report:", err);
-    } finally {
-      setIsCashFlowLoading(false);
-    }
-  }, []);
+  const [expandedScheduleCLines, setExpandedScheduleCLines] = useState<Set<string>>(new Set());
+  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [isPrinting, setIsPrinting] = useState<boolean>(false);
 
-  const loadVendorSpend = useCallback(async (start: string, end: string) => {
-    setIsVendorLoading(true);
-    try {
-      const data = await getVendorSpendReport({ startDate: start, endDate: end });
-      setVendorSpendReport(data);
-    } catch (err) {
-      console.error("Failed to load Vendor Spend report:", err);
-    } finally {
-      setIsVendorLoading(false);
-    }
-  }, []);
+  // Tie-out diagnostics & narrow control drawer
+  const { isNarrow } = useViewportTier();
+  const [narrowControlsOpen, setNarrowControlsOpen] = useState(false);
+  const [tieOutDiagnostics, setTieOutDiagnostics] = useState<TieOutDiagnostics | null>(null);
+  const [showTieOutPanel, setShowTieOutPanel] = useState<boolean>(false);
 
-  const loadARAging = useCallback(async (targetDate: string, targetWindow: number) => {
-    setIsARLoading(true);
-    try {
-      const data = await getARAgingReport({ asOfDate: targetDate, salesDays: targetWindow });
-      setARAgingReport(data);
-    } catch (err) {
-      console.error("Failed to load A/R Aging report:", err);
-    } finally {
-      setIsARLoading(false);
-    }
-  }, []);
-
-  const loadScheduleC = useCallback(async (year: number, start?: string, end?: string) => {
-    setIsTaxLoading(true);
-    try {
-      const data = await getScheduleCReport({
-        year,
-        startDate: start || `${year}-01-01`,
-        endDate: end || `${year}-12-31`,
-      });
-      setScheduleCReport(data);
-    } catch (err) {
-      console.error("Failed to load Schedule C report:", err);
-    } finally {
-      setIsTaxLoading(false);
-    }
-  }, []);
-
-  const loadTrialBalance = useCallback(async (start: string, end: string) => {
-    setIsTrialBalanceLoading(true);
-    try {
-      const data = await getTrialBalance({ startDate: start, endDate: end });
-      setTrialBalanceReport(data);
-    } catch (err) {
-      console.error("Failed to load Trial Balance report:", err);
-    } finally {
-      setIsTrialBalanceLoading(false);
-    }
-  }, []);
-
-  const initializedOpenRef = useRef(false);
-  const initialAsOfRef = useRef(asOfDate);
-  const initialDsoRef = useRef(dsoWindow);
-  const initialTaxYearRef = useRef(taxYear);
-  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
+  const filterSummaryLabel = useMemo(() => {
+    if (RANGE_TABS.has(activeTab)) {
+      if (startDate || endDate) {
+        return `${startDate ? formatDateMMDDYYYY(startDate) : "Start"} – ${endDate ? formatDateMMDDYYYY(endDate) : "Now"}`;
       }
-    };
-  }, []);
+      return "All Dates";
+    }
+    if (POINT_IN_TIME_TABS.has(activeTab)) {
+      return `As of ${formatDateMMDDYYYY(asOfDate)}`;
+    }
+    return `Tax Year ${taxYear}`;
+  }, [activeTab, startDate, endDate, asOfDate, taxYear]);
+
+  // GL drilldown & DetailDrawer state
+  const [drilldown, setDrilldown] = useState<DrilldownResponse | null>(null);
+  const [isDrilldownLoading, setIsDrilldownLoading] = useState<boolean>(false);
+  const [drawerTarget, setDrawerTarget] = useState<{
+    type: "transaction" | "receipt" | "invoice";
+    id: number;
+  } | null>(null);
+
+  const prevOpenRef = useRef(isOpen);
 
   useEffect(() => {
-    if (!isOpen) return;
+    setActiveTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setIsPrinting(false);
+      return;
+    }
     const onBeforePrint = () => {
       flushSync(() => {
         setIsPrinting(true);
@@ -227,622 +266,1088 @@ export default function ReportsModal({
     };
   }, [isOpen]);
 
-  const loadTabForParams = useCallback(
-    (
-      tab: ReportTab,
-      start: string,
-      end: string,
-      targetAsOf: string,
-      targetWindow: number,
-      targetYear: number
-    ) => {
-      switch (tab) {
-        case "pl":
-          void loadReport(start, end);
+  useEffect(() => {
+    const justOpened = isOpen && !prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+    if (justOpened || (initialStartDate !== undefined && initialStartDate !== startDate)) {
+      if (initialStartDate !== undefined) setStartDate(initialStartDate);
+    }
+    if (justOpened || (initialEndDate !== undefined && initialEndDate !== endDate)) {
+      if (initialEndDate !== undefined) setEndDate(initialEndDate);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialStartDate, initialEndDate]);
+
+  // Load company tax settings once when modal opens or tax_summary tab activates
+  useEffect(() => {
+    if (!isOpen || activeTab !== "tax_summary") return;
+    if (typeof getSettings !== "function") return;
+    getSettings()
+      .then((s) => {
+        if (s?.EntityType) setEntityType(s.EntityType);
+        if (s?.TaxAccountingMethod) setTaxMethod(s.TaxAccountingMethod);
+      })
+      .catch(() => {});
+  }, [isOpen, activeTab]);
+
+  const loadTieOut = useCallback(async () => {
+    if (typeof getTieOutDiagnostics !== "function") return;
+    try {
+      const diag = await getTieOutDiagnostics({ asOfDate, basis });
+      setTieOutDiagnostics(diag);
+    } catch {
+      // Tie-out is advisory; don't block main report load
+    }
+  }, [asOfDate, basis]);
+
+  const loadActiveReport = useCallback(async () => {
+    if (!isOpen) return;
+    setIsLoading(true);
+    setError(null);
+
+    try {
+      switch (activeTab) {
+        case "pl": {
+          const data = await getProfitLoss(
+            startDate,
+            endDate,
+            basis,
+            compareEnabled ? compareStart : undefined,
+            compareEnabled ? compareEnd : undefined
+          );
+          setPlReport(data);
           break;
-        case "cash_flow":
-          void loadCashFlow(start, end);
+        }
+        case "balance_sheet": {
+          const data = await getBalanceSheet({ asOfDate, basis });
+          setBalanceSheetReport(data);
           break;
-        case "vendor_spend":
-          void loadVendorSpend(start, end);
+        }
+        case "cash_flow": {
+          const data = await getCashFlowReport({ startDate, endDate, basis });
+          setCashFlowReport(data);
           break;
-        case "ar_aging":
-          void loadARAging(targetAsOf, targetWindow);
+        }
+        case "vendor_spend": {
+          const data = await getVendorSpendReport({ startDate, endDate });
+          setVendorSpendReport(data);
           break;
-        case "schedule_c":
-          void loadScheduleC(targetYear, `${targetYear}-01-01`, `${targetYear}-12-31`);
+        }
+        case "ar_aging": {
+          const data = await getARAgingReport({ asOfDate, salesDays: dsoWindow, basis });
+          setArAgingReport(data);
           break;
-        case "trial_balance":
-          void loadTrialBalance(start, end);
+        }
+        case "ap_aging": {
+          const data = await getAPAgingReport({ asOfDate, basis });
+          setApAgingReport(data);
           break;
+        }
+        case "schedule_c": {
+          const data = await getScheduleCReport({
+            year: taxYear,
+            startDate: `${taxYear}-01-01`,
+            endDate: `${taxYear}-12-31`,
+          });
+          setScheduleCReport(data);
+          break;
+        }
+        case "tax_summary": {
+          const data = await getEntityTaxSummary({ year: taxYear, taxMethod });
+          setEntityTaxReport(data);
+          break;
+        }
+        case "trial_balance": {
+          const data = await getTrialBalance({ startDate, endDate, basis });
+          setTrialBalanceReport(data);
+          break;
+        }
+        case "general_ledger": {
+          const entries = await getGeneralLedgerReport({ startDate, endDate, basis });
+          setGlEntries(entries);
+          break;
+        }
       }
-    },
-    [loadARAging, loadCashFlow, loadReport, loadScheduleC, loadTrialBalance, loadVendorSpend]
-  );
-
-  const applyPreset = useCallback(
-    (preset: ReportPreset) => {
-      setIsPrinting(false);
-      setActivePreset(preset);
-      const { start, end } = computePresetRange(preset, new Date(), booksClosedDate);
-      setStartDate(start);
-      setEndDate(end);
-
-      if (activeTab !== "pl") setReport(null);
-      if (activeTab !== "cash_flow") setCashFlowReport(null);
-      if (activeTab !== "vendor_spend") setVendorSpendReport(null);
-      if (activeTab !== "trial_balance") setTrialBalanceReport(null);
-
-      loadTabForParams(activeTab, start, end, asOfDate, dsoWindow, taxYear);
-    },
-    [activeTab, asOfDate, booksClosedDate, dsoWindow, loadTabForParams, taxYear]
-  );
+    } catch (err: unknown) {
+      console.error("Failed to load report:", err);
+      setError(err instanceof Error ? err.message : "Failed to load report data");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [
+    isOpen,
+    activeTab,
+    startDate,
+    endDate,
+    basis,
+    compareEnabled,
+    compareStart,
+    compareEnd,
+    asOfDate,
+    dsoWindow,
+    taxYear,
+    taxMethod,
+  ]);
 
   useEffect(() => {
-    if (!isOpen) {
-      initializedOpenRef.current = false;
-      return;
-    }
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-    if (initializedOpenRef.current) return;
+    if (!isOpen) return;
+    loadActiveReport();
+  }, [isOpen, loadActiveReport]);
 
-    let active = true;
-    queueMicrotask(() => {
-      if (!active) return;
-      initializedOpenRef.current = true;
-      const start = initialStartDate || (initialEndDate ? "1900-01-01" : computePresetRange("full_year").start);
-      const end = initialEndDate || (initialStartDate ? toLocalISODate(new Date()) : computePresetRange("full_year").end);
-      setActiveTab(initialTab);
-      setStartDate(start);
-      setEndDate(end);
-      setActivePreset(initialStartDate || initialEndDate ? "custom" : "full_year");
-      loadTabForParams(
-        initialTab,
-        start,
-        end,
-        initialAsOfRef.current,
-        initialDsoRef.current,
-        initialTaxYearRef.current
-      );
-    });
-    return () => {
-      active = false;
-    };
-  }, [isOpen, initialStartDate, initialEndDate, initialTab, loadTabForParams]);
+  useEffect(() => {
+    if (!isOpen) return;
+    loadTieOut();
+  }, [isOpen, loadTieOut]);
 
-  const handleTabChange = (tab: ReportTab) => {
-    setIsPrinting(false);
-    setActiveTab(tab);
-    switch (tab) {
-      case "pl":
-        if (!report || report.startDate !== startDate || report.endDate !== endDate) {
-          void loadReport(startDate, endDate);
+  const handleInspectAccount = useCallback(
+    async (accountCode: string, accountId?: number) => {
+      if (typeof getReportDrilldown !== "function") return;
+      setIsDrilldownLoading(true);
+      try {
+        const res = await getReportDrilldown({
+          accountCode,
+          accountId,
+          startDate: activeTab === "balance_sheet" ? "" : startDate,
+          endDate: activeTab === "balance_sheet" ? asOfDate : endDate,
+          basis,
+        });
+        setDrilldown(res);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to load account ledger drilldown");
+      } finally {
+        setIsDrilldownLoading(false);
+      }
+    },
+    [activeTab, startDate, endDate, asOfDate, basis]
+  );
+
+  const handleInspectSource = useCallback(
+    (sourceType: string, sourceId: number) => {
+      const normalized = sourceType.toUpperCase();
+      if (normalized === "INVOICE") {
+        if (onOpenInvoiceDetail) {
+          onOpenInvoiceDetail(sourceId);
+        } else {
+          setDrawerTarget({ type: "invoice", id: sourceId });
         }
+        return;
+      }
+      if (normalized === "EXPENSE" || normalized === "RECEIPT" || normalized === "BILL") {
+        setDrawerTarget({ type: "receipt", id: sourceId });
+        return;
+      }
+      if (normalized === "TRANSACTION" || normalized === "BANK_TRANSACTION") {
+        setDrawerTarget({ type: "transaction", id: sourceId });
+      }
+    },
+    [onOpenInvoiceDetail]
+  );
+
+  const handlePresetApply = (preset: ReportPreset) => {
+    const range = computePresetRange(preset, new Date(), booksClosedDate);
+    setStartDate(range.start);
+    setEndDate(range.end);
+  };
+
+  const presetOptions = useMemo(
+    () => getReportPresetOptions(new Date(), booksClosedDate),
+    [booksClosedDate]
+  );
+
+  const taxYearOptions = useMemo(() => {
+    const currentYear = new Date().getFullYear();
+    return [currentYear, currentYear - 1, currentYear - 2, currentYear - 3];
+  }, []);
+
+  const basisMeta = useMemo(
+    () => getReportBasisMeta(activeTab, basis, entityTaxReport?.taxAccountingMethod || taxMethod),
+    [activeTab, basis, entityTaxReport?.taxAccountingMethod, taxMethod]
+  );
+
+  const handleExportCSV = () => {
+    switch (activeTab) {
+      case "pl":
+        if (plReport) exportProfitLossCSV(plReport, basis);
+        break;
+      case "balance_sheet":
+        if (balanceSheetReport) exportBalanceSheetCSV(balanceSheetReport, basis);
         break;
       case "cash_flow":
-        if (!cashFlowReport || cashFlowReport.startDate !== startDate || cashFlowReport.endDate !== endDate) {
-          void loadCashFlow(startDate, endDate);
-        }
+        if (cashFlowReport) exportCashFlowCSV(cashFlowReport, basis);
         break;
       case "vendor_spend":
-        if (!vendorSpendReport || vendorSpendReport.startDate !== startDate || vendorSpendReport.endDate !== endDate) {
-          void loadVendorSpend(startDate, endDate);
-        }
+        if (vendorSpendReport) exportVendorSpendCSV(vendorSpendReport, basis);
         break;
       case "ar_aging":
-        if (!arAgingReport || arAgingReport.asOfDate !== asOfDate || arAgingReport.salesDays !== dsoWindow) {
-          void loadARAging(asOfDate, dsoWindow);
-        }
+        if (arAgingReport) exportARAgingCSV(arAgingReport, basis);
+        break;
+      case "ap_aging":
+        if (apAgingReport) exportAPAgingCSV(apAgingReport, basis);
         break;
       case "schedule_c":
-        if (!scheduleCReport || scheduleCReport.year !== taxYear) {
-          void loadScheduleC(taxYear);
-        }
+        if (scheduleCReport) exportScheduleCCSV(scheduleCReport, basis);
+        break;
+      case "tax_summary":
+        if (entityTaxReport) exportEntityTaxCSV(entityTaxReport);
         break;
       case "trial_balance":
-        if (!trialBalanceReport || trialBalanceReport.startDate !== startDate || trialBalanceReport.endDate !== endDate) {
-          void loadTrialBalance(startDate, endDate);
-        }
+        window.open(getTrialBalanceExportUrl({ startDate, endDate, basis }), "_blank");
+        break;
+      case "general_ledger":
+        exportGeneralLedgerCSV(glEntries, startDate, endDate, basis);
         break;
     }
   };
 
-  const exportTrialBalanceCSV = () => {
-    const url = getTrialBalanceExportUrl({ startDate, endDate });
-    window.open(url, "_blank");
-  };
-
-  const handleApplyFilters = () => {
-    setActivePreset("custom");
-
-    if (activeTab !== "pl") setReport(null);
-    if (activeTab !== "cash_flow") setCashFlowReport(null);
-    if (activeTab !== "vendor_spend") setVendorSpendReport(null);
-    if (activeTab !== "trial_balance") setTrialBalanceReport(null);
-
-    if (activeTab === "pl") {
-      void loadReport(startDate, endDate);
-    } else if (activeTab === "cash_flow") {
-      void loadCashFlow(startDate, endDate);
-    } else if (activeTab === "vendor_spend") {
-      void loadVendorSpend(startDate, endDate);
-    } else if (activeTab === "schedule_c") {
-      void loadScheduleC(taxYear, startDate, endDate);
-    } else if (activeTab === "trial_balance") {
-      void loadTrialBalance(startDate, endDate);
-    }
-  };
-
-  const handleClose = () => {
-    onClose();
-    if (nav.isOpen("reports")) {
-      nav.pop();
-    }
-    if (closeTimerRef.current) {
-      clearTimeout(closeTimerRef.current);
-    }
-    closeTimerRef.current = setTimeout(() => {
-      closeTimerRef.current = null;
-      setReport(null);
-      setCashFlowReport(null);
-      setVendorSpendReport(null);
-      setARAgingReport(null);
-      setScheduleCReport(null);
-      setTrialBalanceReport(null);
-    }, 300);
-  };
-
-  const handleDownloadTaxPack = () => {
-    const url = getTaxPackDownloadUrl({
-      year: taxYear,
-      startDate: `${taxYear}-01-01`,
-      endDate: `${taxYear}-12-31`,
-    });
-    window.open(url, "_blank");
-  };
+  const canExportCSV =
+    (activeTab === "pl" && Boolean(plReport)) ||
+    (activeTab === "balance_sheet" && Boolean(balanceSheetReport)) ||
+    (activeTab === "cash_flow" && Boolean(cashFlowReport)) ||
+    (activeTab === "vendor_spend" && Boolean(vendorSpendReport)) ||
+    (activeTab === "ar_aging" && Boolean(arAgingReport)) ||
+    (activeTab === "ap_aging" && Boolean(apAgingReport)) ||
+    (activeTab === "schedule_c" && Boolean(scheduleCReport)) ||
+    (activeTab === "tax_summary" && Boolean(entityTaxReport)) ||
+    (activeTab === "trial_balance" && Boolean(trialBalanceReport)) ||
+    (activeTab === "general_ledger" && glEntries.length > 0);
 
   const handlePrint = () => {
+    const prevTitle = document.title;
+    const activeTabLabel = REPORT_TABS.find((t) => t.id === activeTab)?.label || "Report";
+    const safeCompany = (companyName || "Business").replace(/[^a-zA-Z0-9 _-]+/g, "").trim();
+    document.title = `${safeCompany} - ${activeTabLabel} - ${basisMeta.badgeLabel}`;
     flushSync(() => {
       setIsPrinting(true);
     });
     window.print();
+    setTimeout(() => {
+      document.title = prevTitle;
+    }, 300);
   };
 
-  const toggleLineExpand = (key: string) => {
-    setExpandedLines((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  const getHeaderDetails = () => {
-    switch (activeTab) {
-      case "pl":
-        return {
-          title: "Profit & Loss Statement",
-          subtitle: "Single-entry operating revenue, business expenses & net margin",
-          iconBg: "bg-emerald-900/30 text-emerald-400",
-          spinnerColor: "text-emerald-400",
-          isLoading: isLoading,
-        };
-      case "cash_flow":
-        return {
-          title: "Cash Flow Summary",
-          subtitle: "Real cash in vs out trajectory, monthly net liquidity & savings rate",
-          iconBg: "bg-cyan-900/30 text-cyan-400",
-          spinnerColor: "text-cyan-400",
-          isLoading: isCashFlowLoading,
-        };
-      case "vendor_spend":
-        return {
-          title: "Vendor Spend Analytics",
-          subtitle: "Payee ranking, supplier concentration risk & recurring outflow breakdown",
-          iconBg: "bg-purple-900/30 text-purple-400",
-          spinnerColor: "text-purple-400",
-          isLoading: isVendorLoading,
-        };
-      case "ar_aging":
-        return {
-          title: "Accounts Receivable (A/R) Aging",
-          subtitle: "Aging analysis of unpaid client invoices across 30/60/90+ day overdue buckets",
-          iconBg: "bg-rose-900/30 text-rose-400",
-          spinnerColor: "text-rose-400",
-          isLoading: isARLoading,
-        };
-      case "schedule_c":
-        return {
-          title: "IRS Schedule C Tax Report",
-          subtitle: "Form 1040 Schedule C solopreneur tax engine with 1-click CPA Tax Pack",
-          iconBg: "bg-amber-900/30 text-amber-400",
-          spinnerColor: "text-amber-400",
-          isLoading: isTaxLoading,
-        };
-      case "trial_balance":
-        return {
-          title: "Trial Balance & Double-Entry Ledger",
-          subtitle: "GAAP verified general ledger balance: Total Debits = Total Credits verification",
-          iconBg: "bg-blue-900/30 text-blue-400",
-          spinnerColor: "text-blue-400",
-          isLoading: isTrialBalanceLoading,
-        };
+  const handleEntityTypeChange = async (nextType: string) => {
+    setEntityType(nextType);
+    if (typeof updateSettings === "function") {
+      try {
+        await updateSettings("EntityType", nextType);
+        await loadActiveReport();
+      } catch {
+        // Keep selected UI state even if offline/mocked
+      }
     }
   };
 
-  const header = getHeaderDetails();
+  const handleTaxMethodChange = async (nextMethod: string) => {
+    setTaxMethod(nextMethod);
+    if (typeof updateSettings === "function") {
+      try {
+        await updateSettings("TaxAccountingMethod", nextMethod);
+      } catch {
+        // Ignore
+      }
+    }
+  };
 
-  const titleContent = (
-    <div className="flex items-center gap-3">
-      <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${header.iconBg}`}>
-        {activeTab === "pl" && (
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-          </svg>
-        )}
-        {activeTab === "cash_flow" && (
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-        )}
-        {activeTab === "vendor_spend" && (
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-          </svg>
-        )}
-        {activeTab === "ar_aging" && (
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-        )}
-        {activeTab === "schedule_c" && (
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-          </svg>
-        )}
-        {activeTab === "trial_balance" && (
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3" />
-          </svg>
-        )}
-      </div>
-      <div>
-        <div className="flex items-center gap-2">
-          <span className="text-xl font-bold text-white">{header.title}</span>
-          {header.isLoading && <LoadingSpinner size="sm" color={header.spinnerColor} />}
+  const handleToggleScheduleCLine = (lineNumber: string) => {
+    setExpandedScheduleCLines((prev) => {
+      const next = new Set(prev);
+      if (next.has(lineNumber)) next.delete(lineNumber);
+      else next.add(lineNumber);
+      return next;
+    });
+  };
+
+  const handleTieOutCheckAction = (checkKey: string) => {
+    setShowTieOutPanel(false);
+    const k = checkKey.toUpperCase();
+    if (k.includes("TRIAL") || k.includes("EQUATION")) {
+      setActiveTab("trial_balance");
+      return;
+    }
+    if (k.includes("AR")) {
+      setActiveTab("ar_aging");
+      return;
+    }
+    if (k.includes("AP")) {
+      setActiveTab("ap_aging");
+      return;
+    }
+    if (k.includes("SUSPENSE") || k.includes("UNCAT")) {
+      if (onViewUncategorized) {
+        onClose();
+        onViewUncategorized();
+      } else {
+        setActiveTab("general_ledger");
+      }
+      return;
+    }
+    setActiveTab("balance_sheet");
+  };
+
+  if (!isOpen) return null;
+
+  const tieOutIssueCount = (tieOutDiagnostics?.errorCount || 0) + (tieOutDiagnostics?.warningCount || 0);
+
+  const drilldownColumns: DataTableColumn<DrilldownLineItem>[] = [
+    {
+      key: "entryDate",
+      label: "Date",
+      cellClassName: "font-mono text-xs text-zinc-400 whitespace-nowrap",
+      render: (l) => formatDateMMDDYYYY(l.entryDate),
+    },
+    {
+      key: "entryNumber",
+      label: "JE #",
+      cellClassName: "font-mono text-xs text-white whitespace-nowrap",
+      render: (l) => l.entryNumber || `JE-${l.journalEntryId}`,
+    },
+    {
+      key: "description",
+      label: "Source / Counterparty / Memo",
+      render: (l) => (
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-white truncate max-w-[280px]">
+            {l.vendorOrClient || l.memo || l.description}
+          </div>
+          <div className="text-[11px] text-zinc-500 truncate max-w-[320px]">
+            {l.sourceType} {l.memo && l.vendorOrClient ? `· ${l.memo}` : ""}
+          </div>
         </div>
-        <p className="text-xs text-zinc-400">{header.subtitle}</p>
+      ),
+    },
+    {
+      key: "debit",
+      label: "Debit",
+      align: "right",
+      cellClassName: "font-mono text-xs text-emerald-400 tabular-nums",
+      render: (l) => (l.debit > 0 ? formatCurrency(l.debit) : "—"),
+    },
+    {
+      key: "credit",
+      label: "Credit",
+      align: "right",
+      cellClassName: "font-mono text-xs text-sky-400 tabular-nums",
+      render: (l) => (l.credit > 0 ? formatCurrency(l.credit) : "—"),
+    },
+    {
+      key: "netEffect",
+      label: "Net",
+      align: "right",
+      cellClassName: "font-mono text-xs font-bold text-white tabular-nums",
+      render: (l) => formatCurrency(l.netEffect),
+    },
+  ];
+
+  const headerTitleContent = (
+    <div className="flex items-center gap-3">
+      <div className="hidden sm:flex w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 items-center justify-center shrink-0">
+        <svg className="w-5 h-5 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth={1.8}
+            d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"
+          />
+        </svg>
+      </div>
+      <div className="min-w-0">
+        <div className="text-sm sm:text-lg font-bold text-white tracking-tight">
+          Financial Reports &amp; Tax Center
+        </div>
+        <p className="hidden sm:block text-xs text-zinc-400">
+          GAAP Statements, Sub-Ledger Aging &amp; IRS Schedules
+        </p>
       </div>
     </div>
   );
 
-  return (
-    <>
-      <Modal
-        isOpen={isOpen}
-        suspended={suspended || Boolean(inspectingInvoiceId) || nav.isSuspended("reports")}
-        onClose={handleClose}
-        title={titleContent}
-        maxWidth="5xl"
-        headerClassName="print:hidden"
+  const basisSwitchNode = (
+    <div
+      role="group"
+      aria-label="Accounting Basis Mode"
+      className="inline-flex rounded-lg border border-white/15 bg-black/50 p-0.5 shrink-0"
+    >
+      <button
+        type="button"
+        aria-pressed={basis === "ACCRUAL"}
+        onClick={() => setBasis("ACCRUAL")}
+        className={`px-2.5 sm:px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
+          basis === "ACCRUAL"
+            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm"
+            : "text-zinc-400 hover:text-white border border-transparent"
+        }`}
       >
-      <div className="print:hidden flex flex-col gap-4 sm:gap-5 min-w-0">
-        <div className="sticky -top-5 sm:-top-6 -mt-5 sm:-mt-6 -mx-5 sm:-mx-6 px-3 sm:px-6 py-2 sm:py-2.5 bg-zinc-900/95 backdrop-blur-md z-30 border-b border-white/10 flex items-center justify-between gap-2 shadow-md min-w-0">
-          <div role="tablist" aria-label="Financial reports" className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar scroll-smooth min-w-0">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "pl"}
-              onClick={() => handleTabChange("pl")}
-              className={`flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 touch-glow-emerald ${
-                activeTab === "pl"
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm glow-emerald"
-                  : "bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10 border border-white/5"
-              }`}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />
-              </svg>
-              Profit &amp; Loss
-            </button>
+        Accrual
+      </button>
+      <button
+        type="button"
+        aria-pressed={basis === "CASH"}
+        onClick={() => setBasis("CASH")}
+        className={`px-2.5 sm:px-3 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
+          basis === "CASH"
+            ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm"
+            : "text-zinc-400 hover:text-white border border-transparent"
+        }`}
+      >
+        Cash
+      </button>
+    </div>
+  );
 
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "cash_flow"}
-              onClick={() => handleTabChange("cash_flow")}
-              className={`flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 touch-glow-cyan ${
-                activeTab === "cash_flow"
-                  ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 shadow-sm glow-cyan"
-                  : "bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10 border border-white/5"
-              }`}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              Cash Flow
-              <span className="hidden md:inline-block bg-cyan-500/30 text-cyan-200 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-                Runway
-              </span>
-            </button>
+  const modalBody = (
+    <div className="space-y-3 sm:space-y-4">
+      {/* Row 1: Single-Row Scrollable Report Tabs */}
+      <div className="print:hidden border-b border-white/10 -mx-1 px-1">
+        <div
+          role="tablist"
+          aria-label="Financial Report Categories"
+          className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-1"
+        >
+          {REPORT_TABS.map((tab) => {
+            const isSelected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={isSelected}
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold whitespace-nowrap border-b-2 rounded-t-lg transition-colors cursor-pointer ${
+                  isSelected
+                    ? "border-emerald-400 text-white bg-white/[0.06]"
+                    : "border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.03]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
+      {/* Narrow/Mobile Compact Bar (<1024px) */}
+      {isNarrow && (
+        <div className="print:hidden bg-[#0a0c10] border border-white/10 rounded-xl p-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {basisSwitchNode}
             <button
               type="button"
-              role="tab"
-              aria-selected={activeTab === "vendor_spend"}
-              onClick={() => handleTabChange("vendor_spend")}
-              className={`flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 touch-glow-purple ${
-                activeTab === "vendor_spend"
-                  ? "bg-purple-500/20 text-purple-300 border border-purple-500/40 shadow-sm glow-purple"
-                  : "bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10 border border-white/5"
-              }`}
+              aria-expanded={narrowControlsOpen}
+              onClick={() => setNarrowControlsOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/12 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-medium text-zinc-200 cursor-pointer transition-colors"
             >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-              </svg>
-              Vendor Spend
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "ar_aging"}
-              onClick={() => handleTabChange("ar_aging")}
-              className={`flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 touch-glow-rose ${
-                activeTab === "ar_aging"
-                  ? "bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm glow-rose"
-                  : "bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10 border border-white/5"
-              }`}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              A/R Aging
-              <span className="hidden md:inline-block bg-rose-500/30 text-rose-200 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-                Invoices
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "schedule_c"}
-              onClick={() => handleTabChange("schedule_c")}
-              className={`flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 touch-glow-amber ${
-                activeTab === "schedule_c"
-                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm glow-amber"
-                  : "bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10 border border-white/5"
-              }`}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-              </svg>
-              Schedule C
-              <span className="hidden md:inline-block bg-amber-500/30 text-amber-200 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-                Tax Pack
-              </span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "trial_balance"}
-              onClick={() => handleTabChange("trial_balance")}
-              className={`flex items-center gap-1.5 px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 touch-glow-blue ${
-                activeTab === "trial_balance"
-                  ? "bg-blue-500/20 text-blue-300 border border-blue-500/40 shadow-sm glow-blue"
-                  : "bg-white/5 text-zinc-400 hover:text-white hover:bg-white/10 border border-white/5"
-              }`}
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 6l3 1m0 0l-3 9a5.002 5.002 0 006.001 0M6 7l3 9M6 7l6-2m6 2l3-1m-3 1l-3 9a5.002 5.002 0 006.001 0M18 7l3 9m-3-9l-6-2m0-2v2m0 16V5m0 16H9m3 0h3" />
-              </svg>
-              Trial Balance
-              <span className="hidden md:inline-block bg-blue-500/30 text-blue-200 text-[10px] px-1.5 py-0.5 rounded-full font-bold">
-                Double-Entry
-              </span>
+              <span className="truncate max-w-[165px] font-mono text-[11px]">{filterSummaryLabel}</span>
+              {tieOutIssueCount > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+              )}
+              <span className="text-[10px] text-zinc-400">{narrowControlsOpen ? "▲" : "▾"}</span>
             </button>
           </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleExportCSV}
+              disabled={!canExportCSV}
+            >
+              Export CSV
+            </Button>
+            <Button variant="primary" size="sm" onClick={handlePrint}>
+              Print / PDF
+            </Button>
+          </div>
         </div>
+      )}
 
-        {(activeTab === "pl" || activeTab === "cash_flow" || activeTab === "vendor_spend" || activeTab === "trial_balance") && (
-          <div className="relative z-30 flex flex-col gap-2.5 surface-glass p-3 sm:p-3.5 rounded-xl border border-white/5 print:hidden">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider mr-1">
-                Quick Presets:
-              </span>
-              {presetOptions.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => applyPreset(p.id)}
-                  className={`px-2.5 py-1 rounded-lg text-left transition-colors border cursor-pointer touch-glow-emerald flex flex-col gap-0.5 ${
-                    activePreset === p.id
-                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40 font-semibold glow-emerald"
-                      : "bg-white/5 text-zinc-300 border-white/10 hover:text-white hover:bg-white/10"
+      {/* Row 2: Dedicated Accounting Basis & Export Control Bar (Full on Desktop, Collapsible on Narrow) */}
+      {(!isNarrow || narrowControlsOpen) && (
+        <div className="print:hidden bg-[#0a0c10] border border-white/10 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {!isNarrow && (
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                  Accounting Basis
+                </span>
+                {basisSwitchNode}
+              </div>
+            )}
+
+            {/* Explicit Active Report Mode Readout */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <Badge
+                variant={basisMeta.effectiveBasis === "CASH" ? "warning" : "info"}
+                size="md"
+              >
+                Mode: {basisMeta.badgeLabel}
+              </Badge>
+              {basisMeta.divergenceWarning && (
+                <span className="text-[11px] text-amber-300/90 max-w-md leading-snug">
+                  {basisMeta.divergenceWarning}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Report Export & Verification Actions */}
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {tieOutDiagnostics && (
+              <Button
+                variant={tieOutIssueCount > 0 ? "warning" : "secondary"}
+                size="sm"
+                onClick={() => setShowTieOutPanel((v) => !v)}
+              >
+                {tieOutDiagnostics.allHealthy
+                  ? "Tie-Out: Healthy"
+                  : `Tie-Out (${tieOutIssueCount})`}
+              </Button>
+            )}
+
+            {(activeTab === "schedule_c" || activeTab === "tax_summary") && (
+              <Button
+                variant="warning"
+                size="sm"
+                onClick={() => {
+                  window.open(
+                    getTaxPackDownloadUrl({
+                      year: taxYear,
+                      startDate: `${taxYear}-01-01`,
+                      endDate: `${taxYear}-12-31`,
+                      basis: activeTab === "schedule_c" ? "CASH" : basis,
+                    }),
+                    "_blank"
+                  );
+                }}
+              >
+                1-Click CPA Tax Pack (.zip)
+              </Button>
+            )}
+
+            {!isNarrow && (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleExportCSV}
+                  disabled={!canExportCSV}
+                >
+                  Export CSV
+                </Button>
+
+                <Button variant="primary" size="sm" onClick={handlePrint}>
+                  Print / PDF
+                </Button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Expandable Tie-Out Diagnostics Panel */}
+      {showTieOutPanel && tieOutDiagnostics && (
+        <div className="print:hidden bg-[#0a0c10] border border-white/15 rounded-xl p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-200">
+                Accounting Tie-Out Diagnostics ({basis})
+              </h4>
+              <p className="text-[11px] text-zinc-400">
+                Automated sub-ledger vs General Ledger integrity verification as of{" "}
+                {formatDateMMDDYYYY(tieOutDiagnostics.asOfDate)}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowTieOutPanel(false)}
+              className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {(tieOutDiagnostics.checks || []).map((chk) => {
+              const badgeLabel = chk.passed
+                ? "OK"
+                : chk.severity === "ERROR"
+                ? "ERROR"
+                : "WARN";
+              return (
+                <div
+                  key={chk.key}
+                  className={`rounded-lg border p-2.5 flex items-center justify-between gap-2 text-xs ${
+                    !chk.passed && chk.severity === "ERROR"
+                      ? "bg-rose-500/10 border-rose-500/30"
+                      : !chk.passed
+                      ? "bg-amber-500/10 border-amber-500/30"
+                      : "bg-white/[0.02] border-white/10"
                   }`}
                 >
-                  <span className="text-xs font-semibold leading-tight">{p.label}</span>
-                  <span
-                    aria-hidden="true"
-                    className={`text-[10px] font-mono tabular-nums leading-tight ${
-                      activePreset === p.id ? "text-emerald-400/90" : "text-zinc-400"
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        variant={
+                          chk.passed
+                            ? "success"
+                            : chk.severity === "ERROR"
+                            ? "danger"
+                            : "warning"
+                        }
+                        size="sm"
+                      >
+                        {badgeLabel}
+                      </Badge>
+                      <span className="font-semibold text-white truncate">{chk.title}</span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-1">{chk.description}</p>
+                  </div>
+                  {!chk.passed && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => handleTieOutCheckAction(chk.key)}
+                    >
+                      Fix →
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Row 3: Contextual Filters Bar */}
+      {(!isNarrow || narrowControlsOpen) && (
+      <div className="print:hidden bg-[#0a0c10] border border-white/10 rounded-xl p-3 space-y-2.5">
+        {RANGE_TABS.has(activeTab) && (
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {presetOptions.map((p) => {
+                const isActive = startDate === p.start && endDate === p.end;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handlePresetApply(p.id)}
+                    title={p.rangeLabel}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                      isActive
+                        ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                        : "bg-white/[0.04] text-zinc-400 hover:text-white border border-white/5"
                     }`}
                   >
-                    {p.rangeLabel}
-                  </span>
-                </button>
-              ))}
+                    {p.label}
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:flex md:flex-wrap gap-2.5 items-end pt-2 border-t border-white/5">
-              <div className="w-full sm:w-auto flex-1 min-w-0">
+            <div className="flex flex-wrap items-end gap-2 w-full sm:w-auto">
+              <div className="w-full min-[380px]:w-36">
                 <Input
-                  id="report-start-date"
-                  name="startDate"
-                  type="date"
                   label="Start Date"
-                  value={startDate}
-                  onChange={(e) => {
-                    setStartDate(e.target.value);
-                    setActivePreset("custom");
-                  }}
-                />
-              </div>
-              <div className="w-full sm:w-auto flex-1 min-w-0">
-                <Input
-                  id="report-end-date"
-                  name="endDate"
                   type="date"
-                  label="End Date"
-                  value={endDate}
-                  onChange={(e) => {
-                    setEndDate(e.target.value);
-                    setActivePreset("custom");
-                  }}
+                  aria-label="Start Date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="text-xs py-1 font-mono"
                 />
               </div>
+
+              <div className="w-full min-[380px]:w-36">
+                <Input
+                  label="End Date"
+                  type="date"
+                  aria-label="End Date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="text-xs py-1 font-mono"
+                />
+              </div>
+
+              {activeTab === "pl" && (
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={compareEnabled}
+                    onChange={(e) => setCompareEnabled(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>Compare Period</span>
+                </label>
+              )}
+
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={handleApplyFilters}
-                isLoading={isLoading || isCashFlowLoading || isVendorLoading || isTrialBalanceLoading}
-                className="w-full sm:w-auto shrink-0"
+                onClick={() => {
+                  loadActiveReport();
+                  loadTieOut();
+                }}
               >
                 Update Report
               </Button>
-
-              <div className="flex gap-1.5 shrink-0 flex-wrap">
-                {activeTab === "pl" && report && (
-                  <Button variant="secondary" size="sm" onClick={() => exportProfitLossCSV(report)} title="Export to CSV Spreadsheet">
-                    Export CSV
-                  </Button>
-                )}
-
-                {activeTab === "cash_flow" && cashFlowReport && (
-                  <Button variant="secondary" size="sm" onClick={() => exportCashFlowCSV(cashFlowReport)} title="Export Cash Flow to CSV">
-                    Export CSV
-                  </Button>
-                )}
-
-                {activeTab === "vendor_spend" && vendorSpendReport && (
-                  <Button variant="secondary" size="sm" onClick={() => exportVendorSpendCSV(vendorSpendReport)} title="Export Vendor Spend to CSV">
-                    Export CSV
-                  </Button>
-                )}
-
-                {activeTab === "trial_balance" && trialBalanceReport && (
-                  <Button variant="secondary" size="sm" onClick={exportTrialBalanceCSV} title="Export Trial Balance to CSV">
-                    Export CSV
-                  </Button>
-                )}
-
-                <Button variant="secondary" size="sm" onClick={handlePrint} title="Print or Save as PDF">
-                  Print / PDF
-                </Button>
-              </div>
             </div>
           </div>
         )}
 
+        {RANGE_TABS.has(activeTab) && activeTab === "pl" && compareEnabled && (
+          <div className="pt-2 border-t border-white/10 flex flex-wrap items-end gap-3">
+            <span className="text-[11px] text-zinc-400">Prior Comparison Period:</span>
+            <div className="w-full min-[380px]:w-36">
+              <Input
+                type="date"
+                aria-label="Compare Start Date"
+                value={compareStart}
+                onChange={(e) => setCompareStart(e.target.value)}
+                className="text-xs py-1 font-mono"
+              />
+            </div>
+            <span className="text-zinc-500 text-xs pb-1.5">to</span>
+            <div className="w-full min-[380px]:w-36">
+              <Input
+                type="date"
+                aria-label="Compare End Date"
+                value={compareEnd}
+                onChange={(e) => setCompareEnd(e.target.value)}
+                className="text-xs py-1 font-mono"
+              />
+            </div>
+          </div>
+        )}
+
+        {POINT_IN_TIME_TABS.has(activeTab) && (
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-end gap-3 w-full sm:w-auto">
+              <div className="w-full min-[380px]:w-36">
+                <Input
+                  label="As Of Date"
+                  type="date"
+                  aria-label="As Of Date"
+                  value={asOfDate}
+                  onChange={(e) => setAsOfDate(e.target.value)}
+                  className="text-xs py-1 font-mono"
+                />
+              </div>
+
+              {activeTab === "ar_aging" && (
+                <div className="w-full min-[380px]:w-40">
+                  <Select
+                    label="DSO Window"
+                    value={String(dsoWindow)}
+                    onChange={(e) => setDsoWindow(Number(e.target.value))}
+                  >
+                    <option value="30">Last 30 Days</option>
+                    <option value="60">Last 60 Days</option>
+                    <option value="90">Last 90 Days</option>
+                    <option value="365">Last 365 Days</option>
+                  </Select>
+                </div>
+              )}
+            </div>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                loadActiveReport();
+                loadTieOut();
+              }}
+            >
+              Refresh Snapshot
+            </Button>
+          </div>
+        )}
+
+        {activeTab === "schedule_c" && (
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div className="w-full min-[380px]:w-32">
+                <Select
+                  label="Tax Year"
+                  value={String(taxYear)}
+                  onChange={(e) => setTaxYear(Number(e.target.value))}
+                >
+                  {taxYearOptions.map((yr) => (
+                    <option key={yr} value={yr}>
+                      {yr}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <span className="text-xs text-zinc-400 pb-1.5">
+                IRS Form 1040 Schedule C (Cash Basis)
+              </span>
+            </div>
+
+            <Button variant="secondary" size="sm" onClick={loadActiveReport}>
+              Recompile {taxYear}
+            </Button>
+          </div>
+        )}
+      </div>
+      )}
+
+      {/* Error Alert */}
+      {error && (
+        <div
+          role="alert"
+          className="print:hidden rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 flex items-center justify-between gap-2 text-xs text-rose-200"
+        >
+          <span>{error}</span>
+          <Button variant="secondary" size="sm" onClick={loadActiveReport}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {/* Active Report Screen Tab */}
+      <div className="print:hidden">
         {activeTab === "pl" && (
           <ProfitLossTab
-            report={report}
+            report={plReport}
             isLoading={isLoading}
+            basis={basis}
+            onInspectAccount={handleInspectAccount}
             onViewUncategorized={onViewUncategorized}
-            onClose={handleClose}
+            onClose={onClose}
+          />
+        )}
+
+        {activeTab === "balance_sheet" && (
+          <BalanceSheetTab
+            report={balanceSheetReport}
+            isLoading={isLoading}
+            basis={basis}
+            onInspectAccount={handleInspectAccount}
+            onOpenTrialBalance={() => setActiveTab("trial_balance")}
+            onViewUncategorized={onViewUncategorized}
           />
         )}
 
         {activeTab === "cash_flow" && (
-          <CashFlowTab report={cashFlowReport} isLoading={isCashFlowLoading} />
+          <CashFlowTab
+            report={cashFlowReport}
+            isLoading={isLoading}
+            basis={basis}
+            onInspectAccount={handleInspectAccount}
+            onOpenTrialBalance={() => setActiveTab("trial_balance")}
+          />
         )}
 
         {activeTab === "vendor_spend" && (
-          <VendorSpendTab report={vendorSpendReport} isLoading={isVendorLoading} />
+          <VendorSpendTab
+            report={vendorSpendReport}
+            isLoading={isLoading}
+            onRefresh={loadActiveReport}
+            onViewUncategorized={onViewUncategorized}
+            onClose={onClose}
+          />
         )}
 
         {activeTab === "ar_aging" && (
           <ARAgingTab
             report={arAgingReport}
-            isLoading={isARLoading}
-            asOfDate={asOfDate}
-            dsoWindow={dsoWindow}
-            onAsOfDateChange={setAsOfDate}
-            onDsoWindowChange={setDsoWindow}
-            onRecalculate={() => {
-              setIsPrinting(false);
-              void loadARAging(asOfDate, dsoWindow);
-            }}
-            onExportCSV={exportARAgingCSV}
-            onPrint={handlePrint}
-            onOpenInvoiceDetail={handleOpenInvoiceDetail}
-            onClose={handleClose}
+            isLoading={isLoading}
+            onOpenInvoiceDetail={(invoiceId) => handleInspectSource("INVOICE", invoiceId)}
+          />
+        )}
+
+        {activeTab === "ap_aging" && (
+          <APAgingTab
+            report={apAgingReport}
+            isLoading={isLoading}
+            basis={basis}
+            onInspectBill={(expenseId) => handleInspectSource("EXPENSE", expenseId)}
           />
         )}
 
         {activeTab === "schedule_c" && (
           <ScheduleCTab
             report={scheduleCReport}
-            isLoading={isTaxLoading}
+            isLoading={isLoading}
             taxYear={taxYear}
-            taxYearOptions={TAX_YEAR_OPTIONS}
-            onTaxYearChange={(y) => {
-              setIsPrinting(false);
-              setTaxYear(y);
-              void loadScheduleC(y);
-            }}
-            expandedLines={expandedLines}
-            onToggleLineExpand={toggleLineExpand}
-            onDownloadTaxPack={handleDownloadTaxPack}
-            onExportCSV={exportScheduleCCSV}
-            onPrint={handlePrint}
+            expandedLines={expandedScheduleCLines}
+            onToggleLineExpand={handleToggleScheduleCLine}
+            onInspectAccount={handleInspectAccount}
             onViewUncategorized={onViewUncategorized}
-            onClose={handleClose}
+            onClose={onClose}
+          />
+        )}
+
+        {activeTab === "tax_summary" && (
+          <TaxSummaryTab
+            report={entityTaxReport}
+            isLoading={isLoading}
+            taxYear={taxYear}
+            taxYearOptions={taxYearOptions}
+            entityType={entityType}
+            taxMethod={taxMethod}
+            onTaxYearChange={setTaxYear}
+            onEntityTypeChange={handleEntityTypeChange}
+            onTaxMethodChange={handleTaxMethodChange}
+            onDownloadTaxPack={() => {
+              window.open(
+                getTaxPackDownloadUrl({
+                  year: taxYear,
+                  startDate: `${taxYear}-01-01`,
+                  endDate: `${taxYear}-12-31`,
+                  basis: taxMethod === "ACCRUAL" ? "ACCRUAL" : "CASH",
+                }),
+                "_blank"
+              );
+            }}
+            onInspectAccount={handleInspectAccount}
+            onOpenBalanceSheet={() => setActiveTab("balance_sheet")}
           />
         )}
 
         {activeTab === "trial_balance" && (
           <TrialBalanceTab
             report={trialBalanceReport}
-            isLoading={isTrialBalanceLoading}
+            isLoading={isLoading}
             typeFilter={tbTypeFilter}
             onTypeFilterChange={setTbTypeFilter}
+            onInspectAccount={handleInspectAccount}
+            onViewUncategorized={onViewUncategorized}
+            onClose={onClose}
+          />
+        )}
+
+        {activeTab === "general_ledger" && (
+          <GeneralLedgerTab
+            entries={glEntries}
+            isLoading={isLoading}
+            basis={basis}
+            onInspectAccount={handleInspectAccount}
+            onInspectSource={handleInspectSource}
+            onViewUncategorized={onViewUncategorized}
+            onClose={onClose}
           />
         )}
       </div>
 
+      {/* Dedicated Print / Save-as-PDF Document Layer */}
       {isPrinting && (
         <ReportPrintDocument
           activeTab={activeTab}
+          basis={basis}
+          taxMethod={entityTaxReport?.taxAccountingMethod || taxMethod}
           companyName={companyName}
+          companyIcon={companyIcon}
+          companyEmail={companyEmail}
+          companyPhone={companyPhone}
+          companyAddress={companyAddress}
           startDate={startDate}
           endDate={endDate}
           asOfDate={asOfDate}
           dsoWindow={dsoWindow}
           taxYear={taxYear}
           tbTypeFilter={tbTypeFilter}
-          plReport={report}
+          plReport={plReport}
+          balanceSheetReport={balanceSheetReport}
           cashFlowReport={cashFlowReport}
           vendorSpendReport={vendorSpendReport}
           arAgingReport={arAgingReport}
+          apAgingReport={apAgingReport}
           scheduleCReport={scheduleCReport}
+          entityTaxReport={entityTaxReport}
           trialBalanceReport={trialBalanceReport}
+          glEntries={glEntries}
         />
       )}
-    </Modal>
 
-    {inspectingInvoiceId !== null && (
-      <DetailDrawer
-        type="invoice"
-        id={inspectingInvoiceId}
-        onClose={() => {
-          setInspectingInvoiceId(null);
-          if (nav.isTop("drawer")) {
-            nav.pop();
+      {/* GL Account Drilldown Modal */}
+      {(drilldown || isDrilldownLoading) && (
+        <Modal
+          isOpen={true}
+          onClose={() => setDrilldown(null)}
+          maxWidth="4xl"
+          title={
+            drilldown
+              ? `${drilldown.account.code} · ${drilldown.account.name} (${drilldown.basis})`
+              : "Loading GL Account Drilldown..."
           }
-        }}
-        onCreateRule={onCreateRule}
-      />
-    )}
-  </>
+        >
+          {isDrilldownLoading || !drilldown ? (
+            <div className="py-10 text-center text-xs text-zinc-400">
+              Loading posted General Ledger entries...
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0a0c10] p-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <Badge variant="info" size="sm">
+                    {drilldown.basis}
+                  </Badge>
+                  <span className="text-zinc-400">
+                    {drilldown.startDate ? formatDateMMDDYYYY(drilldown.startDate) : "Inception"} –{" "}
+                    {drilldown.endDate ? formatDateMMDDYYYY(drilldown.endDate) : "Present"}
+                  </span>
+                </div>
+                <span className="font-mono font-bold text-white">
+                  Net Account Movement: {formatCurrency(drilldown.totalNet)}
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#0a0c10] overflow-hidden">
+                <DataTable
+                  columns={drilldownColumns}
+                  data={drilldown.lines || []}
+                  rowKey={(l) => `${l.journalEntryId}-${l.journalLineId}`}
+                  onRowClick={(l) => {
+                    if (l.sourceId && l.sourceType) {
+                      handleInspectSource(l.sourceType, l.sourceId);
+                    }
+                  }}
+                  rowTitle={(l) =>
+                    l.sourceId
+                      ? `Open ${l.sourceType.toLowerCase()} #${l.sourceId}`
+                      : `Entry ${l.entryNumber || l.journalEntryId}`
+                  }
+                  emptyState="No GL lines matched this account for the active period and basis."
+                />
+              </div>
+            </div>
+          )}
+        </Modal>
+      )}
+
+      {/* Embedded Detail Drawer for inspecting Bills / Receipts / Transactions / Invoices directly */}
+      {drawerTarget && (
+        <DetailDrawer
+          type={drawerTarget.type}
+          id={drawerTarget.id}
+          onClose={() => {
+            setDrawerTarget(null);
+            loadActiveReport();
+            loadTieOut();
+          }}
+          onCreateRule={onCreateRule}
+        />
+      )}
+    </div>
   );
+
+  const modalElement = (
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      inline={inline}
+      maxWidth="6xl"
+      title={headerTitleContent}
+      headerClassName="print:hidden"
+    >
+      {modalBody}
+    </Modal>
+  );
+
+  if (inline) {
+    return (
+      <div className="bg-[#0d1016]/90 border border-white/10 rounded-2xl p-3 sm:p-4 lg:p-5 print:bg-white print:border-none print:p-0 print:rounded-none">
+        {modalElement}
+      </div>
+    );
+  }
+
+  return modalElement;
 }

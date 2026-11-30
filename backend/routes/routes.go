@@ -2,6 +2,7 @@ package routes
 
 import (
 	"reflex-tech-bookkeeping-app-api/controllers"
+	"reflex-tech-bookkeeping-app-api/middleware"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -11,6 +12,7 @@ func SetupRoutes(app *fiber.App) {
 	app.Get("/health", controllers.GetSystemHealth)
 
 	api := app.Group("/api")
+	api.Use(middleware.AuditGateway())
 
 	// Health Check
 	api.Get("/health", controllers.GetSystemHealth)
@@ -25,8 +27,19 @@ func SetupRoutes(app *fiber.App) {
 	// Chart of Accounts
 	api.Get("/accounts", controllers.GetChartAccounts)
 	api.Post("/accounts", controllers.CreateChartAccount)
+	api.Get("/accounts/:id/register", controllers.GetAccountRegister)
 	api.Patch("/accounts/:id", controllers.UpdateChartAccount)
 	api.Delete("/accounts/:id", controllers.DeleteChartAccount)
+
+	// General Ledger & Manual Journal Entries
+	api.Get("/journal-entries", controllers.GetJournalEntries)
+	api.Post("/journal-entries", controllers.CreateManualJournalEntry)
+	api.Post("/journal-entries/year-end-close", controllers.ExecuteYearEndClose)
+	api.Post("/journal-entries/post-auto-reversals", controllers.PostDueAccruals)
+	api.Get("/journal-entries/:id", controllers.GetJournalEntry)
+	api.Patch("/journal-entries/:id", controllers.UpdateManualJournalEntry)
+	api.Post("/journal-entries/:id/void", controllers.VoidManualJournalEntry)
+	api.Post("/journal-entries/:id/reverse", controllers.ReverseManualJournalEntry)
 
 	// Automated Bank Rules
 	api.Get("/rules", controllers.GetRules)
@@ -48,7 +61,47 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/invoices/:id/match-payment", controllers.MatchInvoicePayment)
 	api.Post("/invoices/:id/pay-cash", controllers.MarkInvoicePaidCash)
 	api.Post("/invoices/:id/unmatch-payment", controllers.UnmatchInvoicePayment)
+	api.Post("/invoices/:id/credit-memo", controllers.CreateInvoiceCreditMemo)
+	api.Post("/invoices/:id/write-off", controllers.WriteOffInvoiceBadDebt)
 	api.Get("/invoices/:id/candidates", controllers.GetMatchingDeposits)
+
+	// Counterparties (Vendors & Customers) & Customer Retainers
+	api.Get("/vendors", controllers.GetVendors)
+	api.Post("/vendors", controllers.CreateVendor)
+	api.Put("/vendors/:id", controllers.UpdateVendor)
+	api.Delete("/vendors/:id", controllers.DeleteVendor)
+	api.Get("/customers", controllers.GetCustomers)
+	api.Post("/customers", controllers.CreateCustomer)
+	api.Put("/customers/:id", controllers.UpdateCustomer)
+	api.Delete("/customers/:id", controllers.DeleteCustomer)
+	api.Post("/counterparties/sync", controllers.SyncCounterpartiesFromHistory)
+
+	api.Get("/retainers", controllers.GetCustomerRetainers)
+	api.Post("/retainers", controllers.CreateCustomerRetainer)
+	api.Post("/retainers/:id/apply", controllers.ApplyCustomerRetainerToInvoice)
+	api.Post("/retainers/:id/void", controllers.VoidCustomerRetainer)
+
+	// A/P Bill Pay Runs
+	api.Get("/bills/unpaid", controllers.GetUnpaidBills)
+	api.Get("/bill-payments", controllers.GetBillPayments)
+	api.Post("/bill-payments", controllers.CreateBillPayment)
+	api.Post("/bill-payments/:id/void", controllers.VoidBillPayment)
+
+	// Accrual Schedules, Fixed Assets & Loan Amortization
+	api.Get("/accruals", controllers.GetAccrualSchedules)
+	api.Post("/accruals", controllers.CreateAccrualSchedule)
+	api.Post("/accruals/post-due", controllers.PostDueAccruals)
+	api.Post("/accruals/:id/cancel", controllers.CancelAccrualSchedule)
+
+	api.Get("/fixed-assets", controllers.GetFixedAssets)
+	api.Post("/fixed-assets", controllers.CreateFixedAsset)
+	api.Post("/fixed-assets/post-depreciation", controllers.PostMonthlyAssetDepreciation)
+	api.Post("/fixed-assets/:id/dispose", controllers.DisposeFixedAssetHandler)
+
+	api.Get("/loans", controllers.GetLoans)
+	api.Post("/loans", controllers.CreateLoan)
+	api.Post("/loans/lines/:lineId/pay", controllers.RecordLoanPayment)
+	api.Delete("/loans/:id", controllers.DeleteLoan)
 
 	// Global Settings (Books Closed Date)
 	api.Get("/settings", controllers.GetSettings)
@@ -56,6 +109,20 @@ func SetupRoutes(app *fiber.App) {
 	api.Get("/settings/audit-logs", controllers.GetAuditLogs)
 	api.Get("/settings/close-preflight", controllers.GetClosePreflight)
 	api.Get("/settings/directories", controllers.BrowseDirectories)
+
+	// Application-wide Activity Audit Logs
+	api.Get("/audit-logs", controllers.GetActivityAuditLogs)
+	api.Get("/audit-logs/export", controllers.ExportActivityAuditLogsCSV)
+	api.Get("/audit-logs/:id", controllers.GetActivityAuditLogDetail)
+	api.Post("/audit-logs/:id/undo", controllers.UndoActivityAuditLog)
+
+	// Database Snapshots
+	api.Get("/snapshots", controllers.ListDatabaseSnapshots)
+	api.Post("/snapshots", controllers.CreateManualSnapshot)
+	api.Patch("/snapshots/config", controllers.UpdateSnapshotConfig)
+	api.Get("/snapshots/:id/download", controllers.DownloadDatabaseSnapshot)
+	api.Post("/snapshots/:id/restore", controllers.RestoreDatabaseSnapshot)
+	api.Delete("/snapshots/:id", controllers.DeleteDatabaseSnapshot)
 	// Review Queue
 	api.Get("/review-queue", controllers.GetReviewQueue)
 	api.Get("/review-queue/counts", controllers.GetReviewQueueCounts)
@@ -89,6 +156,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Get("/expenses/export", controllers.ExportExpensesCSV)
 	api.Get("/expenses", controllers.GetExpenses)
 	api.Post("/expenses", controllers.CreateExpense) // manual entry
+	api.Post("/expenses/merge", controllers.MergeExpenses)
 	api.Get("/expenses/:id", controllers.GetExpense)
 	api.Patch("/expenses/:id", controllers.UpdateExpense)
 	api.Delete("/expenses/:id", controllers.DeleteExpense)
@@ -109,19 +177,34 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/reconciliation/create-and-link", controllers.CreateAndLink)
 	api.Post("/reconciliation/unlink", controllers.UnlinkExpense)
 	api.Get("/reconciliation/unlinked", controllers.GetUnlinkedItems)
+	api.Post("/reconciliation/pair-transfer", controllers.PairInterAccountTransfer)
+	api.Get("/statements/:id/reconcile", controllers.GetStatementReconciliation)
+	api.Post("/statements/:id/reconcile", controllers.FinishStatementReconciliation)
+	api.Get("/reconciliations/workspace", controllers.GetReconciliationWorkspace)
+	api.Get("/reconciliations", controllers.ListStatementReconciliations)
+	api.Post("/reconciliations", controllers.SaveStatementReconciliation)
+	api.Post("/reconciliations/:id/reopen", controllers.ReopenStatementReconciliation)
+	api.Post("/reconciliation/settle-clearing", controllers.SettleProcessorClearing)
 
 	// Period Summary (totals bar)
 	api.Get("/summary", controllers.GetSummary)
 
 	// Reports
+	api.Get("/reports/available-tax-years", controllers.GetAvailableTaxYears)
 	api.Get("/reports/pl", controllers.GetProfitLoss)
+	api.Get("/reports/balance-sheet", controllers.GetBalanceSheet)
 	api.Get("/reports/schedule-c", controllers.GetScheduleCReport)
+	api.Get("/reports/tax-summary", controllers.GetEntityTaxSummary)
 	api.Get("/reports/tax-pack", controllers.ExportTaxPackZip)
 	api.Get("/reports/cash-flow", controllers.GetCashFlowSummary)
 	api.Get("/reports/vendor-spend", controllers.GetVendorSpendReport)
 	api.Get("/reports/ar-aging", controllers.GetARAgingReport)
+	api.Get("/reports/ap-aging", controllers.GetAPAgingReport)
 	api.Get("/reports/trial-balance", controllers.GetTrialBalance)
 	api.Get("/reports/trial-balance/export", controllers.ExportTrialBalanceCSV)
+	api.Get("/reports/general-ledger", controllers.GetGeneralLedgerReport)
+	api.Get("/reports/tie-out-health", controllers.GetTieOutDiagnostics)
+	api.Get("/reports/drilldown", controllers.GetReportDrilldown)
 
 	// System Snapshot & Full JSON Backup
 	api.Get("/system/backup/export", controllers.ExportSystemBackupJSON)

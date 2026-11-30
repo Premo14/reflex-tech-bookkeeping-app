@@ -86,6 +86,14 @@ export const ACCOUNT_SUBCLASSES: Record<string, SubClassDef[]> = {
       description: "Short-term notes, accrued liabilities, vendor payables",
     },
     {
+      id: "PAYROLL_LIABILITIES",
+      name: "Payroll Liabilities & Withholdings",
+      min: 2300,
+      max: 2399,
+      prefix: "23",
+      description: "Employee withholdings, employer payroll taxes, and payroll clearing",
+    },
+    {
       id: "LONG_TERM_DEBT",
       name: "Long-Term Debt & Loans",
       min: 2500,
@@ -312,6 +320,7 @@ export function getGroupedAccounts(
         .sort((a, b) => a.code.localeCompare(b.code));
 
       const addAccountTree = (account: ChartAccount, depth: number) => {
+        if (assignedAccountIds.has(account.id) || depth > 10) return;
         assignedAccountIds.add(account.id);
         const prefix = depth > 0 ? "↳ ".repeat(depth) : "";
         const archivedTag = !account.active ? " (Archived)" : "";
@@ -323,7 +332,7 @@ export function getGroupedAccounts(
 
         // Find direct children within this subclass
         const directChildren = matchingAccounts
-          .filter(a => a.parentId === account.id)
+          .filter(a => a.parentId === account.id && !assignedAccountIds.has(a.id))
           .sort((a, b) => a.code.localeCompare(b.code));
 
         for (const child of directChildren) {
@@ -437,5 +446,13 @@ export const SCHEDULE_C_OPTIONS = [
   { value: "Line 27a - Other expenses", label: "Line 27a - Other expenses" },
   { value: "Line 27a - Other expenses (Software & online services)", label: "Line 27a - Other expenses (Software & SaaS)" },
   { value: "Line 27a - Other expenses (Bank & merchant fees)", label: "Line 27a - Other expenses (Bank fees)" },
+  { value: "Line 27a - Other expenses (Loss on asset disposal)", label: "Line 27a - Other expenses (Loss on asset disposal)" },
   { value: "Line 30 - Expenses for business use of your home", label: "Line 30 - Business use of home (IRC § 280A / Home Office)" },
 ];
+
+/** Returns searchable lowercase text combining raw Schedule C line value and its full IRS label. */
+export function getScheduleCSearchText(scheduleCLine?: string): string {
+  if (!scheduleCLine) return "";
+  const match = SCHEDULE_C_OPTIONS.find((opt) => opt.value === scheduleCLine);
+  return match ? `${scheduleCLine} ${match.label}`.toLowerCase() : scheduleCLine.toLowerCase();
+}

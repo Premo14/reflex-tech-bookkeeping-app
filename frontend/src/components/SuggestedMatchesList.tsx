@@ -74,7 +74,7 @@ export function SuggestedMatchesList({
           </span>
         </div>
         {showQuickApproveHint && (
-          <span className="text-[11px] text-zinc-400 bg-zinc-800/80 px-2 py-0.5 rounded border border-zinc-700">
+          <span className="hidden sm:inline text-[11px] text-zinc-400 bg-zinc-800/80 px-2 py-0.5 rounded border border-zinc-700">
             Press <kbd className="font-mono text-zinc-200 font-bold">A</kbd> to quick-approve highest match score
           </span>
         )}
@@ -89,8 +89,8 @@ export function SuggestedMatchesList({
             glowColor={isIndigo ? "purple" : "blue"}
             className={`p-3 bg-zinc-900/90 flex-col items-stretch rounded-xl border ${cardBorderClass}`}
           >
-            <div className="flex justify-between items-start gap-2 w-full">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-col min-[380px]:flex-row justify-between items-start gap-2 w-full">
+              <div className="min-w-0 w-full min-[380px]:flex-1">
                 {(item.score !== undefined || item.reason) && (
                   <div className="flex items-center gap-2 mb-0.5 flex-wrap">
                     {item.score !== undefined && (
@@ -121,7 +121,7 @@ export function SuggestedMatchesList({
                   {item.subtitle}
                 </div>
               </div>
-              <div className="text-right shrink-0 flex flex-col items-end">
+              <div className="w-full min-[380px]:w-auto min-[380px]:text-right shrink-0 flex min-[380px]:flex-col items-center min-[380px]:items-end justify-between min-[380px]:justify-start gap-2">
                 {item.amountLabel && (
                   <div
                     className={`text-sm font-bold font-mono tabular-nums ${

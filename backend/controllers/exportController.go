@@ -44,7 +44,19 @@ func sanitizeCSVCell(v string) string {
 	return v
 }
 
-// ExportTransactionsCSV streams all bank transactions for the filtered range as CSV.
+// sendJSONExport writes data as a pretty-printed JSON attachment named <prefix>-YYYY-MM-DD.json.
+func sendJSONExport(c fiber.Ctx, data interface{}, prefix string) error {
+	raw, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to serialize JSON export"})
+	}
+	filename := fmt.Sprintf("%s-%s.json", prefix, time.Now().Format("2006-01-02"))
+	c.Set("Content-Type", "application/json; charset=utf-8")
+	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	return c.Send(raw)
+}
+
+// ExportTransactionsCSV streams all bank transactions for the filtered range as CSV (or JSON with ?format=json).
 func ExportTransactionsCSV(c fiber.Ctx) error {
 	if db.DB == nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
@@ -79,6 +91,9 @@ func ExportTransactionsCSV(c fiber.Ctx) error {
 	var txs []models.BankTransaction
 	if err := query.Order("date DESC").Preload("ChartAccount").Preload("Category").Find(&txs).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch transactions"})
+	}
+	if strings.EqualFold(c.Query("format"), "json") {
+		return sendJSONExport(c, txs, "bank-transactions")
 	}
 
 	buf := new(bytes.Buffer)
@@ -183,6 +198,9 @@ func ExportExpensesCSV(c fiber.Ctx) error {
 	var exps []models.Expense
 	if err := query.Order("timestamp DESC").Preload("ChartAccount").Find(&exps).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch expenses"})
+	}
+	if strings.EqualFold(c.Query("format"), "json") {
+		return sendJSONExport(c, exps, "expenses")
 	}
 
 	buf := new(bytes.Buffer)
@@ -296,12 +314,15 @@ func ExportTaxPackZip(c fiber.Ctx) error {
 	zipBuf := new(bytes.Buffer)
 	zw := zip.NewWriter(zipBuf)
 
+	basis := resolveAccountingBasis(c)
+
 	// --- 1. Schedule_C_Tax_Summary.csv ---
 	summaryBuf := new(bytes.Buffer)
 	summaryBuf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	sw := csv.NewWriter(summaryBuf)
 
 	_ = sw.Write([]string{"IRS FORM 1040 SCHEDULE C - TAX SUMMARY"})
+	_ = sw.Write([]string{"Accounting Basis: Cash Basis (IRS Schedule C)"})
 	_ = sw.Write([]string{fmt.Sprintf("Tax Year: %d | Period: %s to %s", report.Year, report.StartDate, report.EndDate)})
 	_ = sw.Write([]string{fmt.Sprintf("Generated: %s", time.Now().Format("2006-01-02 15:04:05"))})
 	_ = sw.Write([]string{})
@@ -454,16 +475,219 @@ func ExportTaxPackZip(c fiber.Ctx) error {
 	}
 	tw.Flush()
 
-	fTxs, err := zw.Create(fmt.Sprintf("All_Transactions_%d.csv", report.Year))
-	if err == nil {
-		_, _ = fTxs.Write(txBuf.Bytes())
+	for _, p := range []string{
+		fmt.Sprintf("All_Transactions_%d.csv", report.Year),
+		fmt.Sprintf("04_General_Ledger_And_Receipts/All_Transactions_%d.csv", report.Year),
+	} {
+		if fTxs, err := zw.Create(p); err == nil {
+			_, _ = fTxs.Write(txBuf.Bytes())
+		}
 	}
 
-	// --- 2b. Trial_Balance.csv ---
-	if tbReport, tbErr := BuildTrialBalanceData(startDate, endDate); tbErr == nil {
-		if fTB, createErr := zw.Create(fmt.Sprintf("Trial_Balance_%d.csv", report.Year)); createErr == nil {
-			_, _ = fTB.Write(formatTrialBalanceCSV(tbReport))
+	// Preserve legacy root Trial_Balance_<year>.csv alongside 01_Executive_Financials
+	if tbLegacy, tbLegErr := BuildTrialBalanceDataGL(startDate, endDate, basis); tbLegErr == nil {
+		if fTBLeg, cErr := zw.Create(fmt.Sprintf("Trial_Balance_%d.csv", report.Year)); cErr == nil {
+			_, _ = fTBLeg.Write(formatTrialBalanceCSV(tbLegacy))
 		}
+	}
+
+	// --- 2b. 01_Executive_Financials/ & 02_Tax_Workpapers/ & 03_Subledger_Schedules/ CPA Vault Bundle ---
+	writeCSVToZip := func(zipPath string, writeRows func(w *csv.Writer)) {
+		b := new(bytes.Buffer)
+		b.WriteString("\xEF\xBB\xBF")
+		cw := csv.NewWriter(b)
+		writeRows(cw)
+		cw.Flush()
+		if f, cErr := zw.Create(zipPath); cErr == nil {
+			_, _ = f.Write(b.Bytes())
+		}
+	}
+
+	if tbReport, tbErr := BuildTrialBalanceDataGL(startDate, endDate, basis); tbErr == nil {
+		writeCSVToZip(fmt.Sprintf("01_Executive_Financials/Adjusted_Trial_Balance_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{fmt.Sprintf("Adjusted Trial Balance (%s Basis)", basis)})
+			_ = w.Write([]string{"Account Code", "Account Name", "Type", "Net Debit ($)", "Net Credit ($)"})
+			for _, a := range tbReport.Accounts {
+				_ = w.Write([]string{sanitizeCSVCell(a.AccountCode), sanitizeCSVCell(a.AccountName), sanitizeCSVCell(a.AccountType), fmt.Sprintf("%.2f", a.NetDebit.Dollars()), fmt.Sprintf("%.2f", a.NetCredit.Dollars())})
+			}
+			_ = w.Write([]string{"TOTAL", "", "", fmt.Sprintf("%.2f", tbReport.TotalDebit.Dollars()), fmt.Sprintf("%.2f", tbReport.TotalCredit.Dollars())})
+		})
+	}
+	if plAcc, errAcc := buildProfitLossFromGL(db.DB, startDate, endDate, "ACCRUAL"); errAcc == nil {
+		writeCSVToZip(fmt.Sprintf("01_Executive_Financials/Profit_And_Loss_Accrual_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Section", "Account Code", "Account Name", "Amount ($)"})
+			for _, r := range plAcc.Revenue {
+				_ = w.Write([]string{"REVENUE", sanitizeCSVCell(r.AccountCode), sanitizeCSVCell(r.AccountName), fmt.Sprintf("%.2f", r.Total.Dollars())})
+			}
+			for _, r := range plAcc.Expenses {
+				_ = w.Write([]string{"EXPENSE", sanitizeCSVCell(r.AccountCode), sanitizeCSVCell(r.AccountName), fmt.Sprintf("%.2f", r.Total.Dollars())})
+			}
+			_ = w.Write([]string{"NET INCOME (ACCRUAL)", "", "", fmt.Sprintf("%.2f", plAcc.NetIncome.Dollars())})
+		})
+	}
+	if plCash, errCash := buildProfitLossFromGL(db.DB, startDate, endDate, "CASH"); errCash == nil {
+		writeCSVToZip(fmt.Sprintf("01_Executive_Financials/Profit_And_Loss_Cash_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Section", "Account Code", "Account Name", "Amount ($)"})
+			for _, r := range plCash.Revenue {
+				_ = w.Write([]string{"REVENUE", sanitizeCSVCell(r.AccountCode), sanitizeCSVCell(r.AccountName), fmt.Sprintf("%.2f", r.Total.Dollars())})
+			}
+			for _, r := range plCash.Expenses {
+				_ = w.Write([]string{"EXPENSE", sanitizeCSVCell(r.AccountCode), sanitizeCSVCell(r.AccountName), fmt.Sprintf("%.2f", r.Total.Dollars())})
+			}
+			_ = w.Write([]string{"NET INCOME (CASH)", "", "", fmt.Sprintf("%.2f", plCash.NetIncome.Dollars())})
+		})
+	}
+	if icf := buildIndirectCashFlow(db.DB, startDate, endDate, "ACCRUAL"); icf.EndingCash.Cents != 0 || icf.OperatingCashFlow.Cents != 0 || icf.NetIncome.Cents != 0 {
+		writeCSVToZip(fmt.Sprintf("01_Executive_Financials/Cash_Flow_Indirect_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Section", "Line", "Amount ($)"})
+			_ = w.Write([]string{"OPERATING", "Net Income", fmt.Sprintf("%.2f", icf.NetIncome.Dollars())})
+			_ = w.Write([]string{"OPERATING", "Total Operating Cash Flow", fmt.Sprintf("%.2f", icf.OperatingCashFlow.Dollars())})
+			_ = w.Write([]string{"INVESTING", "Total Investing Cash Flow", fmt.Sprintf("%.2f", icf.InvestingCashFlow.Dollars())})
+			_ = w.Write([]string{"FINANCING", "Total Financing Cash Flow", fmt.Sprintf("%.2f", icf.FinancingCashFlow.Dollars())})
+			_ = w.Write([]string{"SUMMARY", "Beginning Cash", fmt.Sprintf("%.2f", icf.BeginningCash.Dollars())})
+			_ = w.Write([]string{"SUMMARY", "Ending Cash", fmt.Sprintf("%.2f", icf.EndingCash.Dollars())})
+		})
+	}
+	if tbBS, bsErr := BuildTrialBalanceDataGL("", endDate, "ACCRUAL"); bsErr == nil {
+		writeCSVToZip(fmt.Sprintf("01_Executive_Financials/Balance_Sheet_Accrual_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Account Type", "Account Code", "Account Name", "Debit Balance ($)", "Credit Balance ($)"})
+			for _, a := range tbBS.Accounts {
+				if a.AccountType == "ASSET" || a.AccountType == "LIABILITY" || a.AccountType == "EQUITY" {
+					_ = w.Write([]string{sanitizeCSVCell(a.AccountType), sanitizeCSVCell(a.AccountCode), sanitizeCSVCell(a.AccountName), fmt.Sprintf("%.2f", a.NetDebit.Dollars()), fmt.Sprintf("%.2f", a.NetCredit.Dollars())})
+				}
+			}
+		})
+	}
+
+	if taxSummary, taxErr := utils.BuildEntityTaxSummary(db.DB, report.Year, "", ""); taxErr == nil {
+		formFileSafe := strings.ReplaceAll(taxSummary.FormCode, " ", "_")
+		writeCSVToZip(fmt.Sprintf("02_Tax_Workpapers/Entity_Tax_Summary_%s_%d.csv", formFileSafe, report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{sanitizeCSVCell(taxSummary.FormTitle)})
+			_ = w.Write([]string{fmt.Sprintf("Entity: %s | Tax Basis: %s | Year: %d", taxSummary.EntityType, taxSummary.TaxAccountingMethod, taxSummary.Year)})
+			_ = w.Write([]string{})
+			_ = w.Write([]string{"Section", "Form Line", "Description", "Accounts", "Gross ($)", "Deductible %", "Tax Allowable ($)"})
+			for _, il := range taxSummary.IncomeLines {
+				_ = w.Write([]string{"INCOME", sanitizeCSVCell(il.FormLine), sanitizeCSVCell(il.LineTitle), strings.Join(il.AccountCodes, ";"), fmt.Sprintf("%.2f", il.GrossAmount.Dollars()), "100%", fmt.Sprintf("%.2f", il.AllowableDeduction.Dollars())})
+			}
+			for _, dl := range taxSummary.DeductionLines {
+				_ = w.Write([]string{dl.Section, sanitizeCSVCell(dl.FormLine), sanitizeCSVCell(dl.LineTitle), strings.Join(dl.AccountCodes, ";"), fmt.Sprintf("%.2f", dl.GrossAmount.Dollars()), fmt.Sprintf("%.0f%%", dl.DeductiblePercent), fmt.Sprintf("%.2f", dl.AllowableDeduction.Dollars())})
+			}
+			_ = w.Write([]string{})
+			_ = w.Write([]string{"ORDINARY BUSINESS INCOME / NET TAXABLE", "", "", "", "", "", fmt.Sprintf("%.2f", taxSummary.ScheduleM1.EstimatedTaxableInc.Dollars())})
+			_ = w.Write([]string{"SCHEDULE L ASSETS", "", "", "", "", "", fmt.Sprintf("%.2f", taxSummary.ScheduleL.TotalAssets.Dollars())})
+			_ = w.Write([]string{"SCHEDULE L LIABILITIES", "", "", "", "", "", fmt.Sprintf("%.2f", taxSummary.ScheduleL.TotalLiabilities.Dollars())})
+			_ = w.Write([]string{"SCHEDULE L EQUITY", "", "", "", "", "", fmt.Sprintf("%.2f", taxSummary.ScheduleL.TotalEquity.Dollars())})
+		})
+
+		writeCSVToZip(fmt.Sprintf("02_Tax_Workpapers/Schedule_M1_Book_To_Tax_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"IRS SCHEDULE M-1: BOOK-TO-TAX INCOME RECONCILIATION"})
+			_ = w.Write([]string{"Line", "Description", "Category", "Amount ($)"})
+			_ = w.Write([]string{"1", "GAAP Book Net Income (Accrual Basis)", "BOOK_NET_INCOME", fmt.Sprintf("%.2f", taxSummary.ScheduleM1.BookNetIncomeGAAP.Dollars())})
+			for idx, adj := range taxSummary.ScheduleM1.Adjustments {
+				_ = w.Write([]string{strconv.Itoa(idx + 2), sanitizeCSVCell(adj.Label), adj.Category, fmt.Sprintf("%.2f", adj.Amount.Dollars())})
+			}
+			_ = w.Write([]string{"TOTAL", "Estimated Taxable Income", "TAXABLE_INCOME", fmt.Sprintf("%.2f", taxSummary.ScheduleM1.EstimatedTaxableInc.Dollars())})
+		})
+	}
+
+	if db.DB.Migrator().HasTable(&models.FixedAsset{}) {
+		var fAssets []models.FixedAsset
+		_ = db.DB.Order("asset_code ASC").Find(&fAssets).Error
+		writeCSVToZip(fmt.Sprintf("02_Tax_Workpapers/Form_4562_Fixed_Assets_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Asset Code", "Name", "Class", "Placed In Service", "Cost Basis ($)", "Book Method", "Book Accum Depr ($)", "Tax Method", "Section 179 ($)", "Tax Accum Depr ($)", "Status"})
+			for _, fa := range fAssets {
+				_ = w.Write([]string{
+					sanitizeCSVCell(fa.AssetCode), sanitizeCSVCell(fa.Name), sanitizeCSVCell(fa.AssetClass),
+					fa.PlacedInServiceDate.Format("2006-01-02"), fmt.Sprintf("%.2f", fa.CostBasis.Dollars()),
+					fa.BookMethod, fmt.Sprintf("%.2f", fa.AccumulatedBookDepr.Dollars()),
+					fa.TaxMethod, fmt.Sprintf("%.2f", fa.Section179Amount.Dollars()),
+					fmt.Sprintf("%.2f", fa.AccumulatedTaxDepr.Dollars()), fa.Status,
+				})
+			}
+		})
+	}
+
+	if vsReport, vsErr := buildVendorSpendForRange(startDate, endDate); vsErr == nil {
+		writeCSVToZip(fmt.Sprintf("02_Tax_Workpapers/Form_1099_NEC_Contractors_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Vendor Name", "Entity Class", "W-9 Status", "TIN Last 4", "Total Spend ($)", "1099-K Excluded (Card/PayPal) ($)", "1099-NEC Eligible (ACH/Check/Cash) ($)", "Corp Exempt", "Reportable 1099-NEC (>= $600)"})
+			for _, v := range vsReport.Vendors {
+				_ = w.Write([]string{
+					sanitizeCSVCell(v.VendorName), sanitizeCSVCell(v.EntityClassification), sanitizeCSVCell(v.W9Status), sanitizeCSVCell(v.TINLast4),
+					fmt.Sprintf("%.2f", v.TotalSpend.Dollars()), fmt.Sprintf("%.2f", v.CardSpend.Dollars()),
+					fmt.Sprintf("%.2f", v.NonCardSpend.Dollars()), fmt.Sprintf("%t", v.IsCorpExempt), fmt.Sprintf("%t", v.Reportable1099NEC),
+				})
+			}
+		})
+	}
+
+	if db.DB.Migrator().HasTable(&models.AccrualSchedule{}) {
+		var scheds []models.AccrualSchedule
+		_ = db.DB.Order("schedule_number ASC").Find(&scheds).Error
+		writeCSVToZip(fmt.Sprintf("03_Subledger_Schedules/Prepaid_And_Deferred_Waterfall_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Schedule #", "Type", "Name", "Start", "End", "Total ($)", "Recognized ($)", "Remaining ($)", "Status"})
+			for _, s := range scheds {
+				_ = w.Write([]string{
+					sanitizeCSVCell(s.ScheduleNumber), s.ScheduleType, sanitizeCSVCell(s.Name),
+					s.StartDate.Format("2006-01-02"), s.EndDate.Format("2006-01-02"),
+					fmt.Sprintf("%.2f", s.TotalAmount.Dollars()), fmt.Sprintf("%.2f", s.RecognizedAmount.Dollars()),
+					fmt.Sprintf("%.2f", s.RemainingAmount.Dollars()), s.Status,
+				})
+			}
+		})
+	}
+
+	if db.DB.Migrator().HasTable(&models.StatementReconciliation{}) {
+		var recs []models.StatementReconciliation
+		_ = db.DB.Preload("ChartAccount").Order("statement_date DESC").Find(&recs).Error
+		writeCSVToZip(fmt.Sprintf("03_Subledger_Schedules/Bank_Statement_Reconciliations_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Statement Date", "Account", "Beginning ($)", "Ending ($)", "Cleared Deposits ($)", "Cleared Payments ($)", "Difference ($)", "Reconciled Lines", "Status"})
+			for _, r := range recs {
+				accLabel := ""
+				if r.ChartAccount != nil {
+					accLabel = r.ChartAccount.Code + " " + r.ChartAccount.Name
+				}
+				_ = w.Write([]string{
+					r.StatementDate.Format("2006-01-02"), sanitizeCSVCell(accLabel),
+					fmt.Sprintf("%.2f", r.BeginningBalance.Dollars()), fmt.Sprintf("%.2f", r.EndingBalance.Dollars()),
+					fmt.Sprintf("%.2f", r.ClearedDeposits.Dollars()), fmt.Sprintf("%.2f", r.ClearedPayments.Dollars()),
+					fmt.Sprintf("%.2f", r.Difference.Dollars()), strconv.Itoa(r.ReconciledCount), r.Status,
+				})
+			}
+		})
+	}
+
+	if db.DB.Migrator().HasTable(&models.JournalLine{}) {
+		type glCSVRow struct {
+			EntryDate      time.Time
+			EntryNumber    string
+			SourceType     string
+			BasisScope     string
+			AccountCode    string
+			AccountName    string
+			Debit          models.Money
+			Credit         models.Money
+			Description    string
+			VendorOrClient string
+		}
+		var glRows []glCSVRow
+		glQ := db.DB.Table("journal_lines jl").
+			Select("je.entry_date, je.entry_number, je.source_type, je.basis_scope, ca.code as account_code, ca.name as account_name, jl.debit, jl.credit, jl.description, jl.vendor_or_client").
+			Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
+			Joins("LEFT JOIN chart_accounts ca ON ca.id = jl.chart_account_id").
+			Where("COALESCE(je.status, 'POSTED') NOT IN ('DRAFT', 'VOIDED')")
+		glQ = ApplyDateRange(glQ, "je.entry_date", startDate, endDate)
+		_ = glQ.Order("je.entry_date ASC, je.id ASC, jl.line_order ASC").Scan(&glRows).Error
+		writeCSVToZip(fmt.Sprintf("04_General_Ledger_And_Receipts/Full_General_Ledger_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Entry Date", "Entry #", "Source", "Basis Scope", "Account Code", "Account Name", "Debit ($)", "Credit ($)", "Description", "Payee"})
+			for _, r := range glRows {
+				_ = w.Write([]string{
+					r.EntryDate.Format("2006-01-02"), sanitizeCSVCell(r.EntryNumber), sanitizeCSVCell(r.SourceType), sanitizeCSVCell(r.BasisScope),
+					sanitizeCSVCell(r.AccountCode), sanitizeCSVCell(r.AccountName),
+					fmt.Sprintf("%.2f", r.Debit.Dollars()), fmt.Sprintf("%.2f", r.Credit.Dollars()),
+					sanitizeCSVCell(r.Description), sanitizeCSVCell(r.VendorOrClient),
+				})
+			}
+		})
 	}
 
 	// --- 3. Organized Receipts Directory ---
@@ -566,8 +790,15 @@ func formatTrialBalanceCSV(report *TrialBalanceReportData) []byte {
 		}
 	}
 
+	basisLabel := "Accrual Basis"
+	if strings.EqualFold(report.Basis, "CASH") {
+		basisLabel = "Cash Basis"
+	}
 	_ = writer.Write([]string{
 		sanitizeCSVCell(fmt.Sprintf("Trial Balance — %s (%s to %s)", companyName, report.StartDate, report.EndDate)),
+	})
+	_ = writer.Write([]string{
+		sanitizeCSVCell(fmt.Sprintf("Accounting Basis: %s", basisLabel)),
 	})
 	_ = writer.Write([]string{})
 	_ = writer.Write([]string{
@@ -620,78 +851,215 @@ func formatTrialBalanceCSV(report *TrialBalanceReportData) []byte {
 func ExportTrialBalanceCSV(c fiber.Ctx) error {
 	startDate := c.Query("startDate")
 	endDate := c.Query("endDate")
+	basis := resolveAccountingBasis(c)
 
-	report, err := BuildTrialBalanceData(startDate, endDate)
+	report, err := BuildTrialBalanceDataGL(startDate, endDate, basis)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "Failed to compile trial balance: " + err.Error(),
 		})
 	}
 
-	filename := fmt.Sprintf("Trial_Balance_%s.csv", time.Now().Format("2006-01-02"))
+	filename := fmt.Sprintf("Trial_Balance_%s_%s.csv", basis, time.Now().Format("2006-01-02"))
 	c.Set("Content-Type", "text/csv; charset=utf-8")
 	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	return c.Send(formatTrialBalanceCSV(report))
 }
 
-// ExportSystemBackupJSON exports a complete, self-contained JSON backup of the entire company bookkeeping system.
-func ExportSystemBackupJSON(c fiber.Ctx) error {
+// BuildSystemBackupJSON serializes the entire bookkeeping database into the standard
+// reflex_tech_bookkeeping_full_backup JSON payload and returns its bytes, per-table counts, and total records.
+func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, error) {
 	var settings []models.AppSetting
 	var accounts []models.ChartAccount
 	var transactions []models.BankTransaction
+	var transactionSplits []models.BankTransactionSplit
 	var statements []models.BankStatement
 	var expenses []models.Expense
+	var expenseLineItems []models.ExpenseLineItem
 	var receipts []models.Receipt
 	var links []models.ExpenseBankTransaction
 	var invoices []models.Invoice
+	var invoiceLineItems []models.InvoiceLineItem
+	var invoicePayments []models.InvoicePayment
 	var rules []models.BankRule
 	var auditLogs []models.ItemAuditLog
+	var activityAuditLogs []models.ActivityAuditLog
+	var journalEntries []models.JournalEntry
+	var journalLines []models.JournalLine
+	var vendors []models.Vendor
+	var customers []models.Customer
+	var customerRetainers []models.CustomerRetainer
+	var retainerApps []models.CustomerRetainerApplication
+	var billPayments []models.BillPayment
+	var billPayAllocs []models.BillPaymentAllocation
+	var stmtRecs []models.StatementReconciliation
+	var accrualSchedules []models.AccrualSchedule
+	var accrualPeriods []models.AccrualPeriodLine
+	var fixedAssets []models.FixedAsset
+	var deprEntries []models.FixedAssetDepreciationEntry
+	var loans []models.LoanAccount
+	var loanLines []models.LoanScheduleLine
 
-	if db.DB != nil {
-		db.DB.Find(&settings)
-		db.DB.Order("code ASC").Find(&accounts)
-		db.DB.Order("date ASC, id ASC").Find(&transactions)
-		db.DB.Order("id ASC").Find(&statements)
-		db.DB.Order("timestamp ASC, id ASC").Find(&expenses)
-		db.DB.Order("id ASC").Find(&receipts)
-		db.DB.Order("id ASC").Find(&links)
-		db.DB.Order("id ASC").Find(&invoices)
-		db.DB.Order("priority ASC").Find(&rules)
-		db.DB.Order("id ASC").Find(&auditLogs)
+	if database != nil {
+		database.Find(&settings)
+		database.Order("code ASC").Find(&accounts)
+		database.Order("date ASC, id ASC").Find(&transactions)
+		if database.Migrator().HasTable(&models.BankTransactionSplit{}) {
+			database.Order("id ASC").Find(&transactionSplits)
+		}
+		database.Order("id ASC").Find(&statements)
+		database.Order("timestamp ASC, id ASC").Find(&expenses)
+		if database.Migrator().HasTable(&models.ExpenseLineItem{}) {
+			database.Order("id ASC").Find(&expenseLineItems)
+		}
+		database.Order("id ASC").Find(&receipts)
+		database.Order("id ASC").Find(&links)
+		database.Order("id ASC").Find(&invoices)
+		if database.Migrator().HasTable(&models.InvoiceLineItem{}) {
+			database.Order("id ASC").Find(&invoiceLineItems)
+		}
+		if database.Migrator().HasTable(&models.InvoicePayment{}) {
+			database.Order("id ASC").Find(&invoicePayments)
+		}
+		database.Order("priority ASC").Find(&rules)
+		database.Order("id ASC").Find(&auditLogs)
+		if database.Migrator().HasTable(&models.ActivityAuditLog{}) {
+			database.Order("id ASC").Find(&activityAuditLogs)
+		}
+		if database.Migrator().HasTable(&models.JournalEntry{}) {
+			database.Order("id ASC").Find(&journalEntries)
+		}
+		if database.Migrator().HasTable(&models.JournalLine{}) {
+			database.Order("id ASC").Find(&journalLines)
+		}
+		if database.Migrator().HasTable(&models.Vendor{}) {
+			database.Order("id ASC").Find(&vendors)
+		}
+		if database.Migrator().HasTable(&models.Customer{}) {
+			database.Order("id ASC").Find(&customers)
+		}
+		if database.Migrator().HasTable(&models.CustomerRetainer{}) {
+			database.Order("id ASC").Find(&customerRetainers)
+		}
+		if database.Migrator().HasTable(&models.CustomerRetainerApplication{}) {
+			database.Order("id ASC").Find(&retainerApps)
+		}
+		if database.Migrator().HasTable(&models.BillPayment{}) {
+			database.Order("id ASC").Find(&billPayments)
+		}
+		if database.Migrator().HasTable(&models.BillPaymentAllocation{}) {
+			database.Order("id ASC").Find(&billPayAllocs)
+		}
+		if database.Migrator().HasTable(&models.StatementReconciliation{}) {
+			database.Order("id ASC").Find(&stmtRecs)
+		}
+		if database.Migrator().HasTable(&models.AccrualSchedule{}) {
+			database.Order("id ASC").Find(&accrualSchedules)
+		}
+		if database.Migrator().HasTable(&models.AccrualPeriodLine{}) {
+			database.Order("id ASC").Find(&accrualPeriods)
+		}
+		if database.Migrator().HasTable(&models.FixedAsset{}) {
+			database.Order("id ASC").Find(&fixedAssets)
+		}
+		if database.Migrator().HasTable(&models.FixedAssetDepreciationEntry{}) {
+			database.Order("id ASC").Find(&deprEntries)
+		}
+		if database.Migrator().HasTable(&models.LoanAccount{}) {
+			database.Order("id ASC").Find(&loans)
+		}
+		if database.Migrator().HasTable(&models.LoanScheduleLine{}) {
+			database.Order("id ASC").Find(&loanLines)
+		}
+	}
+
+	counts := map[string]int{
+		"settings":                     len(settings),
+		"chartAccounts":                len(accounts),
+		"transactions":                 len(transactions),
+		"bankTransactionSplits":        len(transactionSplits),
+		"statements":                   len(statements),
+		"expenses":                     len(expenses),
+		"expenseLineItems":             len(expenseLineItems),
+		"receipts":                     len(receipts),
+		"reconciliationLinks":          len(links),
+		"invoices":                     len(invoices),
+		"invoiceLineItems":             len(invoiceLineItems),
+		"invoicePayments":              len(invoicePayments),
+		"bankRules":                    len(rules),
+		"auditLogs":                    len(auditLogs),
+		"activityAuditLogs":            len(activityAuditLogs),
+		"journalEntries":               len(journalEntries),
+		"journalLines":                 len(journalLines),
+		"vendors":                      len(vendors),
+		"customers":                    len(customers),
+		"customerRetainers":            len(customerRetainers),
+		"customerRetainerApplications": len(retainerApps),
+		"billPayments":                 len(billPayments),
+		"billPaymentAllocations":       len(billPayAllocs),
+		"statementReconciliations":     len(stmtRecs),
+		"accrualSchedules":             len(accrualSchedules),
+		"accrualPeriodLines":           len(accrualPeriods),
+		"fixedAssets":                  len(fixedAssets),
+		"fixedAssetDepreciation":       len(deprEntries),
+		"loans":                        len(loans),
+		"loanScheduleLines":            len(loanLines),
+	}
+	totalRecords := 0
+	for _, n := range counts {
+		totalRecords += n
 	}
 
 	backupData := fiber.Map{
-		"version":    "1.1.0",
+		"version":    "2.2.0",
 		"format":     "reflex_tech_bookkeeping_full_backup",
 		"company":    "Reflex Technologies LLC (Utica, NY)",
 		"exportedAt": time.Now().UTC().Format(time.RFC3339),
-		"counts": fiber.Map{
-			"settings":            len(settings),
-			"chartAccounts":       len(accounts),
-			"transactions":        len(transactions),
-			"statements":          len(statements),
-			"expenses":            len(expenses),
-			"receipts":            len(receipts),
-			"reconciliationLinks": len(links),
-			"invoices":            len(invoices),
-			"bankRules":           len(rules),
-			"auditLogs":           len(auditLogs),
-		},
+		"counts":     counts,
 		"data": fiber.Map{
-			"settings":            settings,
-			"chartAccounts":       accounts,
-			"transactions":        transactions,
-			"statements":          statements,
-			"expenses":            expenses,
-			"receipts":            receipts,
-			"reconciliationLinks": links,
-			"invoices":            invoices,
-			"bankRules":           rules,
-			"auditLogs":           auditLogs,
+			"settings":                     settings,
+			"chartAccounts":                accounts,
+			"transactions":                 transactions,
+			"bankTransactionSplits":        transactionSplits,
+			"statements":                   statements,
+			"expenses":                     expenses,
+			"expenseLineItems":             expenseLineItems,
+			"receipts":                     receipts,
+			"reconciliationLinks":          links,
+			"invoices":                     invoices,
+			"invoiceLineItems":             invoiceLineItems,
+			"invoicePayments":              invoicePayments,
+			"bankRules":                    rules,
+			"auditLogs":                    auditLogs,
+			"activityAuditLogs":            activityAuditLogs,
+			"journalEntries":               journalEntries,
+			"journalLines":                 journalLines,
+			"vendors":                      vendors,
+			"customers":                    customers,
+			"customerRetainers":            customerRetainers,
+			"customerRetainerApplications": retainerApps,
+			"billPayments":                 billPayments,
+			"billPaymentAllocations":       billPayAllocs,
+			"statementReconciliations":     stmtRecs,
+			"accrualSchedules":             accrualSchedules,
+			"accrualPeriodLines":           accrualPeriods,
+			"fixedAssets":                  fixedAssets,
+			"fixedAssetDepreciation":       deprEntries,
+			"loans":                        loans,
+			"loanScheduleLines":            loanLines,
 		},
 	}
 
 	raw, err := json.MarshalIndent(backupData, "", "  ")
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return raw, counts, totalRecords, nil
+}
+
+// ExportSystemBackupJSON exports a complete, self-contained JSON backup of the entire company bookkeeping system.
+func ExportSystemBackupJSON(c fiber.Ctx) error {
+	raw, _, _, err := BuildSystemBackupJSON(db.DB)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
 			"error": "Failed to serialize backup: " + err.Error(),
@@ -710,16 +1078,36 @@ type SystemBackupRestorePayload struct {
 	Format  string `json:"format"`
 	Company string `json:"company"`
 	Data    struct {
-		Settings            []models.AppSetting             `json:"settings"`
-		ChartAccounts       []models.ChartAccount           `json:"chartAccounts"`
-		Transactions        []models.BankTransaction        `json:"transactions"`
-		Statements          []models.BankStatement          `json:"statements"`
-		Expenses            []models.Expense                `json:"expenses"`
-		Receipts            []models.Receipt                `json:"receipts"`
-		ReconciliationLinks []models.ExpenseBankTransaction `json:"reconciliationLinks"`
-		Invoices            []models.Invoice                `json:"invoices"`
-		BankRules           []models.BankRule               `json:"bankRules"`
-		AuditLogs           []models.ItemAuditLog           `json:"auditLogs"`
+		Settings              []models.AppSetting             `json:"settings"`
+		ChartAccounts         []models.ChartAccount           `json:"chartAccounts"`
+		Transactions          []models.BankTransaction        `json:"transactions"`
+		BankTransactionSplits []models.BankTransactionSplit   `json:"bankTransactionSplits"`
+		Statements            []models.BankStatement          `json:"statements"`
+		Expenses              []models.Expense                `json:"expenses"`
+		ExpenseLineItems      []models.ExpenseLineItem        `json:"expenseLineItems"`
+		Receipts              []models.Receipt                `json:"receipts"`
+		ReconciliationLinks   []models.ExpenseBankTransaction `json:"reconciliationLinks"`
+		Invoices              []models.Invoice                `json:"invoices"`
+		InvoiceLineItems      []models.InvoiceLineItem        `json:"invoiceLineItems"`
+		InvoicePayments       []models.InvoicePayment         `json:"invoicePayments"`
+		BankRules             []models.BankRule               `json:"bankRules"`
+		AuditLogs             []models.ItemAuditLog           `json:"auditLogs"`
+		ActivityAuditLogs     []models.ActivityAuditLog       `json:"activityAuditLogs"`
+		JournalEntries               []models.JournalEntry              `json:"journalEntries"`
+		JournalLines                 []models.JournalLine               `json:"journalLines"`
+		Vendors                      []models.Vendor                    `json:"vendors"`
+		Customers                    []models.Customer                  `json:"customers"`
+		CustomerRetainers            []models.CustomerRetainer          `json:"customerRetainers"`
+		CustomerRetainerApplications []models.CustomerRetainerApplication `json:"customerRetainerApplications"`
+		BillPayments                 []models.BillPayment               `json:"billPayments"`
+		BillPaymentAllocations       []models.BillPaymentAllocation       `json:"billPaymentAllocations"`
+		StatementReconciliations     []models.StatementReconciliation     `json:"statementReconciliations"`
+		AccrualSchedules             []models.AccrualSchedule             `json:"accrualSchedules"`
+		AccrualPeriodLines           []models.AccrualPeriodLine           `json:"accrualPeriodLines"`
+		FixedAssets                  []models.FixedAsset                  `json:"fixedAssets"`
+		FixedAssetDepreciation       []models.FixedAssetDepreciationEntry `json:"fixedAssetDepreciation"`
+		Loans                        []models.LoanAccount                 `json:"loans"`
+		LoanScheduleLines            []models.LoanScheduleLine            `json:"loanScheduleLines"`
 	} `json:"data"`
 }
 
@@ -771,7 +1159,39 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
 	}
 
-	err = db.DB.Transaction(func(tx *gorm.DB) error {
+	if err := ApplySystemBackupPayload(db.DB, &payload); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Failed to restore backup: " + err.Error(),
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"status":  "success",
+		"message": "System backup successfully restored",
+		"restored": fiber.Map{
+			"settings":            len(payload.Data.Settings),
+			"chartAccounts":       len(payload.Data.ChartAccounts),
+			"transactions":        len(payload.Data.Transactions),
+			"statements":          len(payload.Data.Statements),
+			"expenses":            len(payload.Data.Expenses),
+			"receipts":            len(payload.Data.Receipts),
+			"reconciliationLinks": len(payload.Data.ReconciliationLinks),
+			"invoices":            len(payload.Data.Invoices),
+			"bankRules":           len(payload.Data.BankRules),
+			"auditLogs":           len(payload.Data.AuditLogs),
+			"activityAuditLogs":   len(payload.Data.ActivityAuditLogs),
+		},
+	})
+}
+
+// ApplySystemBackupPayload atomically restores a verified SystemBackupRestorePayload into database,
+// resyncs journal entries and reconciliation state, and broadcasts live UI refresh events.
+func ApplySystemBackupPayload(database *gorm.DB, payload *SystemBackupRestorePayload) error {
+	if database == nil {
+		return fmt.Errorf("database not initialized")
+	}
+
+	err := database.Transaction(func(tx *gorm.DB) error {
 		// 1. Restore AppSettings
 		for _, s := range payload.Data.Settings {
 			if s.Key != "" {
@@ -781,8 +1201,20 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 			}
 		}
 
-		// 2. Restore ChartAccounts
+		// 2. Restore ChartAccounts & build oldID -> newID remapping table by Account Code (#26)
+		acctIDRemap := make(map[uint]uint)
+		remapAccountID := func(idPtr *uint) *uint {
+			if idPtr == nil || *idPtr == 0 {
+				return idPtr
+			}
+			if newID, ok := acctIDRemap[*idPtr]; ok {
+				return &newID
+			}
+			return idPtr
+		}
+
 		for _, a := range payload.Data.ChartAccounts {
+			oldID := a.ID
 			if a.Code != "" {
 				var existing models.ChartAccount
 				if res := tx.Where("code = ?", a.Code).First(&existing); res.Error == nil {
@@ -793,12 +1225,23 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 						"schedule_c_line": a.ScheduleCLine,
 						"active":          a.Active,
 						"is_default":      a.IsDefault,
+						"normal_balance":  a.NormalBalance,
+						"is_contra":       a.IsContra,
+						"sub_type":        a.SubType,
+						"opening_balance": a.OpeningBalance,
 					}).Error; err != nil {
 						return err
 					}
+					if oldID != 0 {
+						acctIDRemap[oldID] = existing.ID
+					}
 				} else {
+					a.ParentID = remapAccountID(a.ParentID)
 					if err := tx.Create(&a).Error; err != nil {
 						return err
+					}
+					if oldID != 0 {
+						acctIDRemap[oldID] = a.ID
 					}
 				}
 			}
@@ -806,6 +1249,23 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 
 		// 3. Restore BankRules
 		for _, r := range payload.Data.BankRules {
+			r.CategoryAccountID = remapAccountID(r.CategoryAccountID)
+			r.TargetChartAccountID = remapAccountID(r.TargetChartAccountID)
+			r.TransferAccountID = remapAccountID(r.TransferAccountID)
+			if strings.TrimSpace(r.SplitsJSON) != "" {
+				var specs []models.RuleSplitSpec
+				if err := json.Unmarshal([]byte(r.SplitsJSON), &specs); err == nil && len(specs) > 0 {
+					for idx := range specs {
+						remapped := remapAccountID(&specs[idx].ChartAccountID)
+						if remapped != nil {
+							specs[idx].ChartAccountID = *remapped
+						}
+					}
+					if b, mErr := json.Marshal(specs); mErr == nil {
+						r.SplitsJSON = string(b)
+					}
+				}
+			}
 			var existing models.BankRule
 			if r.ID != 0 && tx.Where("id = ?", r.ID).First(&existing).Error == nil {
 				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&r).Error; err != nil {
@@ -820,6 +1280,7 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 
 		// 4. Restore Invoices
 		for _, inv := range payload.Data.Invoices {
+			inv.CategoryAccountID = remapAccountID(inv.CategoryAccountID)
 			var existing models.Invoice
 			if inv.InvoiceNumber != "" && tx.Where("invoice_number = ?", inv.InvoiceNumber).First(&existing).Error == nil {
 				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&inv).Error; err != nil {
@@ -834,6 +1295,7 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 
 		// 5. Restore Bank Statements
 		for _, stmt := range payload.Data.Statements {
+			stmt.ChartAccountID = remapAccountID(stmt.ChartAccountID)
 			var existing models.BankStatement
 			if stmt.ID != 0 && tx.Where("id = ?", stmt.ID).First(&existing).Error == nil {
 				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&stmt).Error; err != nil {
@@ -848,6 +1310,8 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 
 		// 6. Restore Bank Transactions
 		for _, bt := range payload.Data.Transactions {
+			bt.ChartAccountID = remapAccountID(bt.ChartAccountID)
+			bt.CategoryAccountID = remapAccountID(bt.CategoryAccountID)
 			var existing models.BankTransaction
 			if bt.FITID != "" && tx.Where("fit_id = ?", bt.FITID).First(&existing).Error == nil {
 				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&bt).Error; err != nil {
@@ -864,8 +1328,23 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 			}
 		}
 
+		// 6b. Restore Bank Transaction Splits
+		if tx.Migrator().HasTable(&models.BankTransactionSplit{}) {
+			for _, sp := range payload.Data.BankTransactionSplits {
+				sp.ChartAccountID = remapAccountID(sp.ChartAccountID)
+				var existing models.BankTransactionSplit
+				if sp.ID != 0 && tx.Where("id = ?", sp.ID).First(&existing).Error == nil {
+					_ = tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&sp).Error
+				} else {
+					_ = tx.Create(&sp).Error
+				}
+			}
+		}
+
 		// 7. Restore Expenses
 		for _, exp := range payload.Data.Expenses {
+			exp.ChartAccountID = remapAccountID(exp.ChartAccountID)
+			exp.PaymentAccountID = remapAccountID(exp.PaymentAccountID)
 			var existing models.Expense
 			if exp.ID != 0 && tx.Where("id = ?", exp.ID).First(&existing).Error == nil {
 				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&exp).Error; err != nil {
@@ -874,6 +1353,43 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 			} else {
 				if err := tx.Create(&exp).Error; err != nil {
 					return err
+				}
+			}
+		}
+
+		// 7b. Restore Expense Line Items
+		if tx.Migrator().HasTable(&models.ExpenseLineItem{}) {
+			for _, eli := range payload.Data.ExpenseLineItems {
+				eli.ChartAccountID = remapAccountID(eli.ChartAccountID)
+				var existing models.ExpenseLineItem
+				if eli.ID != 0 && tx.Where("id = ?", eli.ID).First(&existing).Error == nil {
+					_ = tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&eli).Error
+				} else {
+					_ = tx.Create(&eli).Error
+				}
+			}
+		}
+
+		// 7c. Restore Invoice Line Items & Payments
+		if tx.Migrator().HasTable(&models.InvoiceLineItem{}) {
+			for _, ili := range payload.Data.InvoiceLineItems {
+				ili.ChartAccountID = remapAccountID(ili.ChartAccountID)
+				var existing models.InvoiceLineItem
+				if ili.ID != 0 && tx.Where("id = ?", ili.ID).First(&existing).Error == nil {
+					_ = tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&ili).Error
+				} else {
+					_ = tx.Create(&ili).Error
+				}
+			}
+		}
+		if tx.Migrator().HasTable(&models.InvoicePayment{}) {
+			for _, ip := range payload.Data.InvoicePayments {
+				ip.DepositAccountID = remapAccountID(ip.DepositAccountID)
+				var existing models.InvoicePayment
+				if ip.ID != 0 && tx.Where("id = ?", ip.ID).First(&existing).Error == nil {
+					_ = tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&ip).Error
+				} else {
+					_ = tx.Create(&ip).Error
 				}
 			}
 		}
@@ -919,16 +1435,213 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 				}
 			}
 		}
+		if tx.Migrator().HasTable(&models.ActivityAuditLog{}) {
+			for _, aal := range payload.Data.ActivityAuditLogs {
+				var existing models.ActivityAuditLog
+				if aal.ID != 0 && tx.Where("id = ?", aal.ID).First(&existing).Error == nil {
+					if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&aal).Error; err != nil {
+						return err
+					}
+				} else {
+					if err := tx.Create(&aal).Error; err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		// 11. Restore Phase 2 Counterparties, Retainers, Bill Payments & Statement Reconciliations
+		for _, v := range payload.Data.Vendors {
+			v.DefaultAccountID = remapAccountID(v.DefaultAccountID)
+			var existing models.Vendor
+			if v.ID != 0 && tx.Where("id = ?", v.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&v).Error; err != nil {
+					return err
+				}
+			} else if tx.Where("LOWER(name) = ?", strings.ToLower(v.Name)).First(&existing).Error != nil {
+				if err := tx.Create(&v).Error; err != nil {
+					return err
+				}
+			}
+		}
+		for _, cu := range payload.Data.Customers {
+			cu.DefaultAccountID = remapAccountID(cu.DefaultAccountID)
+			var existing models.Customer
+			if cu.ID != 0 && tx.Where("id = ?", cu.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&cu).Error; err != nil {
+					return err
+				}
+			} else if tx.Where("LOWER(name) = ?", strings.ToLower(cu.Name)).First(&existing).Error != nil {
+				if err := tx.Create(&cu).Error; err != nil {
+					return err
+				}
+			}
+		}
+		for _, ret := range payload.Data.CustomerRetainers {
+			depPtr := remapAccountID(&ret.DepositAccountID)
+			if depPtr != nil {
+				ret.DepositAccountID = *depPtr
+			}
+			var existing models.CustomerRetainer
+			if ret.ID != 0 && tx.Where("id = ?", ret.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&ret).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Create(&ret).Error; err != nil {
+					return err
+				}
+			}
+		}
+		for _, app := range payload.Data.CustomerRetainerApplications {
+			var existing models.CustomerRetainerApplication
+			if app.ID != 0 && tx.Where("id = ?", app.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&app).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Create(&app).Error; err != nil {
+					return err
+				}
+			}
+		}
+		for _, bp := range payload.Data.BillPayments {
+			payPtr := remapAccountID(&bp.PaymentAccountID)
+			if payPtr != nil {
+				bp.PaymentAccountID = *payPtr
+			}
+			var existing models.BillPayment
+			if bp.ID != 0 && tx.Where("id = ?", bp.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&bp).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Create(&bp).Error; err != nil {
+					return err
+				}
+			}
+		}
+		for _, alloc := range payload.Data.BillPaymentAllocations {
+			var existing models.BillPaymentAllocation
+			if alloc.ID != 0 && tx.Where("id = ?", alloc.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&alloc).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Create(&alloc).Error; err != nil {
+					return err
+				}
+			}
+		}
+		for _, rec := range payload.Data.StatementReconciliations {
+			accPtr := remapAccountID(&rec.ChartAccountID)
+			if accPtr != nil {
+				rec.ChartAccountID = *accPtr
+			}
+			var existing models.StatementReconciliation
+			if rec.ID != 0 && tx.Where("id = ?", rec.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&rec).Error; err != nil {
+					return err
+				}
+			} else {
+				if err := tx.Create(&rec).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		// 12. Restore Phase 3 Accruals, Fixed Assets & Loans
+		for _, s := range payload.Data.AccrualSchedules {
+			if p := remapAccountID(&s.BalanceAccountID); p != nil {
+				s.BalanceAccountID = *p
+			}
+			if p := remapAccountID(&s.RecognitionAccountID); p != nil {
+				s.RecognitionAccountID = *p
+			}
+			var existing models.AccrualSchedule
+			if s.ID != 0 && tx.Where("id = ?", s.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&s).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&s).Error; err != nil {
+				return err
+			}
+		}
+		for _, pl := range payload.Data.AccrualPeriodLines {
+			var existing models.AccrualPeriodLine
+			if pl.ID != 0 && tx.Where("id = ?", pl.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&pl).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&pl).Error; err != nil {
+				return err
+			}
+		}
+		for _, fa := range payload.Data.FixedAssets {
+			if p := remapAccountID(&fa.AssetAccountID); p != nil {
+				fa.AssetAccountID = *p
+			}
+			if p := remapAccountID(&fa.AccumDeprAccountID); p != nil {
+				fa.AccumDeprAccountID = *p
+			}
+			if p := remapAccountID(&fa.DeprExpenseAccountID); p != nil {
+				fa.DeprExpenseAccountID = *p
+			}
+			var existing models.FixedAsset
+			if fa.ID != 0 && tx.Where("id = ?", fa.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&fa).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&fa).Error; err != nil {
+				return err
+			}
+		}
+		for _, de := range payload.Data.FixedAssetDepreciation {
+			var existing models.FixedAssetDepreciationEntry
+			if de.ID != 0 && tx.Where("id = ?", de.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&de).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&de).Error; err != nil {
+				return err
+			}
+		}
+		for _, ln := range payload.Data.Loans {
+			if p := remapAccountID(&ln.ChartAccountID); p != nil {
+				ln.ChartAccountID = *p
+			}
+			if p := remapAccountID(&ln.InterestAccountID); p != nil {
+				ln.InterestAccountID = *p
+			}
+			ln.PaymentBankAccountID = remapAccountID(ln.PaymentBankAccountID)
+			var existing models.LoanAccount
+			if ln.ID != 0 && tx.Where("id = ?", ln.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&ln).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&ln).Error; err != nil {
+				return err
+			}
+		}
+		for _, ll := range payload.Data.LoanScheduleLines {
+			var existing models.LoanScheduleLine
+			if ll.ID != 0 && tx.Where("id = ?", ll.ID).First(&existing).Error == nil {
+				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&ll).Error; err != nil {
+					return err
+				}
+			} else if err := tx.Create(&ll).Error; err != nil {
+				return err
+			}
+		}
 
 		return nil
 	})
 
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "Failed to restore backup: " + err.Error(),
-		})
+		return err
 	}
 
+	_ = utils.SyncAllJournalEntries(database)
 	utils.RunReconciliation()
 
 	events.Broadcast("SETTINGS_UPDATED", nil)
@@ -937,20 +1650,5 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 	events.Broadcast("RECONCILIATION_UPDATED", nil)
 	events.Broadcast("QUEUE_UPDATED", nil)
 
-	return c.JSON(fiber.Map{
-		"status":  "success",
-		"message": "System backup successfully restored",
-		"restored": fiber.Map{
-			"settings":            len(payload.Data.Settings),
-			"chartAccounts":       len(payload.Data.ChartAccounts),
-			"transactions":        len(payload.Data.Transactions),
-			"statements":          len(payload.Data.Statements),
-			"expenses":            len(payload.Data.Expenses),
-			"receipts":            len(payload.Data.Receipts),
-			"reconciliationLinks": len(payload.Data.ReconciliationLinks),
-			"invoices":            len(payload.Data.Invoices),
-			"bankRules":           len(payload.Data.BankRules),
-			"auditLogs":           len(payload.Data.AuditLogs),
-		},
-	})
+	return nil
 }

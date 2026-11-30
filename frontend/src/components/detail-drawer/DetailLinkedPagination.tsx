@@ -23,7 +23,7 @@ export function DetailLinkedPagination({
   const touchGlowClass = accent === "blue" ? "touch-glow-blue" : "touch-glow-emerald";
 
   return (
-    <div className="flex items-center justify-center gap-2 mb-4 py-1.5">
+    <div className="flex flex-wrap items-center justify-center gap-2 mb-4 py-1.5">
       <Button
         variant="ghost"
         size="sm"

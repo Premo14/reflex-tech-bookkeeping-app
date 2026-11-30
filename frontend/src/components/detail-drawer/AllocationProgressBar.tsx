@@ -21,7 +21,7 @@ export function AllocationProgressBar({
   return (
     <div className="mt-5 pt-4 border-t border-zinc-800">
       <div className="space-y-2">
-        <div className="flex justify-between text-xs font-semibold">
+        <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs font-semibold">
           <span className="text-zinc-400 font-mono tabular-nums">
             Allocated: {formatCents(allocatedCents)}
           </span>

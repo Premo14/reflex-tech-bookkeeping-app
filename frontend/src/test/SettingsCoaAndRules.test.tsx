@@ -3,7 +3,7 @@ import { render, screen, waitFor, within, fireEvent } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom/vitest";
 import AppSettingsModal from "@/components/AppSettingsModal";
-import SettingsModal from "@/components/SettingsModal";
+import PeriodLockTab from "@/components/PeriodLockTab";
 import AccountManager from "@/components/AccountManager";
 import BankRulesModal from "@/components/BankRulesModal";
 import { ConfirmationProvider } from "@/components/ui/ConfirmDialog";
@@ -30,6 +30,7 @@ vi.mock("@/services/api", () => ({
   applyAllBankRules: vi.fn(),
   previewBankRule: vi.fn(),
   getChartAccounts: vi.fn(),
+  getVendors: vi.fn(),
 }));
 
 const mockedApi = vi.mocked(api);
@@ -89,18 +90,41 @@ const SAMPLE_ACCOUNTS: ChartAccount[] = [
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
   },
-  {
-    id: 6,
-    code: "5210",
-    name: "Cloud Hosting",
-    type: "EXPENSE",
-    description: "AWS & infrastructure",
-    scheduleCLine: "Line 18 - Office expense",
-    active: true,
-    createdAt: "2026-01-01T00:00:00Z",
-    updatedAt: "2026-01-01T00:00:00Z",
-  },
-];
+    {
+      id: 6,
+      code: "5210",
+      name: "Cloud Hosting",
+      type: "EXPENSE",
+      description: "AWS & infrastructure",
+      scheduleCLine: "Line 18 - Office expense",
+      active: true,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: 7,
+      code: "2300",
+      name: "Payroll Liabilities",
+      type: "LIABILITY",
+      description: "Withholdings and payroll taxes",
+      active: true,
+      isDefault: true,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: 8,
+      code: "5090",
+      name: "Meals & Entertainment",
+      type: "EXPENSE",
+      description: "Client meals",
+      scheduleCLine: "Line 24b - Deductible meals (50%)",
+      active: true,
+      isDefault: true,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
 
 const SAMPLE_RULES: BankRule[] = [
   {
@@ -240,6 +264,51 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
           categoryName: "Cloud Hosting",
           matchingTxCount: 4,
           sampleDescription: "ZOOM.US VIDEO CONF",
+        },
+      ],
+      bankFeedSuggestions: [
+        {
+          ruleScope: "BANK_FEED",
+          accountId: "XXXX5090",
+          institution: "SEACOMM FCU",
+          accountSubType: "CHECKING",
+          targetChartAccountId: 1,
+          currentAccountName: "Operating Checking",
+          suggestedName: "SeaComm FCU Checking xxxx5090",
+        },
+      ],
+      lineItemSuggestions: [
+        {
+          ruleScope: "EXPENSE_LINE_ITEM",
+          itemKeyword: "PRINTER PAPER",
+          vendor: "Walmart",
+          suggestedName: "Office Paper",
+          categoryAccountId: 6,
+          categoryCode: "5210",
+          categoryName: "Cloud Hosting",
+          matchingCount: 3,
+        },
+      ],
+    });
+    mockedApi.getVendors.mockResolvedValue({
+      vendors: [
+        {
+          id: 50,
+          name: "Walmart Stores",
+          legalName: "Walmart Inc.",
+          email: "",
+          phone: "",
+          address: "",
+          defaultTerms: "NET30",
+          is1099Eligible: false,
+          entityClassification: "CORPORATION",
+          w9Status: "EXEMPT",
+          tinLast4: "",
+          notes: "",
+          active: true,
+          openBalance: 0,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
         },
       ],
     });
@@ -417,8 +486,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       const onViewItems = vi.fn();
 
       wrapWithProviders(
-        <SettingsModal
-          isOpen
+        <PeriodLockTab
           onClose={onClose}
           refreshData={refreshData}
           onViewItems={onViewItems}
@@ -505,7 +573,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       mockedApi.getAuditLogs.mockResolvedValueOnce([]);
 
       wrapWithProviders(
-        <SettingsModal isOpen onClose={vi.fn()} refreshData={vi.fn()} />
+        <PeriodLockTab onClose={vi.fn()} refreshData={vi.fn()} />
       );
 
       expect(await screen.findByText("Books are completely OPEN")).toBeInTheDocument();
@@ -528,7 +596,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       );
 
       // Search & clear
-      const searchInput = screen.getByLabelText(/Search accounts by name or code/i);
+      const searchInput = screen.getByLabelText(/Search accounts/i);
       await user.type(searchInput, "Cloud");
       expect(screen.getByText("Cloud Hosting")).toBeInTheDocument();
       expect(screen.queryByText("Operating Checking")).not.toBeInTheDocument();
@@ -572,7 +640,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       await user.clear(nameInput);
       await user.type(nameInput, "Warehouse Parts");
       await selectCustomOption(screen.getByLabelText(/IRS Schedule C Line/i), /Line 22 - Supplies/i);
-      await user.type(screen.getByLabelText(/Description/i), "Parts room");
+      await user.type(screen.getByLabelText("Description (Optional)"), "Parts room");
 
       mockedApi.createChartAccount.mockRejectedValueOnce(new Error("DB write error"));
       await user.click(screen.getByRole("button", { name: "Save" }));
@@ -626,7 +694,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       expect(mockedApi.updateChartAccount).not.toHaveBeenCalled();
 
       // Toggle Account is Active checkbox and proceed on warning
-      const activeCheckbox = screen.getByRole("checkbox");
+      const activeCheckbox = screen.getByRole("checkbox", { name: /Account is Active/i });
       await user.click(activeCheckbox);
       expect(activeCheckbox).toHaveAttribute("aria-checked", "false");
 
@@ -660,6 +728,92 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         expect(mockedApi.deleteChartAccount).toHaveBeenCalledWith(6);
       });
     });
+
+    it("removes Register button, searches by Schedule C line, keeps sticky inline edit form, and supports 2300/opening balance/contra", async () => {
+      const user = userEvent.setup();
+      const refreshAccounts = vi.fn();
+
+      const { container } = wrapWithProviders(
+        <AccountManager
+          isOpen
+          inline
+          onClose={vi.fn()}
+          accounts={SAMPLE_ACCOUNTS}
+          refreshAccounts={refreshAccounts}
+        />
+      );
+
+      // Register button must not exist anywhere
+      expect(screen.queryByRole("button", { name: /Register/i })).not.toBeInTheDocument();
+
+      // Inline mode uses overflow-x-clip (not overflow-x-hidden) so sticky form stays in view
+      expect(container.querySelector(".overflow-x-clip")).toBeInTheDocument();
+      const stickyPanel = container.querySelector(".md\\:sticky");
+      expect(stickyPanel).toBeInTheDocument();
+
+      // Search by Schedule C tax line (e.g. "Line 18", "Office expense", "24b")
+      const searchInput = screen.getByLabelText(/Search accounts/i);
+      await user.type(searchInput, "24b");
+      expect(screen.getByText("Meals & Entertainment")).toBeInTheDocument();
+      expect(screen.queryByText("Cloud Hosting")).not.toBeInTheDocument();
+
+      await user.clear(searchInput);
+      await user.type(searchInput, "Office expense");
+      expect(screen.getByText("Cloud Hosting")).toBeInTheDocument();
+      expect(screen.queryByText("Operating Checking")).not.toBeInTheDocument();
+
+      // Empty state + Clear Filters
+      await user.clear(searchInput);
+      await user.type(searchInput, "nonexistent-tax-line-xyz");
+      expect(screen.getByText("No accounts match your search or filters.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Clear Filters" }));
+      expect(screen.getByText("Operating Checking")).toBeInTheDocument();
+
+      // Type filter & Schedule C Mapped filter
+      await user.click(screen.getByRole("button", { name: /Schedule C Mapped/i }));
+      expect(screen.getByText("Cloud Hosting")).toBeInTheDocument();
+      expect(screen.getByText("Meals & Entertainment")).toBeInTheDocument();
+      expect(screen.queryByText("Operating Checking")).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "All Status" }));
+      await user.click(screen.getByRole("button", { name: /^Liabilities/i }));
+      expect(screen.getByText("Payroll Liabilities")).toBeInTheDocument();
+      expect(screen.queryByText("Cloud Hosting")).not.toBeInTheDocument();
+
+      // Edit seeded 2300 Payroll Liabilities -> resolves to 2300–2399 and locks default fields
+      await user.click(screen.getByRole("button", { name: "Edit account 2300" }));
+      expect(screen.getByText("Edit Default Account")).toBeInTheDocument();
+      expect(screen.getByLabelText("Type")).toBeDisabled();
+      expect(screen.getByLabelText("Sub-Category")).toBeDisabled();
+      expect(screen.getByLabelText("Account Code (4 Digits)")).toBeDisabled();
+      expect(screen.getByText("Locked: 2300")).toBeInTheDocument();
+
+      // Create custom Balance Sheet account with Contra + Opening Balance
+      await user.click(screen.getByRole("button", { name: "New Account" }));
+      await selectCustomOption(screen.getByLabelText("Type"), "ASSET");
+      await user.type(screen.getByLabelText("Account Name"), "Short Term Reserve");
+      const contraSwitch = screen.getByRole("switch", { name: "Contra Account" });
+      await user.click(contraSwitch);
+      expect(contraSwitch).toHaveAttribute("aria-checked", "true");
+
+      const obInput = screen.getByLabelText("Amount ($)");
+      await user.type(obInput, "1500");
+      const obDateInput = screen.getByLabelText("As-of Date");
+      fireEvent.change(obDateInput, { target: { value: "2026-02-01" } });
+
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => {
+        expect(mockedApi.createChartAccount).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: "Short Term Reserve",
+            type: "ASSET",
+            isContra: true,
+            openingBalance: 1500,
+            openingBalanceDate: "2026-02-01",
+          })
+        );
+      });
+    });
   });
 
   describe("BankRulesModal & BankRulesTab", () => {
@@ -676,13 +830,13 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       );
 
       expect(await screen.findByText("AWS Hosting")).toBeInTheDocument();
-      expect(screen.getByText("1 Active Rule")).toBeInTheDocument();
-      expect(screen.getByText(/Smart Rule Suggestions \(1\)/i)).toBeInTheDocument();
-      expect(screen.getByText("Auto-Approve")).toBeInTheDocument();
-      expect(screen.getByText("Auto-Exclude (PERSONAL)")).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /Transactions & Expenses \(2\)/ })).toBeInTheDocument();
+      expect(screen.getByText("Suggested rules")).toBeInTheDocument();
+      expect(screen.getByText(/approve automatically/i)).toBeInTheDocument();
+      expect(screen.getByText(/exclude \(personal/i)).toBeInTheDocument();
 
-      // Apply All Rules
-      await user.click(screen.getByRole("button", { name: /Apply All Rules|Run All Rules/i }));
+      // Run All Rules
+      await user.click(screen.getByRole("button", { name: "Run All Rules" }));
       expect(await screen.findByRole("status")).toHaveTextContent(
         "Applied rules to 3 open transactions."
       );
@@ -717,7 +871,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
 
       // Edit existing rule and update
       await user.click(screen.getByRole("button", { name: "Edit rule AWS Hosting" }));
-      expect(screen.getByText("Edit Bank Rule")).toBeInTheDocument();
+      expect(screen.getByText("Edit Rule")).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Update Rule" }));
       await waitFor(() => {
         expect(mockedApi.updateBankRule).toHaveBeenCalledWith(
@@ -737,11 +891,11 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       );
 
       // Adopt suggestion
-      await user.click(await screen.findByRole("button", { name: "Create Rule" }));
-      expect(screen.getByText("Create New Bank Rule")).toBeInTheDocument();
+      await user.click(await screen.findByRole("button", { name: "Use suggestion Zoom Pro" }));
+      expect(screen.getByRole("heading", { name: "New Rule" })).toBeInTheDocument();
       expect(screen.getByLabelText(/Rule Name/i)).toHaveValue("Zoom Pro");
 
-      // Test live preview debounce completes after 400ms
+      // Test live preview debounce completes
       await waitFor(
         () => {
           expect(mockedApi.previewBankRule).toHaveBeenCalledWith({
@@ -751,12 +905,12 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         },
         { timeout: 1500 }
       );
-      expect(await screen.findByText(/existing transactions in your ledger/i)).toBeInTheDocument();
+      expect(await screen.findByText(/existing transactions match/i)).toBeInTheDocument();
 
-      // Add a second condition, switch to amount field -> operator becomes equals_amount, then remove
-      await user.click(screen.getByRole("button", { name: "+ Add Condition" }));
-      await selectCustomOption(screen.getByLabelText("Condition 2 field"), "Amount ($)");
-      expect(screen.getByLabelText("Condition 2 operator")).toHaveTextContent("equals exactly");
+      // Add a second condition, switch to amount field -> operator becomes "is exactly", then remove
+      await user.click(screen.getByRole("button", { name: "+ Add condition" }));
+      await selectCustomOption(screen.getByLabelText("Condition 2 field"), "Amount");
+      expect(screen.getByLabelText("Condition 2 operator")).toHaveTextContent("is exactly");
       await user.type(screen.getByLabelText("Condition 2 value"), "50");
       await user.click(screen.getByRole("button", { name: "Remove condition 2" }));
       expect(screen.queryByLabelText("Condition 2 value")).not.toBeInTheDocument();
@@ -780,9 +934,11 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       expect(await screen.findByRole("dialog", { name: "Action Required" })).toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "OK" }));
 
-      // Enable Auto-Exclude & pick reason + save failure + save success
-      await user.click(screen.getByLabelText(/Auto-Exclude:/i));
+      // Switch treatment to Exclude, pick reason, add 2nd condition to reveal Condition Logic & pick OR
+      await user.click(screen.getByLabelText(/^Exclude/));
       await selectCustomOption(screen.getByLabelText("Exclusion Reason:"), "Duplicate Item");
+      await user.click(screen.getByRole("button", { name: "+ Add condition" }));
+      await user.type(screen.getByLabelText("Condition 2 value"), "10");
       await selectCustomOption(screen.getByLabelText("Condition Logic"), /OR/);
 
       mockedApi.createBankRule.mockRejectedValueOnce(new Error("Save rejected"));
@@ -827,7 +983,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} />);
 
       // Search rule
-      const searchInput = await screen.findByPlaceholderText(/Search rules by name, keyword/i);
+      const searchInput = await screen.findByPlaceholderText(/Search rules/i);
       await user.type(searchInput, "Personal");
       expect(screen.getByText("Personal Transfer")).toBeInTheDocument();
       expect(screen.queryByText("AWS Hosting")).not.toBeInTheDocument();
@@ -846,6 +1002,20 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       const moveDownBtn = screen.getByRole("button", { name: "Move rule AWS Hosting down" });
       await user.click(moveDownBtn);
       expect(mockedApi.reorderBankRules).toHaveBeenCalledWith([102, 101]);
+
+      // Drag and drop reorder
+      mockedApi.reorderBankRules.mockClear();
+      mockedApi.reorderBankRules.mockResolvedValueOnce({ status: "success", message: "Rules reordered" });
+      const rowAws = screen.getByText("AWS Hosting").closest("[draggable='true']") as HTMLElement;
+      const rowPersonal = screen.getByText("Personal Transfer").closest("[draggable='true']") as HTMLElement;
+      expect(rowAws).toBeTruthy();
+      expect(rowPersonal).toBeTruthy();
+      fireEvent.dragStart(rowPersonal, { dataTransfer: { effectAllowed: "move", setData: vi.fn() } });
+      fireEvent.dragOver(rowAws, { dataTransfer: { dropEffect: "move" } });
+      fireEvent.drop(rowAws, { dataTransfer: { getData: () => "102" } });
+      await waitFor(() => {
+        expect(mockedApi.reorderBankRules).toHaveBeenCalledWith([102, 101]);
+      });
     });
 
     it("renders empty state when there are no rules", async () => {
@@ -853,8 +1023,152 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       mockedApi.getBankRuleSuggestions.mockResolvedValueOnce({ suggestions: [] });
 
       wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} />);
-      expect(await screen.findByText("No Bank Rules Created Yet")).toBeInTheDocument();
-      expect(screen.getByText("0 Active Rules")).toBeInTheDocument();
+      expect(await screen.findByText("No rules yet")).toBeInTheDocument();
+    });
+
+    it("supports 3-tier tabs (Bank Accounts, Transactions & Expenses Splits/Normalization, Expense Line Items), paused preservation, clearCategory, and no double-apply", async () => {
+      const user = userEvent.setup();
+      const onRulesApplied = vi.fn();
+
+      wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} onRulesApplied={onRulesApplied} />);
+      expect(await screen.findByText("AWS Hosting")).toBeInTheDocument();
+
+      // 1. Editing paused rule preserves active: false & supports clearCategory + does NOT double-call applyAllBankRules
+      await user.click(screen.getByRole("button", { name: "Edit rule Personal Transfer" }));
+      expect(screen.getByText("Edit Rule")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Update Rule" }));
+      await waitFor(() => {
+        expect(mockedApi.updateBankRule).toHaveBeenCalledWith(
+          102,
+          expect.objectContaining({ active: false })
+        );
+      });
+      expect(mockedApi.applyAllBankRules).not.toHaveBeenCalled();
+
+      // Edit rule with category & clear category on update
+      await user.click(screen.getByRole("button", { name: "Edit rule AWS Hosting" }));
+      await selectCustomOption(screen.getByLabelText("Assign Category Account"), "Select an account...");
+      await user.click(screen.getByRole("button", { name: "Update Rule" }));
+      await waitFor(() => {
+        expect(mockedApi.updateBankRule).toHaveBeenCalledWith(
+          101,
+          expect.objectContaining({ active: true, clearCategory: true })
+        );
+      });
+
+      // 2. Switch to Tier 1: Bank Accounts tab and create a Bank Feed mapping rule
+      await user.click(screen.getByRole("tab", { name: /Bank Accounts/i }));
+      expect(await screen.findByText("Suggested rules")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Use suggestion SeaComm FCU Checking xxxx5090" }));
+      expect(screen.getByLabelText(/Rule Name/i)).toHaveValue("SeaComm FCU Checking xxxx5090");
+      await user.clear(screen.getByLabelText("Show account as"));
+      await user.type(screen.getByLabelText("Show account as"), "SeaComm FCU");
+      await user.click(screen.getByLabelText(/Flip amount signs/i));
+      await user.click(screen.getByRole("button", { name: "Create Rule" }));
+
+      await waitFor(() => {
+        expect(mockedApi.createBankRule).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ruleScope: "BANK_FEED",
+            targetChartAccountId: 1,
+            normalizedAccountName: "SeaComm FCU",
+            invertCsvSign: true,
+          })
+        );
+      });
+
+      // 3. Switch to Tier 2: Transactions & Expenses -> Split validation & creation
+      await user.click(screen.getByRole("tab", { name: /Transactions & Expenses/i }));
+      await user.click(screen.getByRole("button", { name: "New Rule" }));
+      await user.type(screen.getByLabelText(/Rule Name/i), "Costco Mixed Split");
+      await selectCustomOption(screen.getByLabelText("Condition 1 field"), "Bank or card account");
+      await selectCustomOption(screen.getByLabelText("Condition 1 value"), "1010 — Operating Checking (asset)");
+      await user.click(screen.getByLabelText(/^Split/));
+      const pctInput1 = screen.getByLabelText("Split 1 percentage");
+      await user.clear(pctInput1);
+      await user.type(pctInput1, "70");
+      await user.click(screen.getByRole("button", { name: "Create Rule" }));
+      expect(await screen.findByRole("dialog", { name: "Invalid Split Total" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "OK" }));
+
+      // Add second split (auto-fills remaining 30%) and pick valid accounts
+      await user.click(screen.getByRole("button", { name: "+ Add split" }));
+      await selectCustomOption(screen.getByLabelText("Split 1 account"), /5210 — Cloud Hosting/i);
+      await selectCustomOption(screen.getByLabelText("Split 2 account"), /5090 — Meals & Entertainment/i);
+      await user.click(screen.getByRole("button", { name: "Create Rule" }));
+
+      await waitFor(() => {
+        expect(mockedApi.createBankRule).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ruleScope: "TRANSACTION_EXPENSE",
+            name: "Costco Mixed Split",
+            splits: [
+              expect.objectContaining({ chartAccountId: 6, percentage: 70 }),
+              expect.objectContaining({ chartAccountId: 8, percentage: 30 }),
+            ],
+          })
+        );
+      });
+
+      // 4. Switch to Tier 3: Expense Line Items and create a line-item rule
+      await user.click(screen.getByRole("tab", { name: /Expense Line Items/i }));
+      expect(await screen.findByText("Suggested rules")).toBeInTheDocument();
+      await user.click(screen.getAllByRole("button", { name: "New Rule" })[0]);
+      await user.type(screen.getByLabelText(/Rule Name/i), "Personal Produce");
+      await user.type(screen.getByLabelText(/Only for receipts from/i), "Walmart");
+      await user.type(screen.getByLabelText("Condition 1 value"), "BULK APPLES");
+      await user.type(screen.getByLabelText("Rename item to"), "Apples");
+      await user.click(screen.getByLabelText(/Personal item/i));
+      await user.click(screen.getByLabelText(/Not taxable/i));
+      await user.click(screen.getByRole("button", { name: "Create Rule" }));
+
+      await waitFor(() => {
+        expect(mockedApi.createBankRule).toHaveBeenCalledWith(
+          expect.objectContaining({
+            ruleScope: "EXPENSE_LINE_ITEM",
+            vendorFilter: "Walmart",
+            normalizedItemName: "Apples",
+            markLinePersonal: true,
+            markLineTaxExempt: true,
+          })
+        );
+      });
+    });
+
+    it("paginates long rule lists (20 per page) and resets page on search", async () => {
+      const user = userEvent.setup();
+      const manyRules: BankRule[] = Array.from({ length: 25 }, (_, i) => ({
+        id: 500 + i,
+        name: `Starter Rule ${String(i + 1).padStart(2, "0")}`,
+        priority: i + 1,
+        active: true,
+        ruleScope: "TRANSACTION_EXPENSE",
+        matchLogic: "OR",
+        conditions: JSON.stringify([{ field: "description", operator: "contains", value: `kw${i + 1}` }]),
+        categoryAccountId: 6,
+        autoConfirm: false,
+        autoExclude: false,
+        applyCount: 0,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
+      }));
+      mockedApi.getBankRules.mockResolvedValueOnce(manyRules);
+
+      wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} />);
+
+      expect(await screen.findByText("Starter Rule 01")).toBeInTheDocument();
+      expect(screen.queryByText("Starter Rule 21")).not.toBeInTheDocument();
+      expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Next" }));
+      expect(screen.getByText("Starter Rule 21")).toBeInTheDocument();
+      expect(screen.queryByText("Starter Rule 01")).not.toBeInTheDocument();
+      expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+
+      // Searching resets back to page 1 and narrows results
+      await user.type(screen.getByPlaceholderText(/Search rules/i), "Starter Rule 03");
+      expect(screen.getByText("Starter Rule 03")).toBeInTheDocument();
+      expect(screen.queryByText("Page 2 of 2")).not.toBeInTheDocument();
     });
   });
 });
