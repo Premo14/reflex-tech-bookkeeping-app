@@ -960,7 +960,21 @@ func ExecuteYearEndClose(c fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Retained Earnings (3020) account is required"})
 	}
 
+	fyMonth := 1
+	var fySetting models.AppSetting
+	if err := db.DB.Where("key = ?", "FiscalYearStart").First(&fySetting).Error; err == nil {
+		if m, convErr := strconv.Atoi(strings.TrimSpace(fySetting.Value)); convErr == nil && m >= 1 && m <= 12 {
+			fyMonth = m
+		}
+	}
 	startOfYear := fmt.Sprintf("%d-01-01", year)
+	if fyMonth != 1 {
+		startYear := closeDate.Year()
+		if int(closeDate.Month()) < fyMonth {
+			startYear--
+		}
+		startOfYear = fmt.Sprintf("%04d-%02d-01", startYear, fyMonth)
+	}
 	// Prevent duplicate year-end close for same entryNumber
 	entryNum := fmt.Sprintf("JE-YEC-%d", year)
 	var existingYEC models.JournalEntry

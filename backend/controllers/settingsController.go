@@ -411,9 +411,12 @@ type ClosePreflight struct {
 	ExcludedExpTotal      models.Money `json:"excludedExpTotal"`
 	UncategorizedTxCount  int64        `json:"uncategorizedTxCount"`
 	UncategorizedExpCount int64        `json:"uncategorizedExpCount"`
-	TieOutErrorCount      int          `json:"tieOutErrorCount"`
-	TieOutWarningCount    int          `json:"tieOutWarningCount"`
-	TieOutChecks          []TieOutCheck `json:"tieOutChecks,omitempty"`
+	TieOutErrorCount                int           `json:"tieOutErrorCount"`
+	TieOutWarningCount              int           `json:"tieOutWarningCount"`
+	TieOutChecks                    []TieOutCheck `json:"tieOutChecks,omitempty"`
+	DueAccrualPeriodsCount          int64         `json:"dueAccrualPeriodsCount"`
+	DueAutoReversalsCount           int64         `json:"dueAutoReversalsCount"`
+	UnpostedDepreciationAssetsCount int64         `json:"unpostedDepreciationAssetsCount"`
 }
 
 const unresolvedCondition = "(review_status IS NULL OR review_status = '' OR review_status = 'APPROVED') AND (allocation_status IS NULL OR allocation_status != 'BALANCED')"
@@ -515,6 +518,26 @@ func computeClosePreflight(dateStr string) (ClosePreflight, error) {
 		pf.TieOutErrorCount = diag.ErrorCount
 		pf.TieOutWarningCount = diag.WarningCount
 		pf.TieOutChecks = diag.Checks
+	}
+
+	if db.DB.Migrator().HasTable(&models.AccrualPeriodLine{}) && db.DB.Migrator().HasTable(&models.AccrualSchedule{}) {
+		db.DB.Table("accrual_period_lines apl").
+			Joins("JOIN accrual_schedules s ON s.id = apl.schedule_id").
+			Where("s.status = 'ACTIVE' AND apl.status = 'PENDING' AND apl.period_end_date < ?", before).
+			Count(&pf.DueAccrualPeriodsCount)
+	}
+	if db.DB.Migrator().HasTable(&models.JournalEntry{}) {
+		db.DB.Model(&models.JournalEntry{}).
+			Where("auto_reverse_date IS NOT NULL AND auto_reverse_date < ? AND COALESCE(status, 'POSTED') != 'VOIDED'", before).
+			Where("NOT EXISTS (SELECT 1 FROM journal_entries rev WHERE rev.reversed_entry_id = journal_entries.id AND rev.source_type = 'AUTO_REVERSE' AND COALESCE(rev.status, 'POSTED') != 'VOIDED')").
+			Count(&pf.DueAutoReversalsCount)
+	}
+	if db.DB.Migrator().HasTable(&models.FixedAsset{}) && db.DB.Migrator().HasTable(&models.FixedAssetDepreciationEntry{}) {
+		monthStart := time.Date(closeDate.Year(), closeDate.Month(), 1, 0, 0, 0, 0, time.UTC)
+		db.DB.Model(&models.FixedAsset{}).
+			Where("status = 'ACTIVE' AND placed_in_service_date < ? AND (cost_basis - salvage_value) > accumulated_book_depr", before).
+			Where("NOT EXISTS (SELECT 1 FROM fixed_asset_depreciation_entries de WHERE de.fixed_asset_id = fixed_assets.id AND COALESCE(de.status, 'POSTED') = 'POSTED' AND de.period_end_date >= ? AND de.period_end_date < ?)", monthStart, before).
+			Count(&pf.UnpostedDepreciationAssetsCount)
 	}
 
 	pf.CanClose = pf.UnlinkedTxCount == 0 && pf.UnlinkedExpCount == 0 && pf.PendingCount == 0 && pf.TieOutErrorCount == 0

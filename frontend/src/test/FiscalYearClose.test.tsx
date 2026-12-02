@@ -27,6 +27,8 @@ vi.mock("@/services/api", () => ({
   getAuditLogs: vi.fn(),
   getClosePreflight: vi.fn(),
   executeYearEndClose: vi.fn(),
+  postDueAccruals: vi.fn(),
+  postMonthlyAssetDepreciation: vi.fn(),
 }));
 
 const mockedApi = vi.mocked(api);

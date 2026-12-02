@@ -184,3 +184,75 @@ func TestDualBasisAndIndirectCashFlowAndYearEndClose(t *testing.T) {
 		t.Fatalf("expected 2026 P&L preserved at 585.0 after YEC, got %v", plAfter)
 	}
 }
+
+func TestExecuteYearEndClose_RespectsNonJanuaryFiscalYearStart(t *testing.T) {
+	testDB := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+
+	byCode := seedPhase1Accounts(t, testDB)
+	checking := byCode["1010"]
+	svcRev := byCode["4110"]
+	softExp := byCode["5210"]
+
+	// Configure non-January fiscal year starting July 1 (month "07")
+	testDB.Save(&models.AppSetting{Key: "FiscalYearStart", Value: "07"})
+
+	app := fiber.New()
+	app.Post("/api/journal-entries/year-end-close", ExecuteYearEndClose)
+
+	// Entry BEFORE July 1, 2025 (prior fiscal year FY2025): $999 revenue -> MUST NOT be included in FY2026 (Jul 1, 2025 - Jun 30, 2026)
+	priorDate := time.Date(2025, 6, 15, 0, 0, 0, 0, time.UTC)
+	if err := testDB.Create(&models.JournalEntry{
+		EntryNumber: "JE-PRIOR-FY",
+		EntryDate:   priorDate,
+		SourceType:  "MANUAL",
+		Status:      "POSTED",
+		Memo:        "Prior fiscal year revenue",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: checking.ID, Debit: models.NewMoneyFromCents(99900)},
+			{LineOrder: 2, ChartAccountID: svcRev.ID, Credit: models.NewMoneyFromCents(99900)},
+		},
+	}).Error; err != nil {
+		t.Fatalf("create prior JE: %v", err)
+	}
+
+	// Entries inside FY2026 (Jul 1, 2025 - Jun 30, 2026): $1,200 revenue in Oct 2025 and $450 expense in Feb 2026 -> net $750
+	if err := testDB.Create(&models.JournalEntry{
+		EntryNumber: "JE-FY26-REV",
+		EntryDate:   time.Date(2025, 10, 10, 0, 0, 0, 0, time.UTC),
+		SourceType:  "MANUAL",
+		Status:      "POSTED",
+		Memo:        "FY26 revenue",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: checking.ID, Debit: models.NewMoneyFromCents(120000)},
+			{LineOrder: 2, ChartAccountID: svcRev.ID, Credit: models.NewMoneyFromCents(120000)},
+		},
+	}).Error; err != nil {
+		t.Fatalf("create fy26 rev JE: %v", err)
+	}
+
+	if err := testDB.Create(&models.JournalEntry{
+		EntryNumber: "JE-FY26-EXP",
+		EntryDate:   time.Date(2026, 2, 12, 0, 0, 0, 0, time.UTC),
+		SourceType:  "MANUAL",
+		Status:      "POSTED",
+		Memo:        "FY26 expense",
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: softExp.ID, Debit: models.NewMoneyFromCents(45000)},
+			{LineOrder: 2, ChartAccountID: checking.ID, Credit: models.NewMoneyFromCents(45000)},
+		},
+	}).Error; err != nil {
+		t.Fatalf("create fy26 exp JE: %v", err)
+	}
+
+	code, yecResp := doJSONMap(t, app, http.MethodPost, "/api/journal-entries/year-end-close", map[string]interface{}{
+		"fiscalYear": 2026,
+		"closeDate":  "2026-06-30",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %v", code, yecResp)
+	}
+	if yecResp["netClosedTotal"].(float64) != 750.0 {
+		t.Fatalf("expected netClosedTotal=750.0 (excluding Jun 2025 prior-FY $999), got %v", yecResp["netClosedTotal"])
+	}
+}

@@ -574,6 +574,9 @@ export interface ClosePreflight {
   tieOutErrorCount?: number;
   tieOutWarningCount?: number;
   tieOutChecks?: TieOutCheck[];
+  dueAccrualPeriodsCount?: number;
+  dueAutoReversalsCount?: number;
+  unpostedDepreciationAssetsCount?: number;
 }
 
 export type RuleScope = 'BANK_FEED' | 'TRANSACTION_EXPENSE' | 'EXPENSE_LINE_ITEM';

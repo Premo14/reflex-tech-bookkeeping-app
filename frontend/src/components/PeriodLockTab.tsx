@@ -1,31 +1,58 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { getSettings, updateSettings, getClosePreflight } from "../services/api";
-import type { ClosePreflight } from "../types/models";
+import {
+  executeYearEndClose,
+  getAuditLogs,
+  getClosePreflight,
+  getSettings,
+  postDueAccruals,
+  postMonthlyAssetDepreciation,
+  updateSettings,
+} from "../services/api";
+import type { ClosePreflight, PeriodAuditLog } from "../types/models";
 import { Input } from "./ui/Input";
 import { Button } from "./ui/Button";
 import { LoadingSpinner } from "./ui/LoadingSpinner";
+import { useConfirm } from "./ui/confirmContext";
 import { formatDate, toLocalISODate } from "../utils/dateUtils";
+import { formatCurrency } from "../utils/formatCurrency";
 
 interface PeriodLockTabProps {
   onClose?: () => void;
   refreshData: () => void;
   onViewItems?: (date: string) => void;
+  onOpenReconcile?: () => void;
 }
 
-export default function PeriodLockTab({ onClose, refreshData, onViewItems }: PeriodLockTabProps) {
+export default function PeriodLockTab({
+  onClose,
+  refreshData,
+  onViewItems,
+  onOpenReconcile,
+}: PeriodLockTabProps) {
+  const { confirm } = useConfirm();
   const [booksClosedDate, setBooksClosedDate] = useState("");
   const [currentClosedDate, setCurrentClosedDate] = useState("");
+  const [auditLogs, setAuditLogs] = useState<PeriodAuditLog[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [preflight, setPreflight] = useState<ClosePreflight | null>(null);
   const [isLoadingPreflight, setIsLoadingPreflight] = useState(false);
   const [ackUncategorized, setAckUncategorized] = useState(false);
+  const [actionBusy, setActionBusy] = useState<"accruals" | "depr" | "yec" | null>(null);
+  const [yecYear, setYecYear] = useState<number>(() => new Date().getFullYear() - 1);
+  const [yecCloseDate, setYecCloseDate] = useState<string>(
+    () => `${new Date().getFullYear() - 1}-12-31`
+  );
+  const [yecStatusMsg, setYecStatusMsg] = useState("");
   const debounceRef = useRef<number | null>(null);
 
   const loadData = useCallback(async () => {
     try {
-      const settings = await getSettings();
+      const [settings, logs] = await Promise.all([
+        getSettings(),
+        typeof getAuditLogs === "function" ? getAuditLogs() : Promise.resolve([]),
+      ]);
       if (settings["BooksClosedDate"]) {
         setBooksClosedDate(settings["BooksClosedDate"]);
         setCurrentClosedDate(settings["BooksClosedDate"]);
@@ -33,43 +60,55 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
         setBooksClosedDate("");
         setCurrentClosedDate("");
       }
+      setAuditLogs(Array.isArray(logs) ? logs : []);
     } catch (err) {
       console.error("Failed to load period lock settings:", err);
     }
   }, []);
 
   useEffect(() => {
-    void loadData();
-    setError("");
-    setSuccessMsg("");
-    setAckUncategorized(false);
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        setError("");
+        setSuccessMsg("");
+        setAckUncategorized(false);
+        void loadData();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [loadData]);
 
-  useEffect(() => {
-    if (!booksClosedDate) {
-      setPreflight(null);
+  const runPreflightNow = useCallback(async (targetDate: string) => {
+    if (!targetDate) return;
+    setIsLoadingPreflight(true);
+    try {
+      const res = await getClosePreflight(targetDate);
+      setPreflight(res);
       setAckUncategorized(false);
+    } catch (err) {
+      console.error("Preflight check failed", err);
+    } finally {
+      setIsLoadingPreflight(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (debounceRef.current) window.clearTimeout(debounceRef.current);
+    if (!booksClosedDate) {
       return;
     }
 
-    if (debounceRef.current) window.clearTimeout(debounceRef.current);
-    debounceRef.current = window.setTimeout(async () => {
-      setIsLoadingPreflight(true);
-      try {
-        const res = await getClosePreflight(booksClosedDate);
-        setPreflight(res);
-        setAckUncategorized(false);
-      } catch (err) {
-        console.error("Preflight check failed", err);
-      } finally {
-        setIsLoadingPreflight(false);
-      }
+    debounceRef.current = window.setTimeout(() => {
+      void runPreflightNow(booksClosedDate);
     }, 300);
 
     return () => {
       if (debounceRef.current) window.clearTimeout(debounceRef.current);
     };
-  }, [booksClosedDate]);
+  }, [booksClosedDate, runPreflightNow]);
 
   const handleSave = async (overrideDate?: string) => {
     const targetDate = overrideDate !== undefined ? overrideDate : booksClosedDate;
@@ -80,6 +119,7 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
       await updateSettings("BooksClosedDate", targetDate);
       setCurrentClosedDate(targetDate);
       setBooksClosedDate(targetDate);
+      if (!targetDate) setPreflight(null);
       setSuccessMsg(
         targetDate ? `Books locked through ${formatDate(targetDate)}.` : "Books unlocked."
       );
@@ -107,10 +147,86 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
     setBooksClosedDate(toLocalISODate(target));
   };
 
+  const handleRunDueAccruals = async () => {
+    if (!booksClosedDate || typeof postDueAccruals !== "function") return;
+    setActionBusy("accruals");
+    setError("");
+    setSuccessMsg("");
+    try {
+      const res = await postDueAccruals(booksClosedDate);
+      setSuccessMsg(
+        `Posted ${res?.postedPeriods ?? 0} accrual(s) and ${res?.reversedEntries ?? 0} auto-reversal(s).`
+      );
+      refreshData();
+      await runPreflightNow(booksClosedDate);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to post due accruals & auto-reversals");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleRunMonthlyDepr = async () => {
+    if (!booksClosedDate || typeof postMonthlyAssetDepreciation !== "function") return;
+    setActionBusy("depr");
+    setError("");
+    setSuccessMsg("");
+    try {
+      const res = await postMonthlyAssetDepreciation(booksClosedDate);
+      setSuccessMsg(
+        `Posted monthly depreciation for ${res?.entriesPosted ?? 0} fixed asset(s) (${formatCurrency(
+          res?.totalBookDepr ?? 0
+        )}).`
+      );
+      refreshData();
+      await runPreflightNow(booksClosedDate);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to post monthly depreciation");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const handleYearEndClose = async () => {
+    if (!yecYear || yecYear < 1970 || yecYear > 2100) {
+      setError("Enter a valid fiscal year between 1970 and 2100.");
+      return;
+    }
+    const ok = await confirm({
+      title: `Close Fiscal Year ${yecYear}`,
+      message: `Create closing entry JE-YEC-${yecYear} on ${yecCloseDate || `${yecYear}-12-31`} to roll Revenue, Expenses, and Draws into Retained Earnings (3020)?`,
+      confirmText: `Close ${yecYear}`,
+      variant: "primary",
+    });
+    if (!ok) return;
+
+    setActionBusy("yec");
+    setError("");
+    setYecStatusMsg("");
+    try {
+      const res = await executeYearEndClose({
+        fiscalYear: yecYear,
+        closeDate: yecCloseDate || `${yecYear}-12-31`,
+      });
+      const jeNum = res?.journalEntry?.entryNumber || `JE-YEC-${yecYear}`;
+      setYecStatusMsg(
+        `Posted ${jeNum} to Retained Earnings (Net Closed: ${formatCurrency(res?.netClosedTotal ?? 0)}).`
+      );
+      refreshData();
+      await loadData();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to execute year-end close");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const activePreflight = booksClosedDate ? preflight : null;
   const hasUncategorized =
-    !!preflight && (preflight.uncategorizedTxCount > 0 || preflight.uncategorizedExpCount > 0);
+    !!activePreflight &&
+    (activePreflight.uncategorizedTxCount > 0 || activePreflight.uncategorizedExpCount > 0);
   const canSave =
-    (!preflight || preflight.canClose || booksClosedDate === "") &&
+    (!activePreflight || activePreflight.canClose || booksClosedDate === "") &&
     (!hasUncategorized || ackUncategorized);
 
   return (
@@ -239,7 +355,7 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
           </div>
         </div>
 
-        {/* RIGHT: CLOSING READINESS PREFLIGHT */}
+        {/* RIGHT: CLOSING READINESS PREFLIGHT & MONTH-END CHECKLIST */}
         <div className="lg:col-span-6 rounded-xl border border-white/10 bg-[#0a0c10] p-5 flex flex-col justify-between space-y-4">
           <div>
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -251,24 +367,24 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
               <div className="py-8 text-center text-zinc-300 text-xs border border-dashed border-white/15 rounded-xl">
                 Select a closing date or quick preset to run preflight checks.
               </div>
-            ) : !preflight ? (
+            ) : !activePreflight ? (
               <div className="py-8 text-center text-zinc-300 text-xs">
                 Checking period readiness...
               </div>
             ) : (
               <div
                 className={`p-3.5 rounded-xl border space-y-3 ${
-                  preflight.canClose
+                  activePreflight.canClose
                     ? "bg-emerald-500/10 border-emerald-500/20"
                     : "bg-red-500/10 border-red-500/20"
                 }`}
               >
                 <div
                   className={`text-xs font-bold flex items-center gap-1.5 ${
-                    preflight.canClose ? "text-emerald-400" : "text-red-400"
+                    activePreflight.canClose ? "text-emerald-400" : "text-red-400"
                   }`}
                 >
-                  {preflight.canClose ? (
+                  {activePreflight.canClose ? (
                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
                     </svg>
@@ -277,43 +393,43 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                     </svg>
                   )}
-                  {preflight.canClose ? "Ready to Lock" : "Action Required"}
+                  {activePreflight.canClose ? "Ready to Lock" : "Action Required"}
                 </div>
 
                 <ul className="text-xs space-y-1.5 text-zinc-300">
-                  {preflight.unlinkedTxCount > 0 && (
+                  {activePreflight.unlinkedTxCount > 0 && (
                     <li className="flex items-start gap-1.5">
                       <span className="text-red-400 mt-0.5">•</span>
-                      <span>{preflight.unlinkedTxCount} unlinked transactions found.</span>
+                      <span>{activePreflight.unlinkedTxCount} unlinked transactions found.</span>
                     </li>
                   )}
-                  {preflight.unlinkedExpCount > 0 && (
+                  {activePreflight.unlinkedExpCount > 0 && (
                     <li className="flex items-start gap-1.5">
                       <span className="text-red-400 mt-0.5">•</span>
-                      <span>{preflight.unlinkedExpCount} unlinked expenses found.</span>
+                      <span>{activePreflight.unlinkedExpCount} unlinked expenses found.</span>
                     </li>
                   )}
-                  {preflight.pendingCount > 0 && (
+                  {activePreflight.pendingCount > 0 && (
                     <li className="flex items-start gap-1.5">
                       <span className="text-red-400 mt-0.5">•</span>
-                      <span>{preflight.pendingCount} items in review queue.</span>
+                      <span>{activePreflight.pendingCount} items in review queue.</span>
                     </li>
                   )}
-                  {(preflight.tieOutErrorCount ?? 0) > 0 && (
+                  {(activePreflight.tieOutErrorCount ?? 0) > 0 && (
                     <li className="flex items-start gap-1.5 text-red-300">
                       <span className="text-red-400 mt-0.5">•</span>
-                      <span>{preflight.tieOutErrorCount} GL / sub-ledger tie-out error(s) must be resolved before locking.</span>
+                      <span>{activePreflight.tieOutErrorCount} GL / sub-ledger tie-out error(s) must be resolved before locking.</span>
                     </li>
                   )}
-                  {(preflight.uncategorizedTxCount > 0 || preflight.uncategorizedExpCount > 0) && (
+                  {(activePreflight.uncategorizedTxCount > 0 || activePreflight.uncategorizedExpCount > 0) && (
                     <li className="flex flex-col gap-1.5 pt-2 border-t border-amber-500/20 text-amber-300">
                       <span>
-                        {preflight.uncategorizedTxCount > 0 && `${preflight.uncategorizedTxCount} transaction(s)`}
-                        {preflight.uncategorizedTxCount > 0 && preflight.uncategorizedExpCount > 0 && " and "}
-                        {preflight.uncategorizedExpCount > 0 && `${preflight.uncategorizedExpCount} expense(s)`}
+                        {activePreflight.uncategorizedTxCount > 0 && `${activePreflight.uncategorizedTxCount} transaction(s)`}
+                        {activePreflight.uncategorizedTxCount > 0 && activePreflight.uncategorizedExpCount > 0 && " and "}
+                        {activePreflight.uncategorizedExpCount > 0 && `${activePreflight.uncategorizedExpCount} expense(s)`}
                         {" without an assigned category will be locked."}
                       </span>
-                      {preflight.canClose && (
+                      {activePreflight.canClose && (
                         <label className="flex items-center gap-2 cursor-pointer mt-0.5 bg-amber-500/10 border border-amber-500/30 p-2 rounded-lg select-none text-[11px] text-amber-200 hover:bg-amber-500/20 transition-colors">
                           <input
                             type="checkbox"
@@ -326,7 +442,7 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
                       )}
                     </li>
                   )}
-                  {preflight.canClose && (
+                  {activePreflight.canClose && (
                     <li className="flex items-start gap-1.5">
                       <span className="text-emerald-400 mt-0.5">•</span>
                       <span>All items on or before {formatDate(booksClosedDate)} are resolved.</span>
@@ -334,7 +450,57 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
                   )}
                 </ul>
 
-                {!preflight.canClose && onViewItems && (
+                {/* MONTH-END RECOGNITION CHECKLIST */}
+                <div className="pt-2.5 border-t border-white/10 space-y-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Month-End Recognition Checklist
+                  </div>
+                  <ul className="space-y-1 text-[11px] text-zinc-300">
+                    <li>
+                      Due Accrual Schedule Periods:{" "}
+                      <span className="font-mono font-semibold text-white">
+                        {activePreflight.dueAccrualPeriodsCount ?? 0}
+                      </span>
+                    </li>
+                    <li>
+                      Due Auto-Reverse Entries:{" "}
+                      <span className="font-mono font-semibold text-white">
+                        {activePreflight.dueAutoReversalsCount ?? 0}
+                      </span>
+                    </li>
+                    <li>
+                      Assets Missing Monthly Depreciation:{" "}
+                      <span className="font-mono font-semibold text-white">
+                        {activePreflight.unpostedDepreciationAssetsCount ?? 0}
+                      </span>
+                    </li>
+                  </ul>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      isLoading={actionBusy === "accruals"}
+                      onClick={() => void handleRunDueAccruals()}
+                    >
+                      Post Due Accruals &amp; Auto-Reversals
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      isLoading={actionBusy === "depr"}
+                      onClick={() => void handleRunMonthlyDepr()}
+                    >
+                      Run Monthly Depreciation
+                    </Button>
+                    {onOpenReconcile && (
+                      <Button variant="ghost" size="sm" onClick={onOpenReconcile}>
+                        Open Statement Reconciliation
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {!activePreflight.canClose && onViewItems && (
                   <div className="pt-1">
                     <Button
                       variant="secondary"
@@ -352,6 +518,84 @@ export default function PeriodLockTab({ onClose, refreshData, onViewItems }: Per
             )}
           </div>
         </div>
+      </div>
+
+      {/* FISCAL YEAR-END CLOSE TO RETAINED EARNINGS */}
+      <div className="rounded-xl border border-white/10 bg-[#0a0c10] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-white">
+              Fiscal Year-End Close to Retained Earnings
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Zero out Revenue, Expenses, and Owner&apos;s Draw into Retained Earnings (3020) for the selected fiscal year.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+          <Input
+            label="Fiscal Year"
+            type="number"
+            min={1970}
+            max={2100}
+            value={String(yecYear)}
+            onChange={(e) => {
+              const yr = Number(e.target.value) || new Date().getFullYear() - 1;
+              setYecYear(yr);
+              setYecCloseDate(`${yr}-12-31`);
+            }}
+          />
+          <Input
+            label="Year-End Close Date"
+            type="date"
+            value={yecCloseDate}
+            onChange={(e) => setYecCloseDate(e.target.value)}
+          />
+          <Button
+            variant="primary"
+            size="sm"
+            isLoading={actionBusy === "yec"}
+            onClick={() => void handleYearEndClose()}
+            className="h-9"
+          >
+            Post Year-End Close
+          </Button>
+        </div>
+
+        {yecStatusMsg && (
+          <div role="status" className="p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 rounded-xl text-xs font-medium">
+            {yecStatusMsg}
+          </div>
+        )}
+      </div>
+
+      {/* PERIOD LOCK HISTORY */}
+      <div className="rounded-xl border border-white/10 bg-[#0a0c10] p-5 space-y-3">
+        <h3 className="text-sm font-semibold text-white">Period Lock History</h3>
+        {auditLogs.length === 0 ? (
+          <div className="py-6 text-center text-zinc-500 text-xs border border-dashed border-white/10 rounded-lg">
+            No history available.
+          </div>
+        ) : (
+          <div className="divide-y divide-white/[0.06] rounded-lg border border-white/10 overflow-hidden">
+            {auditLogs.map((log) => (
+              <div
+                key={log.id}
+                className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white/[0.01] text-xs"
+              >
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="font-mono font-semibold text-white">{log.action}</span>
+                  <span className="font-mono text-zinc-400">
+                    {log.previousDate || "Open"} → {log.newDate || "Open"}
+                  </span>
+                  {log.reason && <span className="text-zinc-300">{log.reason}</span>}
+                </div>
+                <span className="font-mono text-zinc-500">{formatDate(log.createdAt)}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );

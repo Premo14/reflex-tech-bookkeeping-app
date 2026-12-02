@@ -1723,6 +1723,7 @@ export default function WorkspacePage() {
                       onClose={() => setActiveNav("home")}
                       refreshData={refreshAllData}
                       onViewItems={handleViewUnlinkedByDate}
+                      onOpenReconcile={() => setReconcileModalOpen(true)}
                     />
                   )}
                 </div>

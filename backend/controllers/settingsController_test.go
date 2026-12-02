@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"reflex-tech-bookkeeping-app-api/constants"
 	"reflex-tech-bookkeeping-app-api/db"
@@ -306,4 +307,86 @@ func TestSettings_EntityTypeLLCAndBusinessProfileKeys(t *testing.T) {
 	var capAcc models.ChartAccount
 	require.NoError(t, testDB.Where("code = ?", "3010").First(&capAcc).Error)
 	require.Equal(t, "Member's Capital / Contributions", capAcc.Name)
+}
+
+func TestClosePreflight_DetectsDueAccrualsAndDepreciation(t *testing.T) {
+	testDB := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	byCode := seedPhase1Accounts(t, testDB)
+
+	checking := byCode["1010"]
+	prepaid := byCode["1400"]
+	equip := byCode["1300"]
+	accumDepr := byCode["1350"]
+	deprExp := byCode["5720"]
+	softExp := byCode["5210"]
+
+	app := newTestApp()
+	app.Get("/close-preflight", GetClosePreflight)
+
+	// 1. Active accrual schedule with 1 due PENDING period line on 2026-04-30
+	sched := models.AccrualSchedule{
+		ScheduleNumber:       "SCH-001",
+		ScheduleType:         "PREPAID_EXPENSE",
+		Name:                 "Annual Insurance",
+		SourceType:           "MANUAL",
+		TotalAmount:          models.NewMoneyFromCents(120000),
+		RemainingAmount:      models.NewMoneyFromCents(120000),
+		StartDate:            time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+		EndDate:              time.Date(2027, 3, 31, 0, 0, 0, 0, time.UTC),
+		BalanceAccountID:     prepaid.ID,
+		RecognitionAccountID: softExp.ID,
+		Status:               "ACTIVE",
+	}
+	require.NoError(t, testDB.Create(&sched).Error)
+	require.NoError(t, testDB.Create(&models.AccrualPeriodLine{
+		ScheduleID:    sched.ID,
+		PeriodIndex:   1,
+		PeriodEndDate: time.Date(2026, 4, 30, 0, 0, 0, 0, time.UTC),
+		Amount:        models.NewMoneyFromCents(10000),
+		Status:        "PENDING",
+	}).Error)
+
+	// 2. JournalEntry with due AutoReverseDate on 2026-04-15 (unreversed)
+	revDate := time.Date(2026, 4, 15, 0, 0, 0, 0, time.UTC)
+	entryDate := time.Date(2026, 3, 31, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, testDB.Create(&models.JournalEntry{
+		EntryNumber:     "JE-ADJ-PREF-1",
+		EntryDate:       entryDate,
+		SourceType:      "MANUAL",
+		Status:          "POSTED",
+		Memo:            "March accrual awaiting reversal",
+		AutoReverseDate: &revDate,
+		Lines: []models.JournalLine{
+			{LineOrder: 1, ChartAccountID: softExp.ID, Debit: models.NewMoneyFromCents(5000)},
+			{LineOrder: 2, ChartAccountID: checking.ID, Credit: models.NewMoneyFromCents(5000)},
+		},
+	}).Error)
+
+	// 3. Active FixedAsset placed in service 2026-04-01 without April depreciation posted
+	require.NoError(t, testDB.Create(&models.FixedAsset{
+		AssetCode:            "FA-001",
+		Name:                 "Mac Studio",
+		AssetClass:           "EQUIPMENT",
+		PurchaseDate:         time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+		PlacedInServiceDate:  time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+		CostBasis:            models.NewMoneyFromCents(240000),
+		SalvageValue:         models.NewMoneyFromCents(0),
+		AssetAccountID:       equip.ID,
+		AccumDeprAccountID:   accumDepr.ID,
+		DeprExpenseAccountID: deprExp.ID,
+		Status:               "ACTIVE",
+	}).Error)
+
+	req := httptest.NewRequest(http.MethodGet, "/close-preflight?date=2026-04-30", nil)
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
+
+	var pf ClosePreflight
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&pf))
+	require.Equal(t, int64(1), pf.DueAccrualPeriodsCount)
+	require.Equal(t, int64(1), pf.DueAutoReversalsCount)
+	require.Equal(t, int64(1), pf.UnpostedDepreciationAssetsCount)
+	require.True(t, pf.CanClose)
 }
