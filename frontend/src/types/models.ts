@@ -123,6 +123,10 @@ export interface Expense {
   amountPaid?: number;
   balanceDue?: number;
   paymentStatus?: 'PAID' | 'UNPAID' | 'PARTIALLY_PAID' | string;
+  recordType?: 'EXPENSE' | 'BILL' | string;
+  billNumber?: string;
+  referenceNumber?: string;
+  isOverdue?: boolean;
   dueDate?: string;
   paidDate?: string;
   paymentAccountId?: number;
@@ -309,6 +313,11 @@ export interface CreateExpenseInput {
   tipAmount?: number;
   discountAmount?: number;
   paymentStatus?: string;
+  recordType?: 'EXPENSE' | 'BILL' | string;
+  billNumber?: string;
+  referenceNumber?: string;
+  ledgerStatus?: 'POSTED' | 'DRAFT' | string;
+  currencyCode?: string;
   dueDate?: string;
   isRefund?: boolean;
   tender: string;

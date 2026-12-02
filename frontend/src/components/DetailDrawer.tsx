@@ -507,6 +507,11 @@ export default function DetailDrawer({
           amount: activeExpense.amount,
           taxAmount: activeExpense.taxAmount || 0,
           currencyCode: activeExpense.currencyCode || "USD",
+          paymentStatus: activeExpense.paymentStatus || "PAID",
+          dueDate: activeExpense.dueDate ? activeExpense.dueDate.split("T")[0] : "",
+          recordType: activeExpense.recordType || "EXPENSE",
+          billNumber: activeExpense.billNumber || "",
+          referenceNumber: activeExpense.referenceNumber || "",
           tender: activeExpense.tender,
           notes: activeExpense.notes || "",
           chartAccountId: activeExpense.chartAccountId || "",
@@ -736,6 +741,11 @@ export default function DetailDrawer({
         amount: Number(expenseForm.amount),
         taxAmount: Number(expenseForm.taxAmount),
         currencyCode: expenseForm.currencyCode,
+        paymentStatus: expenseForm.paymentStatus,
+        dueDate: expenseForm.dueDate || undefined,
+        recordType: expenseForm.recordType,
+        billNumber: expenseForm.billNumber,
+        referenceNumber: expenseForm.referenceNumber,
         tender: expenseForm.tender,
         notes: expenseForm.notes,
         chartAccountId: expenseForm.chartAccountId ? Number(expenseForm.chartAccountId) : null,
@@ -1596,6 +1606,11 @@ export default function DetailDrawer({
                           amount: activeExpense.amount,
                           taxAmount: activeExpense.taxAmount || 0,
                           currencyCode: activeExpense.currencyCode || "USD",
+                          paymentStatus: activeExpense.paymentStatus || "PAID",
+                          dueDate: activeExpense.dueDate ? activeExpense.dueDate.split("T")[0] : "",
+                          recordType: activeExpense.recordType || "EXPENSE",
+                          billNumber: activeExpense.billNumber || "",
+                          referenceNumber: activeExpense.referenceNumber || "",
                           tender: activeExpense.tender,
                           notes: activeExpense.notes || "",
                           chartAccountId: activeExpense.chartAccountId || "",
@@ -1603,6 +1618,30 @@ export default function DetailDrawer({
                         });
                       }
                       setIsEditingExpense(true);
+                    }}
+                    onConvertToBill={() => {
+                      if (!activeExpense) return;
+                      setExpenseForm({
+                        timestamp: activeExpense.timestamp && !activeExpense.timestamp.startsWith("0001-01-01") ? activeExpense.timestamp.split("T")[0] : "",
+                        vendor: activeExpense.vendor,
+                        description: activeExpense.description,
+                        amount: activeExpense.amount,
+                        taxAmount: activeExpense.taxAmount || 0,
+                        currencyCode: activeExpense.currencyCode || "USD",
+                        paymentStatus: "UNPAID",
+                        dueDate: activeExpense.dueDate ? activeExpense.dueDate.split("T")[0] : "",
+                        recordType: "BILL",
+                        billNumber: activeExpense.billNumber || "",
+                        referenceNumber: activeExpense.referenceNumber || "",
+                        tender: activeExpense.tender,
+                        notes: activeExpense.notes || "",
+                        chartAccountId: activeExpense.chartAccountId || "",
+                        lineItems: activeExpense.lineItems || [],
+                      });
+                      setIsEditingExpense(true);
+                      requestAnimationFrame(() => {
+                        document.getElementById("detail-exp-due-date")?.focus();
+                      });
                     }}
                     onCancelEditExpense={() => setIsEditingExpense(false)}
                     onSaveExpense={() => void handleSaveExpense()}

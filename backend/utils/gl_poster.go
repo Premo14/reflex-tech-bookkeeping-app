@@ -338,18 +338,22 @@ func RecalculateExpenseLineAllocations(exp *models.Expense, ownerDrawID uint) {
 			allSame = false
 		}
 	}
-	if allSame && sharedCatID != nil && !hasUncategorized {
-		exp.ChartAccountID = sharedCatID
-		exp.LedgerStatus = "POSTED"
-	} else {
-		if !allSame {
-			exp.ChartAccountID = nil
-		}
-		if hasUncategorized {
-			exp.LedgerStatus = "UNCATEGORIZED"
-		} else {
+	if exp.LedgerStatus != "DRAFT" {
+		if allSame && sharedCatID != nil && !hasUncategorized {
+			exp.ChartAccountID = sharedCatID
 			exp.LedgerStatus = "POSTED"
+		} else {
+			if !allSame {
+				exp.ChartAccountID = nil
+			}
+			if hasUncategorized {
+				exp.LedgerStatus = "UNCATEGORIZED"
+			} else {
+				exp.LedgerStatus = "POSTED"
+			}
 		}
+	} else if !allSame {
+		exp.ChartAccountID = nil
 	}
 }
 
@@ -813,6 +817,7 @@ func SyncExpenseJournalEntry(database *gorm.DB, expenseID uint) error {
 	// If excluded (DUPLICATE / OTHER) or DELETED or PENDING:
 	// Note: if ExclusionReason == "PERSONAL" and linked to a business bank tx, it is an Owner's Draw (3110) and stays posted via the bank tx!
 	isExcludedOrDeleted := exp.ReviewStatus == "DELETED" || exp.ReviewStatus == "PENDING" ||
+		exp.LedgerStatus == "DRAFT" ||
 		(exp.ReviewStatus == "IGNORED" && (exp.ExclusionReason != "PERSONAL" || len(confirmedLinks) == 0))
 
 	if isExcludedOrDeleted || exp.Amount.Abs().Cents == 0 {

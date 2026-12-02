@@ -29,6 +29,10 @@ type Expense struct {
 	AmountPaid             Money      `gorm:"column:amount_paid;default:0" json:"amountPaid"`
 	BalanceDue             Money      `gorm:"column:balance_due;default:0" json:"balanceDue"`
 	PaymentStatus          string     `gorm:"column:payment_status;default:'PAID'" json:"paymentStatus"` // "PAID", "UNPAID", "PARTIALLY_PAID"
+	RecordType             string     `gorm:"column:record_type;size:20;default:'EXPENSE';index" json:"recordType"` // EXPENSE | BILL
+	BillNumber             string     `gorm:"column:bill_number;size:60;index" json:"billNumber,omitempty"`
+	ReferenceNumber        string     `gorm:"column:reference_number;size:80" json:"referenceNumber,omitempty"`
+	IsOverdue              bool       `gorm:"-" json:"isOverdue"`
 	DueDate                *time.Time `gorm:"column:due_date" json:"dueDate,omitempty"`
 	PaidDate               *time.Time `gorm:"column:paid_date" json:"paidDate,omitempty"`
 	CurrencyCode           string     `json:"currencyCode"`
@@ -110,6 +114,17 @@ type ExpenseLineItem struct {
 func (e *Expense) AfterFind(tx *gorm.DB) (err error) {
 	e.ReconciliationStatus = e.AllocationStatus
 	e.LinkStatus = e.AllocationStatus
+	if e.RecordType == "" {
+		if e.PaymentStatus == "UNPAID" || e.PaymentStatus == "PARTIALLY_PAID" {
+			e.RecordType = "BILL"
+		} else {
+			e.RecordType = "EXPENSE"
+		}
+	}
+	todayUTC := time.Now().UTC().Truncate(24 * time.Hour)
+	e.IsOverdue = (e.PaymentStatus == "UNPAID" || e.PaymentStatus == "PARTIALLY_PAID") &&
+		e.DueDate != nil && e.DueDate.UTC().Truncate(24*time.Hour).Before(todayUTC) &&
+		e.BalanceDue.Cents > 0
 	if len(e.LineItems) > 0 {
 		var sharedCatID *uint
 		var sharedCat *ChartAccount

@@ -87,6 +87,9 @@ export interface ExpenseEditFormState {
   discountAmount?: number;
   paymentStatus?: string;
   dueDate?: string;
+  recordType?: string;
+  billNumber?: string;
+  referenceNumber?: string;
   currencyCode: string;
   tender: string;
   notes: string;

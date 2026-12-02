@@ -17,22 +17,82 @@ import (
 
 // GetUnpaidBills returns open A/P vendor bills and open vendor credits (IsRefund = true).
 func GetUnpaidBills(c fiber.Ctx) error {
-	var bills []models.Expense
-	query := db.DB.Preload("VendorRef").Preload("ChartAccount").Preload("LineItems").
-		Where("deleted_at IS NULL AND COALESCE(review_status, '') NOT IN ('DELETED', 'IGNORED') AND COALESCE(payment_status, 'PAID') IN ('UNPAID', 'PARTIALLY_PAID') AND balance_due > 0").
-		Order("due_date ASC, timestamp ASC, id ASC")
-
-	if vid := c.Query("vendorId"); vid != "" {
-		query = query.Where("vendor_id = ?", vid)
+	filter := strings.ToLower(strings.TrimSpace(c.Query("filter", "all")))
+	applyVendorScope := func(q *gorm.DB) *gorm.DB {
+		if vid := c.Query("vendorId"); vid != "" {
+			q = q.Where("vendor_id = ?", vid)
+		}
+		if vname := strings.TrimSpace(c.Query("vendorName")); vname != "" {
+			q = q.Where("LOWER(vendor) = ?", strings.ToLower(vname))
+		}
+		return q
 	}
-	if vname := strings.TrimSpace(c.Query("vendorName")); vname != "" {
-		query = query.Where("LOWER(vendor) = ?", strings.ToLower(vname))
-	}
 
-	if err := query.Find(&bills).Error; err != nil {
+	var openBills []models.Expense
+	openQ := applyVendorScope(
+		db.DB.Preload("VendorRef").Preload("ChartAccount").Preload("LineItems").
+			Where("deleted_at IS NULL AND COALESCE(review_status, '') NOT IN ('DELETED', 'IGNORED') AND COALESCE(ledger_status, 'POSTED') != 'DRAFT' AND COALESCE(payment_status, 'PAID') IN ('UNPAID', 'PARTIALLY_PAID') AND balance_due > 0").
+			Order("due_date ASC, timestamp ASC, id ASC"),
+	)
+	if err := openQ.Find(&openBills).Error; err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
-	return c.JSON(fiber.Map{"bills": bills})
+
+	var draftBills []models.Expense
+	draftQ := applyVendorScope(
+		db.DB.Preload("VendorRef").Preload("ChartAccount").Preload("LineItems").
+			Where("deleted_at IS NULL AND COALESCE(review_status, '') NOT IN ('DELETED', 'IGNORED') AND COALESCE(record_type, '') = 'BILL' AND COALESCE(ledger_status, 'POSTED') = 'DRAFT'").
+			Order("due_date ASC, timestamp ASC, id ASC"),
+	)
+	if err := draftQ.Find(&draftBills).Error; err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	var overdueCount, upcomingCount int
+	var overdueTotalCents, upcomingTotalCents int64
+	var overdueList, upcomingList, credits []models.Expense
+
+	for _, b := range openBills {
+		if b.IsRefund {
+			credits = append(credits, b)
+			continue
+		}
+		if b.IsOverdue {
+			overdueCount++
+			overdueTotalCents += b.BalanceDue.Cents
+			overdueList = append(overdueList, b)
+		} else {
+			upcomingCount++
+			upcomingTotalCents += b.BalanceDue.Cents
+			upcomingList = append(upcomingList, b)
+		}
+	}
+
+	resultBills := openBills
+	switch filter {
+	case "overdue":
+		resultBills = overdueList
+	case "upcoming":
+		resultBills = upcomingList
+	case "draft":
+		resultBills = draftBills
+	}
+	if resultBills == nil {
+		resultBills = []models.Expense{}
+	}
+	if credits == nil {
+		credits = []models.Expense{}
+	}
+
+	return c.JSON(fiber.Map{
+		"bills":         resultBills,
+		"credits":       credits,
+		"overdueCount":  overdueCount,
+		"overdueTotal":  models.NewMoneyFromCents(overdueTotalCents),
+		"upcomingCount": upcomingCount,
+		"upcomingTotal": models.NewMoneyFromCents(upcomingTotalCents),
+		"draftCount":    len(draftBills),
+	})
 }
 
 // GetBillPayments lists posted and voided A/P Bill Payment runs.

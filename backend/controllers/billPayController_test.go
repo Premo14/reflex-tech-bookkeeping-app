@@ -3,6 +3,7 @@ package controllers
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -189,4 +190,86 @@ func TestBillPayment_WithLinkedBankTransactionAndVoid(t *testing.T) {
 	require.NoError(t, db.DB.First(&btReload, bt.ID).Error)
 	require.Equal(t, "APPROVED", btReload.ReviewStatus)
 	require.Equal(t, "UNLINKED", btReload.AllocationStatus)
+}
+
+func TestAPBills_BillNumberAutoGen_OverdueFilter_AndDraftExcludesGL(t *testing.T) {
+	app, byCode := setupSubledgerTestApp(t)
+	app.Post("/api/expenses", CreateExpense)
+	expAcc := byCode["5120"].ID
+
+	pastDue := time.Now().UTC().AddDate(0, 0, -10).Format("2006-01-02")
+	futureDue := time.Now().UTC().AddDate(0, 0, 15).Format("2006-01-02")
+	billDate := time.Now().UTC().Format("2006-01-02")
+
+	// 1. Draft bill must not post to GL
+	st, draftResp := doSubledgerJSONReq(t, app, http.MethodPost, "/api/expenses", map[string]interface{}{
+		"vendor":         "Draft Vendor",
+		"description":    "Draft Electric Bill",
+		"amount":         250.00,
+		"timestamp":      billDate,
+		"dueDate":        futureDue,
+		"recordType":     "BILL",
+		"paymentStatus":  "UNPAID",
+		"ledgerStatus":   "DRAFT",
+		"chartAccountId": expAcc,
+	})
+	require.Equal(t, http.StatusCreated, st)
+	draftExp := draftResp["expense"].(map[string]interface{})
+	draftID := uint(draftExp["id"].(float64))
+	require.True(t, strings.HasPrefix(draftExp["billNumber"].(string), "BILL-"))
+
+	var jeCount int64
+	require.NoError(t, db.DB.Model(&models.JournalEntry{}).Where("source_type = ? AND source_id = ?", "EXPENSE", draftID).Count(&jeCount).Error)
+	require.Equal(t, int64(0), jeCount)
+
+	// 2. Overdue UNPAID bill
+	st, overdueResp := doSubledgerJSONReq(t, app, http.MethodPost, "/api/expenses", map[string]interface{}{
+		"vendor":         "Overdue Supply Co",
+		"description":    "Past Due Materials",
+		"amount":         400.00,
+		"timestamp":      billDate,
+		"dueDate":        pastDue,
+		"recordType":     "BILL",
+		"paymentStatus":  "UNPAID",
+		"chartAccountId": expAcc,
+	})
+	require.Equal(t, http.StatusCreated, st)
+	overdueExp := overdueResp["expense"].(map[string]interface{})
+	require.Equal(t, true, overdueExp["isOverdue"])
+	require.True(t, strings.HasPrefix(overdueExp["billNumber"].(string), "BILL-"))
+
+	// 3. Upcoming UNPAID bill
+	st, upcomingResp := doSubledgerJSONReq(t, app, http.MethodPost, "/api/expenses", map[string]interface{}{
+		"vendor":         "Future Telecom",
+		"description":    "Upcoming Fiber Bill",
+		"amount":         120.00,
+		"timestamp":      billDate,
+		"dueDate":        futureDue,
+		"recordType":     "BILL",
+		"paymentStatus":  "UNPAID",
+		"chartAccountId": expAcc,
+	})
+	require.Equal(t, http.StatusCreated, st)
+	require.Equal(t, false, upcomingResp["expense"].(map[string]interface{})["isOverdue"])
+
+	// Verify filters + summary counts
+	st, ovRes := doSubledgerJSONReq(t, app, http.MethodGet, "/api/bills/unpaid?filter=overdue", nil)
+	require.Equal(t, http.StatusOK, st)
+	require.Len(t, ovRes["bills"].([]interface{}), 1)
+	require.Equal(t, float64(1), ovRes["overdueCount"])
+	require.Equal(t, float64(1), ovRes["upcomingCount"])
+	require.Equal(t, float64(1), ovRes["draftCount"])
+
+	st, upRes := doSubledgerJSONReq(t, app, http.MethodGet, "/api/bills/unpaid?filter=upcoming", nil)
+	require.Equal(t, http.StatusOK, st)
+	require.Len(t, upRes["bills"].([]interface{}), 1)
+
+	st, drRes := doSubledgerJSONReq(t, app, http.MethodGet, "/api/bills/unpaid?filter=draft", nil)
+	require.Equal(t, http.StatusOK, st)
+	require.Len(t, drRes["bills"].([]interface{}), 1)
+
+	// Tie-out check still passes with DRAFT bill present!
+	st, tieRes := doSubledgerJSONReq(t, app, http.MethodGet, "/api/reports/tie-out-health?basis=ACCRUAL", nil)
+	require.Equal(t, http.StatusOK, st)
+	require.Equal(t, float64(0), tieRes["diagnostics"].(map[string]interface{})["errorCount"])
 }

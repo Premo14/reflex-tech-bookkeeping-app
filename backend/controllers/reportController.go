@@ -2284,7 +2284,7 @@ func GetAPAgingReport(c fiber.Ctx) error {
 	asOfDayStr := truncateToDay(asOf).Format("2006-01-02")
 
 	var bills []models.Expense
-	apQ := db.DB.Where("deleted_at IS NULL AND COALESCE(payment_status, 'PAID') IN ('UNPAID', 'PARTIALLY_PAID') AND balance_due > 0").
+	apQ := db.DB.Where("deleted_at IS NULL AND COALESCE(ledger_status, 'POSTED') != 'DRAFT' AND COALESCE(payment_status, 'PAID') IN ('UNPAID', 'PARTIALLY_PAID') AND balance_due > 0").
 		Where(inBooksClause)
 	apQ = ApplyDateRange(apQ, "timestamp", "", asOfDayStr)
 	if err := apQ.Order("due_date ASC, timestamp ASC").Find(&bills).Error; err != nil {

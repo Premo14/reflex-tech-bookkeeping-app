@@ -138,24 +138,59 @@ export default function CreateExpenseForm({
 
       <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3">
         <Select
+          label="Record Type"
+          value={form.recordType || (form.paymentStatus === "UNPAID" || form.paymentStatus === "PARTIALLY_PAID" ? "BILL" : "EXPENSE")}
+          onChange={(e) => {
+            const nextType = e.target.value;
+            setForm({
+              ...form,
+              recordType: nextType,
+              paymentStatus: nextType === "BILL" ? (form.paymentStatus && form.paymentStatus !== "PAID" ? form.paymentStatus : "UNPAID") : "PAID",
+            });
+          }}
+        >
+          <option value="EXPENSE">Direct Expense</option>
+          <option value="BILL">Accounts Payable Bill</option>
+        </Select>
+        <Select
           label="Payment Status"
           value={form.paymentStatus || "PAID"}
-          onChange={(e) => setForm({ ...form, paymentStatus: e.target.value })}
+          onChange={(e) =>
+            setForm({
+              ...form,
+              paymentStatus: e.target.value,
+              recordType: e.target.value === "UNPAID" || e.target.value === "PARTIALLY_PAID" ? "BILL" : form.recordType || "EXPENSE",
+            })
+          }
         >
           <option value="PAID">Paid</option>
           <option value="UNPAID">Unpaid (Accounts Payable)</option>
           <option value="PARTIALLY_PAID">Partially Paid</option>
         </Select>
-        {form.paymentStatus === "UNPAID" || form.paymentStatus === "PARTIALLY_PAID" ? (
-          <Input
-            type="date"
-            label="Due Date"
-            value={form.dueDate || ""}
-            onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
-          />
-        ) : (
-          <div />
+        {(form.recordType === "BILL" || form.paymentStatus === "UNPAID" || form.paymentStatus === "PARTIALLY_PAID") && (
+          <>
+            <Input
+              type="date"
+              label="Due Date"
+              value={form.dueDate || ""}
+              onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
+            />
+            <Input
+              type="text"
+              label="Bill Number (Optional)"
+              placeholder="Auto (BILL-YYYY-0001)"
+              value={form.billNumber || ""}
+              onChange={(e) => setForm({ ...form, billNumber: e.target.value })}
+            />
+          </>
         )}
+        <Input
+          type="text"
+          label="Reference / Check # (Optional)"
+          placeholder="e.g. PO-1042 or Chk #501"
+          value={form.referenceNumber || ""}
+          onChange={(e) => setForm({ ...form, referenceNumber: e.target.value })}
+        />
       </div>
 
       <ExpenseLineItemsEditor

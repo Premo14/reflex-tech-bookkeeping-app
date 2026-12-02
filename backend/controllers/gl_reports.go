@@ -727,7 +727,7 @@ func computeTieOutDiagnostics(database *gorm.DB, asOfDate, basis string) TieOutD
 		apQ := database.Table("expenses").
 			Select("COALESCE(SUM(CASE WHEN is_refund = true THEN -balance_due ELSE balance_due END), 0) as total").
 			Where(inBooksClause).
-			Where("COALESCE(payment_status, 'PAID') IN ('UNPAID', 'PARTIALLY_PAID') AND balance_due > 0")
+			Where("COALESCE(ledger_status, 'POSTED') != 'DRAFT' AND COALESCE(payment_status, 'PAID') IN ('UNPAID', 'PARTIALLY_PAID') AND balance_due > 0")
 		apQ = ApplyDateRange(apQ, "timestamp", "", asOfDate)
 		_ = apQ.Scan(&subAPRes).Error
 		apVar := glAPCents - subAPRes.Total.Cents

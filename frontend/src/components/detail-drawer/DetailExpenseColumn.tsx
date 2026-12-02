@@ -51,6 +51,7 @@ export interface DetailExpenseColumnProps {
   expenseForm: Partial<ExpenseEditFormState>;
   onChangeExpenseForm: React.Dispatch<React.SetStateAction<Partial<ExpenseEditFormState>>>;
   onStartEditExpense: () => void;
+  onConvertToBill?: () => void;
   onCancelEditExpense: () => void;
   onSaveExpense: () => void;
   onDeleteExpense: () => void;
@@ -112,6 +113,7 @@ export function DetailExpenseColumn({
   expenseForm,
   onChangeExpenseForm,
   onStartEditExpense,
+  onConvertToBill,
   onCancelEditExpense,
   onSaveExpense,
   onDeleteExpense,
@@ -356,6 +358,113 @@ export function DetailExpenseColumn({
             )}
           </div>
         </div>
+
+        {isEditingExpense ? (
+          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-3 p-3 rounded-xl bg-white/[0.02] border border-white/10">
+            <div>
+              <label htmlFor="detail-exp-record-type" className={labelCls}>
+                Record Type
+              </label>
+              <Select
+                id="detail-exp-record-type"
+                value={expenseForm.recordType || (expenseForm.paymentStatus === "UNPAID" || expenseForm.paymentStatus === "PARTIALLY_PAID" ? "BILL" : "EXPENSE")}
+                onChange={(ev) => {
+                  const nextType = ev.target.value;
+                  onChangeExpenseForm({
+                    ...expenseForm,
+                    recordType: nextType,
+                    paymentStatus:
+                      nextType === "BILL"
+                        ? expenseForm.paymentStatus && expenseForm.paymentStatus !== "PAID"
+                          ? expenseForm.paymentStatus
+                          : "UNPAID"
+                        : "PAID",
+                  });
+                }}
+              >
+                <option value="EXPENSE">Direct Expense</option>
+                <option value="BILL">AP Bill</option>
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="detail-exp-payment-status" className={labelCls}>
+                Payment Status
+              </label>
+              <Select
+                id="detail-exp-payment-status"
+                value={expenseForm.paymentStatus || "PAID"}
+                onChange={(ev) =>
+                  onChangeExpenseForm({
+                    ...expenseForm,
+                    paymentStatus: ev.target.value,
+                    recordType:
+                      ev.target.value === "UNPAID" || ev.target.value === "PARTIALLY_PAID"
+                        ? "BILL"
+                        : expenseForm.recordType || "EXPENSE",
+                  })
+                }
+              >
+                <option value="PAID">Paid</option>
+                <option value="UNPAID">Unpaid (A/P)</option>
+                <option value="PARTIALLY_PAID">Partially Paid</option>
+              </Select>
+            </div>
+            <div>
+              <label htmlFor="detail-exp-due-date" className={labelCls}>
+                Due Date
+              </label>
+              <Input
+                id="detail-exp-due-date"
+                type="date"
+                value={expenseForm.dueDate ?? ""}
+                onChange={(ev) => onChangeExpenseForm({ ...expenseForm, dueDate: ev.target.value })}
+              />
+            </div>
+            <div>
+              <label htmlFor="detail-exp-bill-number" className={labelCls}>
+                Bill Number
+              </label>
+              <Input
+                id="detail-exp-bill-number"
+                type="text"
+                placeholder="Auto (BILL-YYYY-0001)"
+                value={expenseForm.billNumber ?? ""}
+                onChange={(ev) => onChangeExpenseForm({ ...expenseForm, billNumber: ev.target.value })}
+              />
+            </div>
+            <div className="min-[420px]:col-span-2">
+              <label htmlFor="detail-exp-reference" className={labelCls}>
+                Reference / Check #
+              </label>
+              <Input
+                id="detail-exp-reference"
+                type="text"
+                placeholder="Vendor invoice, PO, or Check #"
+                value={expenseForm.referenceNumber ?? ""}
+                onChange={(ev) => onChangeExpenseForm({ ...expenseForm, referenceNumber: ev.target.value })}
+              />
+            </div>
+          </div>
+        ) : (
+          (e.recordType === "BILL" ||
+            e.billNumber ||
+            e.referenceNumber ||
+            (e.paymentStatus && e.paymentStatus !== "PAID") ||
+            e.dueDate) && (
+            <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-amber-500/5 border border-amber-500/20 text-xs">
+              <Badge variant={e.isOverdue ? "danger" : e.paymentStatus === "PAID" ? "success" : "warning"}>
+                {e.isOverdue ? "Overdue Bill" : e.recordType === "BILL" ? `Bill ${e.paymentStatus || "UNPAID"}` : e.paymentStatus}
+              </Badge>
+              {e.billNumber && <span className="font-mono text-zinc-200">{e.billNumber}</span>}
+              {e.dueDate && (
+                <span className="text-zinc-400">Due: {formatDate(e.dueDate)}</span>
+              )}
+              {e.referenceNumber && (
+                <span className="text-zinc-400">Ref: {e.referenceNumber}</span>
+              )}
+            </div>
+          )
+        )}
 
         <ExpenseLineItemsEditor
           lineItems={isEditingExpense ? (expenseForm.lineItems ?? e.lineItems ?? []) : (e.lineItems ?? [])}
@@ -783,6 +892,19 @@ export function DetailExpenseColumn({
                   >
                     Split Receipt
                   </Button>
+                  {onConvertToBill &&
+                    (!activeExpense.paymentStatus || activeExpense.paymentStatus === "PAID") &&
+                    transactionsList.length === 0 && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={onConvertToBill}
+                        className="text-amber-300 border-amber-500/30 hover:bg-amber-500/10 font-medium text-xs"
+                        title="Convert this paid expense into an unpaid Accounts Payable bill"
+                      >
+                        Convert to AP Bill
+                      </Button>
+                    )}
                   <Button variant="ghost" size="sm" onClick={onStartEditExpense} className="text-emerald-400 touch-glow-emerald">
                     Edit
                   </Button>

@@ -126,7 +126,27 @@ type ExpenseLineItemInput struct {
 	IsPersonal     bool         `json:"isPersonal"`
 	IsUnknownItem  bool         `json:"isUnknownItem"`
 	ChartAccountID *uint        `json:"chartAccountId"`
+	TaxRateID      *uint        `json:"taxRateId,omitempty"`
 	InvoiceID      *uint        `json:"invoiceId,omitempty"`
+}
+
+func generateNextBillNumber(database *gorm.DB, dt time.Time) string {
+	yr := dt.Year()
+	if yr == 0 {
+		yr = time.Now().UTC().Year()
+	}
+	var count int64
+	database.Model(&models.Expense{}).Where("bill_number LIKE ?", fmt.Sprintf("BILL-%d-%%", yr)).Count(&count)
+	seq := count + 1
+	for {
+		candidate := fmt.Sprintf("BILL-%d-%04d", yr, seq)
+		var existing int64
+		database.Model(&models.Expense{}).Where("bill_number = ?", candidate).Count(&existing)
+		if existing == 0 {
+			return candidate
+		}
+		seq++
+	}
 }
 
 // CreateExpense creates a manually entered expense (parent container + 1..N child ExpenseLineItems).
@@ -147,6 +167,10 @@ func CreateExpense(c fiber.Ctx) error {
 		TipAmount        models.Money           `json:"tipAmount"`
 		DiscountAmount   models.Money           `json:"discountAmount"`
 		PaymentStatus    string                 `json:"paymentStatus"`
+		RecordType       string                 `json:"recordType"`
+		BillNumber       string                 `json:"billNumber"`
+		ReferenceNumber  string                 `json:"referenceNumber"`
+		LedgerStatus     string                 `json:"ledgerStatus"`
 		DueDate          *string                `json:"dueDate"`
 		PaymentAccountID *uint                  `json:"paymentAccountId"`
 		CurrencyCode     string                 `json:"currencyCode"`
@@ -236,6 +260,7 @@ func CreateExpense(c fiber.Ctx) error {
 			IsTaxExempt:    li.IsTaxExempt,
 			IsPersonal:     li.IsPersonal,
 			IsUnknownItem:  li.IsUnknownItem || utils.IsUnknownItemDescription(desc),
+			TaxRateID:      li.TaxRateID,
 			ChartAccountID: li.ChartAccountID,
 			InvoiceID:      li.InvoiceID,
 		})
@@ -247,9 +272,32 @@ func CreateExpense(c fiber.Ctx) error {
 		initialAllocation = "BALANCED"
 	}
 
+	recordType := strings.ToUpper(strings.TrimSpace(input.RecordType))
+	if recordType != "BILL" && recordType != "EXPENSE" {
+		recordType = ""
+	}
 	paymentStatus := strings.ToUpper(strings.TrimSpace(input.PaymentStatus))
-	if paymentStatus != "UNPAID" && paymentStatus != "PARTIALLY_PAID" {
-		paymentStatus = "PAID"
+	if paymentStatus != "PAID" && paymentStatus != "UNPAID" && paymentStatus != "PARTIALLY_PAID" {
+		if recordType == "BILL" {
+			paymentStatus = "UNPAID"
+		} else {
+			paymentStatus = "PAID"
+		}
+	}
+	if recordType == "" {
+		if paymentStatus == "UNPAID" || paymentStatus == "PARTIALLY_PAID" {
+			recordType = "BILL"
+		} else {
+			recordType = "EXPENSE"
+		}
+	}
+	ledgerStatus := strings.ToUpper(strings.TrimSpace(input.LedgerStatus))
+	if ledgerStatus != "DRAFT" {
+		ledgerStatus = "POSTED"
+	}
+	billNumber := strings.TrimSpace(input.BillNumber)
+	if recordType == "BILL" && billNumber == "" {
+		billNumber = generateNextBillNumber(db.DB, expenseTime)
 	}
 	var dueDatePtr *time.Time
 	if input.DueDate != nil && strings.TrimSpace(*input.DueDate) != "" {
@@ -267,7 +315,7 @@ func CreateExpense(c fiber.Ctx) error {
 
 	amtPaid := input.Amount.Abs()
 	var balDue models.Money
-	if paymentStatus == "UNPAID" {
+	if paymentStatus == "UNPAID" || paymentStatus == "PARTIALLY_PAID" {
 		amtPaid = models.Money{Cents: 0}
 		balDue = input.Amount.Abs()
 	}
@@ -294,6 +342,9 @@ func CreateExpense(c fiber.Ctx) error {
 		AmountPaid:       amtPaid,
 		BalanceDue:       balDue,
 		PaymentStatus:    paymentStatus,
+		RecordType:       recordType,
+		BillNumber:       billNumber,
+		ReferenceNumber:  strings.TrimSpace(input.ReferenceNumber),
 		DueDate:          dueDatePtr,
 		PaymentAccountID: input.PaymentAccountID,
 		CurrencyCode:     currCode,
@@ -304,6 +355,7 @@ func CreateExpense(c fiber.Ctx) error {
 		Notes:            input.Notes,
 		IsManual:         true,
 		AllocationStatus: initialAllocation,
+		LedgerStatus:     ledgerStatus,
 		ReviewStatus:     "APPROVED",
 	}
 
@@ -514,6 +566,10 @@ func UpdateExpense(c fiber.Ctx) error {
 		TipAmount        *models.Money          `json:"tipAmount"`
 		DiscountAmount   *models.Money          `json:"discountAmount"`
 		PaymentStatus    *string                `json:"paymentStatus"`
+		RecordType       *string                `json:"recordType"`
+		BillNumber       *string                `json:"billNumber"`
+		ReferenceNumber  *string                `json:"referenceNumber"`
+		LedgerStatus     *string                `json:"ledgerStatus"`
 		DueDate          *string                `json:"dueDate"`
 		PaymentAccountID *uint                  `json:"paymentAccountId"`
 		CurrencyCode     *string                `json:"currencyCode"`
@@ -567,6 +623,62 @@ func UpdateExpense(c fiber.Ctx) error {
 		if ps == "PAID" || ps == "UNPAID" || ps == "PARTIALLY_PAID" {
 			updates["payment_status"] = ps
 			expense.PaymentStatus = ps
+		}
+	}
+	if input.RecordType != nil {
+		rt := strings.ToUpper(strings.TrimSpace(*input.RecordType))
+		if rt == "BILL" || rt == "EXPENSE" {
+			updates["record_type"] = rt
+			expense.RecordType = rt
+		}
+	}
+	if input.BillNumber != nil {
+		bn := strings.TrimSpace(*input.BillNumber)
+		updates["bill_number"] = bn
+		expense.BillNumber = bn
+	}
+	if input.ReferenceNumber != nil {
+		rn := strings.TrimSpace(*input.ReferenceNumber)
+		updates["reference_number"] = rn
+		expense.ReferenceNumber = rn
+	}
+	if input.LedgerStatus != nil {
+		ls := strings.ToUpper(strings.TrimSpace(*input.LedgerStatus))
+		if ls == "DRAFT" || ls == "POSTED" {
+			updates["ledger_status"] = ls
+			expense.LedgerStatus = ls
+		}
+	}
+	if expense.RecordType == "" && (expense.PaymentStatus == "UNPAID" || expense.PaymentStatus == "PARTIALLY_PAID") {
+		updates["record_type"] = "BILL"
+		expense.RecordType = "BILL"
+	}
+	if expense.RecordType == "BILL" && strings.TrimSpace(expense.BillNumber) == "" {
+		bn := generateNextBillNumber(db.DB, expense.Timestamp)
+		updates["bill_number"] = bn
+		expense.BillNumber = bn
+	}
+	if input.PaymentStatus != nil || input.Amount != nil {
+		totalAbs := expense.Amount.Abs().Cents
+		switch expense.PaymentStatus {
+		case "PAID":
+			updates["amount_paid"] = models.NewMoneyFromCents(totalAbs)
+			updates["balance_due"] = models.NewMoneyFromCents(0)
+			expense.AmountPaid = models.NewMoneyFromCents(totalAbs)
+			expense.BalanceDue = models.NewMoneyFromCents(0)
+		case "UNPAID", "PARTIALLY_PAID":
+			paidCents := expense.AmountPaid.Abs().Cents
+			if expense.PaymentStatus == "UNPAID" && input.PaymentStatus != nil {
+				paidCents = 0
+				updates["amount_paid"] = models.NewMoneyFromCents(0)
+				expense.AmountPaid = models.NewMoneyFromCents(0)
+			}
+			balCents := totalAbs - paidCents
+			if balCents < 0 {
+				balCents = 0
+			}
+			updates["balance_due"] = models.NewMoneyFromCents(balCents)
+			expense.BalanceDue = models.NewMoneyFromCents(balCents)
 		}
 	}
 	if _, hasDueDate := raw["dueDate"]; hasDueDate {
