@@ -2025,24 +2025,15 @@ func BuildARAgingData(invoices []models.Invoice, asOf time.Time, creditSales mod
 // Optional query parameters:
 //   - asOfDate:  reference date (YYYY-MM-DD), defaults to today
 //   - salesDays: trailing credit-sales window in days for DSO (1-3650, default 90)
-func GetARAgingReport(c fiber.Ctx) error {
-	asOfStr := c.Query("asOfDate")
+func buildARAgingDataForDate(asOfStr string, salesDays int, basis string) (ARAgingReportData, error) {
 	asOf := time.Now()
 	if asOfStr != "" {
 		if t, err := parseDateFlexible(asOfStr); err == nil {
 			asOf = t
 		}
 	}
-
-	salesDays := 90
-	if sd := c.Query("salesDays"); sd != "" {
-		if n, err := strconv.Atoi(sd); err == nil && n >= 1 && n <= 3650 {
-			salesDays = n
-		}
-	}
-
-	if db.DB == nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not available"})
+	if salesDays < 1 || salesDays > 3650 {
+		salesDays = 90
 	}
 
 	asOfDayStr := truncateToDay(asOf).Format("2006-01-02")
@@ -2051,18 +2042,16 @@ func GetARAgingReport(c fiber.Ctx) error {
 	openQ := db.DB.Where("deleted_at IS NULL AND COALESCE(review_status, '') NOT IN ('IGNORED', 'DELETED', 'PENDING') AND status IN ('SENT', 'OVERDUE', 'PARTIALLY_PAID')")
 	openQ = ApplyDateRange(openQ, "issue_date", "", asOfDayStr)
 	if err := openQ.Order("due_date ASC, id ASC").Find(&invoices).Error; err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch invoices for aging report"})
+		return ARAgingReportData{}, fmt.Errorf("failed to fetch invoices for aging report: %w", err)
 	}
 
-	// Credit sales in the trailing window (DSO denominator): face value of all
-	// issued (non-VOID, non-DRAFT) invoices between asOf-salesDays+1 and asOf (inclusive).
 	windowStart := truncateToDay(asOf).AddDate(0, 0, -(salesDays - 1))
 	creditQ := db.DB.Model(&models.Invoice{}).
 		Where("deleted_at IS NULL AND COALESCE(review_status, '') NOT IN ('IGNORED', 'DELETED', 'PENDING') AND status NOT IN ('VOID', 'DRAFT')")
 	creditQ = ApplyDateRange(creditQ, "issue_date", windowStart.Format("2006-01-02"), asOfDayStr)
 	var creditInvoices []models.Invoice
 	if err := creditQ.Find(&creditInvoices).Error; err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch credit sales for aging report"})
+		return ARAgingReportData{}, fmt.Errorf("failed to fetch credit sales for aging report: %w", err)
 	}
 	creditCents := int64(0)
 	for i := range creditInvoices {
@@ -2071,8 +2060,24 @@ func GetARAgingReport(c fiber.Ctx) error {
 	creditSales := models.Money{Cents: creditCents}
 
 	report := BuildARAgingData(invoices, asOf, creditSales, salesDays)
-	report.Basis = resolveAccountingBasis(c)
+	report.Basis = basis
+	return report, nil
+}
 
+func GetARAgingReport(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not available"})
+	}
+	salesDays := 90
+	if sd := c.Query("salesDays"); sd != "" {
+		if n, err := strconv.Atoi(sd); err == nil && n >= 1 && n <= 3650 {
+			salesDays = n
+		}
+	}
+	report, err := buildARAgingDataForDate(c.Query("asOfDate"), salesDays, resolveAccountingBasis(c))
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status": "success",
 		"report": report,
@@ -2643,12 +2648,18 @@ type APAgingBucket struct {
 	Expenses    []APAgingExpenseItem `json:"expenses"`
 }
 
-// GetAPAgingReport compiles Accounts Payable aging across Current / 1-30 / 31-60 / 61-90 / 90+ buckets.
-func GetAPAgingReport(c fiber.Ctx) error {
-	if db.DB == nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not available"})
-	}
-	asOfStr := c.Query("asOfDate")
+// APAgingReportData holds the full A/P Aging snapshot as of a given date.
+type APAgingReportData struct {
+	AsOfDate      string          `json:"asOfDate"`
+	Basis         string          `json:"basis"`
+	TotalPayables models.Money    `json:"totalPayables"`
+	TotalCurrent  models.Money    `json:"totalCurrent"`
+	TotalOverdue  models.Money    `json:"totalOverdue"`
+	BillCount     int             `json:"billCount"`
+	Buckets       []APAgingBucket `json:"buckets"`
+}
+
+func buildAPAgingDataForDate(asOfStr, basis string) (APAgingReportData, error) {
 	asOf := time.Now()
 	if asOfStr != "" {
 		if t, err := parseDateFlexible(asOfStr); err == nil {
@@ -2663,7 +2674,7 @@ func GetAPAgingReport(c fiber.Ctx) error {
 		Where(inBooksClause)
 	apQ = ApplyDateRange(apQ, "timestamp", "", asOfDayStr)
 	if err := apQ.Order("due_date ASC, timestamp ASC").Find(&bills).Error; err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch A/P bills"})
+		return APAgingReportData{}, fmt.Errorf("failed to fetch A/P bills: %w", err)
 	}
 
 	currentB := APAgingBucket{BucketName: "Current (Not Due)", Expenses: []APAgingExpenseItem{}}
@@ -2728,19 +2739,29 @@ func GetAPAgingReport(c fiber.Ctx) error {
 		}
 	}
 
-	basis := resolveAccountingBasis(c)
+	return APAgingReportData{
+		AsOfDate:      asOfDayStr,
+		Basis:         basis,
+		TotalPayables: totalPayables,
+		TotalCurrent:  totalCurrent,
+		TotalOverdue:  totalOverdue,
+		BillCount:     len(bills),
+		Buckets:       []APAgingBucket{currentB, b1_30, b31_60, b61_90, b90plus},
+	}, nil
+}
 
+// GetAPAgingReport compiles Accounts Payable aging across Current / 1-30 / 31-60 / 61-90 / 90+ buckets.
+func GetAPAgingReport(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not available"})
+	}
+	report, err := buildAPAgingDataForDate(c.Query("asOfDate"), resolveAccountingBasis(c))
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch A/P bills"})
+	}
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status": "success",
-		"report": fiber.Map{
-			"asOfDate":      asOf.Format("2006-01-02"),
-			"basis":         basis,
-			"totalPayables": totalPayables,
-			"totalCurrent":  totalCurrent,
-			"totalOverdue":  totalOverdue,
-			"billCount":     len(bills),
-			"buckets":       []APAgingBucket{currentB, b1_30, b31_60, b61_90, b90plus},
-		},
+		"report": report,
 	})
 }
 
@@ -2856,14 +2877,25 @@ type salesTaxJurisdictionRow struct {
 	TaxCollected models.Money `json:"taxCollected"`
 }
 
-// GetSalesTaxLiabilityReport compiles jurisdiction-level sales tax liability for ACCRUAL or CASH basis.
-func GetSalesTaxLiabilityReport(c fiber.Ctx) error {
+// SalesTaxLiabilityReportData holds jurisdiction-level sales tax liability totals.
+type SalesTaxLiabilityReportData struct {
+	StartDate         string                    `json:"startDate"`
+	EndDate           string                    `json:"endDate"`
+	Basis             string                    `json:"basis"`
+	TotalTaxableSales models.Money              `json:"totalTaxableSales"`
+	TotalExemptSales  models.Money              `json:"totalExemptSales"`
+	TotalTaxCollected models.Money              `json:"totalTaxCollected"`
+	Jurisdictions     []salesTaxJurisdictionRow `json:"jurisdictions"`
+}
+
+func buildSalesTaxLiabilityForRange(startStr, endStr, basis string) (SalesTaxLiabilityReportData, error) {
 	if db.DB == nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+		return SalesTaxLiabilityReportData{}, fmt.Errorf("database not initialized")
 	}
-	basis := resolveAccountingBasis(c)
-	startStr := strings.TrimSpace(c.Query("startDate"))
-	endStr := strings.TrimSpace(c.Query("endDate"))
+	normBasis := "ACCRUAL"
+	if strings.EqualFold(strings.TrimSpace(basis), "CASH") {
+		normBasis = "CASH"
+	}
 
 	var startTime, endTime *time.Time
 	if startStr != "" {
@@ -2897,7 +2929,7 @@ func GetSalesTaxLiabilityReport(c fiber.Ctx) error {
 		Where("deleted_at IS NULL AND status NOT IN ('DRAFT', 'VOID') AND COALESCE(review_status, 'APPROVED') NOT IN ('IGNORED', 'DELETED', 'PENDING')").
 		Order("issue_date ASC, id ASC").
 		Find(&invoices).Error; err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to query invoices for sales tax report"})
+		return SalesTaxLiabilityReportData{}, fmt.Errorf("failed to query invoices for sales tax report: %w", err)
 	}
 
 	type accKey struct {
@@ -2942,10 +2974,9 @@ func GetSalesTaxLiabilityReport(c fiber.Ctx) error {
 			continue
 		}
 
-		// Determine cash/accrual weighting factor
 		weightNum := totalCents
 		weightDen := totalCents
-		if basis == "CASH" {
+		if normBasis == "CASH" {
 			var paidInRange int64
 			for _, p := range inv.Payments {
 				if inDateRange(p.PaidDate) {
@@ -3025,7 +3056,6 @@ func GetSalesTaxLiabilityReport(c fiber.Ctx) error {
 			continue
 		}
 
-		// Legacy header-level flat TaxRate fallback
 		subCents := inv.Subtotal.Abs().Cents
 		if subCents == 0 && totalCents >= inv.TaxAmount.Abs().Cents {
 			subCents = totalCents - inv.TaxAmount.Abs().Cents
@@ -3070,16 +3100,33 @@ func GetSalesTaxLiabilityReport(c fiber.Ctx) error {
 		return rows[i].RatePercent < rows[j].RatePercent
 	})
 
+	return SalesTaxLiabilityReportData{
+		StartDate:         startStr,
+		EndDate:           endStr,
+		Basis:             normBasis,
+		TotalTaxableSales: models.NewMoneyFromCents(totalTaxableCents),
+		TotalExemptSales:  models.NewMoneyFromCents(totalExemptCents),
+		TotalTaxCollected: models.NewMoneyFromCents(totalTaxCollectedCents),
+		Jurisdictions:     rows,
+	}, nil
+}
+
+// GetSalesTaxLiabilityReport compiles jurisdiction-level sales tax liability for ACCRUAL or CASH basis.
+func GetSalesTaxLiabilityReport(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	basis := resolveAccountingBasis(c)
+	startStr := strings.TrimSpace(c.Query("startDate"))
+	endStr := strings.TrimSpace(c.Query("endDate"))
+
+	report, err := buildSalesTaxLiabilityForRange(startStr, endStr, basis)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to query invoices for sales tax report"})
+	}
+
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status": "success",
-		"report": fiber.Map{
-			"startDate":         startStr,
-			"endDate":           endStr,
-			"basis":             basis,
-			"totalTaxableSales": models.NewMoneyFromCents(totalTaxableCents),
-			"totalExemptSales":  models.NewMoneyFromCents(totalExemptCents),
-			"totalTaxCollected": models.NewMoneyFromCents(totalTaxCollectedCents),
-			"jurisdictions":     rows,
-		},
+		"report": report,
 	})
 }

@@ -1927,3 +1927,52 @@ export async function commitImport(
     { timeoutMs: UPLOAD_TIMEOUT_MS }
   );
 }
+
+// ---------------------------------------------------------
+// Phase C4: XLSX Report & Sub-Ledger Schedule Downloads
+// ---------------------------------------------------------
+
+export function getReportXLSXDownloadUrl(
+  reportKey: string,
+  params?: {
+    startDate?: string;
+    endDate?: string;
+    asOf?: string;
+    basis?: "ACCRUAL" | "CASH";
+    year?: number;
+  }
+): string {
+  const query = new URLSearchParams({ format: "xlsx" });
+  if (params?.startDate) query.append("startDate", params.startDate);
+  if (params?.endDate) query.append("endDate", params.endDate);
+  if (params?.asOf) query.append("asOf", params.asOf);
+  if (params?.basis) query.append("basis", params.basis);
+  if (params?.year) query.append("year", String(params.year));
+  return buildUrl(`/reports/${reportKey}/export`, query);
+}
+
+export function downloadReportXLSX(
+  reportKey: string,
+  params?: {
+    startDate?: string;
+    endDate?: string;
+    asOf?: string;
+    basis?: "ACCRUAL" | "CASH";
+    year?: number;
+  }
+): void {
+  const url = getReportXLSXDownloadUrl(reportKey, params);
+  window.open(url, "_blank");
+}
+
+export function downloadFixedAssetsExport(format: "csv" | "xlsx"): void {
+  const url = buildUrl("/fixed-assets/export", new URLSearchParams({ format }));
+  window.open(url, "_blank");
+}
+
+export function downloadLoansExport(format: "csv" | "xlsx", loanId?: number): void {
+  const q = new URLSearchParams({ format });
+  if (loanId) q.append("loanId", String(loanId));
+  const url = buildUrl("/loans/export", q);
+  window.open(url, "_blank");
+}

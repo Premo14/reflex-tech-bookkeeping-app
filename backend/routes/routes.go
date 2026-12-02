@@ -98,6 +98,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/accruals/lines/:lineId/reverse", controllers.ReverseAccrualLineHandler)
 
 	api.Get("/fixed-assets", controllers.GetFixedAssets)
+	api.Get("/fixed-assets/export", controllers.ExportFixedAssetRegister)
 	api.Post("/fixed-assets", controllers.CreateFixedAsset)
 	api.Patch("/fixed-assets/:id", controllers.UpdateFixedAsset)
 	api.Delete("/fixed-assets/:id", controllers.DeleteFixedAsset)
@@ -106,6 +107,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/fixed-assets/:id/dispose", controllers.DisposeFixedAssetHandler)
 
 	api.Get("/loans", controllers.GetLoans)
+	api.Get("/loans/export", controllers.ExportLoansSchedule)
 	api.Post("/loans", controllers.CreateLoan)
 	api.Patch("/loans/:id", controllers.UpdateLoan)
 	api.Post("/loans/:id/payoff", controllers.PayoffLoanHandler)
@@ -234,6 +236,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Get("/reports/general-ledger", controllers.GetGeneralLedgerReport)
 	api.Get("/reports/tie-out-health", controllers.GetTieOutDiagnostics)
 	api.Get("/reports/drilldown", controllers.GetReportDrilldown)
+	api.Get("/reports/:reportKey/export", controllers.ExportReportXLSX)
 
 	// System Snapshot & Full JSON Backup
 	api.Get("/system/backup/export", controllers.ExportSystemBackupJSON)

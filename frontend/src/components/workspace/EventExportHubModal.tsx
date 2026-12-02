@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  downloadFixedAssetsExport,
+  downloadLoansExport,
+  downloadReportXLSX,
   getAPAgingReport,
   getARAgingReport,
   getActivityAuditLogsExportUrl,
@@ -266,6 +269,7 @@ function EventExportHubBody({
     title: string;
     description: string;
     reportTab: ReportTab;
+    xlsxKey: string;
     action: () => Promise<void> | void;
     jsonData: () => Promise<unknown>;
     jsonName: string;
@@ -275,6 +279,7 @@ function EventExportHubBody({
       title: "Profit & Loss Statement",
       description: "Operating revenue, categorized expenses & net margin",
       reportTab: "pl",
+      xlsxKey: "pl",
       action: async () => {
         const report = await getProfitLoss(expStart, expEnd, expBasis);
         exportProfitLossCSV(report, expBasis);
@@ -287,6 +292,7 @@ function EventExportHubBody({
       title: "Balance Sheet",
       description: "Assets, Liabilities & Equity snapshot as of end date",
       reportTab: "balance_sheet",
+      xlsxKey: "balance-sheet",
       action: handleExportBalanceSheetCSV,
       jsonData: () => getBalanceSheet({ asOfDate: expEnd || todayIso, basis: expBasis }),
       jsonName: `Balance_Sheet_${expEnd || todayIso}.json`,
@@ -296,6 +302,7 @@ function EventExportHubBody({
       title: "Cash Flow Summary",
       description: "Monthly cash inflows, outflows, net liquidity & savings rate",
       reportTab: "cash_flow",
+      xlsxKey: "cash-flow",
       action: async () => {
         const report = await getCashFlowReport({ startDate: expStart, endDate: expEnd, basis: expBasis });
         exportCashFlowCSV(report, expBasis);
@@ -308,6 +315,7 @@ function EventExportHubBody({
       title: "Vendor Spend & 1099-NEC Analytics",
       description: "Payee ranking, concentration & $600 1099 contractor tracker",
       reportTab: "vendor_spend",
+      xlsxKey: "vendor-spend",
       action: async () => {
         const report = await getVendorSpendReport({ startDate: expStart, endDate: expEnd });
         exportVendorSpendCSV(report, expBasis);
@@ -320,6 +328,7 @@ function EventExportHubBody({
       title: "Accounts Receivable (A/R) Aging",
       description: "Open client invoices across 30/60/90+ day buckets & DSO",
       reportTab: "ar_aging",
+      xlsxKey: "ar-aging",
       action: async () => {
         const report = await getARAgingReport({ asOfDate: expEnd || todayIso, basis: expBasis });
         exportARAgingCSV(report, expBasis);
@@ -332,6 +341,7 @@ function EventExportHubBody({
       title: "Accounts Payable (A/P) Aging",
       description: "Unpaid vendor bills by aging bucket",
       reportTab: "ap_aging",
+      xlsxKey: "ap-aging",
       action: handleExportAPAgingCSV,
       jsonData: () => getAPAgingReport({ asOfDate: expEnd || todayIso, basis: expBasis }),
       jsonName: `AP_Aging_${expEnd || todayIso}.json`,
@@ -341,6 +351,7 @@ function EventExportHubBody({
       title: "GAAP Trial Balance",
       description: "Verified balanced General Ledger debits & credits",
       reportTab: "trial_balance",
+      xlsxKey: "trial-balance",
       action: () => {
         triggerUrlDownload(getTrialBalanceExportUrl({ startDate: expStart, endDate: expEnd, basis: expBasis }), true);
       },
@@ -352,6 +363,7 @@ function EventExportHubBody({
       title: "General Ledger Journal Tape",
       description: "Chronological double-entry journal postings",
       reportTab: "general_ledger",
+      xlsxKey: "general-ledger",
       action: handleExportGeneralLedgerCSV,
       jsonData: () =>
         getGeneralLedgerReport({
@@ -528,6 +540,24 @@ function EventExportHubBody({
                   >
                     {busyId === row.id ? <LoadingSpinner size="xs" /> : doneId === row.id ? "✓ Saved" : "↓ CSV"}
                   </button>
+                  <button
+                    type="button"
+                    disabled={busyId !== null}
+                    onClick={() =>
+                      void runExport(`${row.id}_xlsx`, `${row.title} (XLSX)`, () => {
+                        downloadReportXLSX(row.xlsxKey, {
+                          startDate: expStart || undefined,
+                          endDate: expEnd || undefined,
+                          asOf: expEnd || todayIso,
+                          basis: expBasis,
+                          year: taxYear,
+                        });
+                      })
+                    }
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 transition-colors cursor-pointer"
+                  >
+                    ↓ XLSX
+                  </button>
                 </div>
               </div>
             ))}
@@ -680,6 +710,71 @@ function EventExportHubBody({
                   className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold bg-white/5 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer"
                 >
                   {busyId === "tax_summary" ? <LoadingSpinner size="xs" /> : "↓ CSV"}
+                </button>
+              </div>
+            </div>
+            <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.025]">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-white">Fixed Asset Register &amp; Form 4562 Basis</div>
+                <div className="text-[11px] text-zinc-400">
+                  Capitalized assets, Book/Tax accumulated depreciation, NBV &amp; disposals
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runExport("fa_csv", "Fixed Asset Register (CSV)", () => {
+                      downloadFixedAssetsExport("csv");
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold bg-white/5 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer"
+                >
+                  ↓ CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runExport("fa_xlsx", "Fixed Asset Register (XLSX)", () => {
+                      downloadFixedAssetsExport("xlsx");
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  ↓ XLSX
+                </button>
+              </div>
+            </div>
+
+            <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white/[0.025]">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-white">Loan Schedules &amp; Balance Roll-Forward</div>
+                <div className="text-[11px] text-zinc-400">
+                  Loan principal roll-forward and line-by-line P&amp;I amortization tables
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runExport("loans_csv", "Loan Schedules (CSV)", () => {
+                      downloadLoansExport("csv");
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold bg-white/5 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer"
+                >
+                  ↓ CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runExport("loans_xlsx", "Loan Schedules (XLSX)", () => {
+                      downloadLoansExport("xlsx");
+                    })
+                  }
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 cursor-pointer"
+                >
+                  ↓ XLSX
                 </button>
               </div>
             </div>

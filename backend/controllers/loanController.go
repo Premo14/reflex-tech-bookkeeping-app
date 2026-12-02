@@ -1,6 +1,8 @@
 package controllers
 
 import (
+	"bytes"
+	"encoding/csv"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -295,4 +297,151 @@ func ReverseLoanPaymentHandler(c fiber.Ctx) error {
 	events.Broadcast("SUMMARY_UPDATED", nil)
 	events.Broadcast("TRANSACTIONS_UPDATED", nil)
 	return c.JSON(fiber.Map{"status": "success", "line": line})
+}
+
+func buildLoanExportTables(loans []models.LoanAccount) (
+	rollHeaders []string, rollRows [][]interface{},
+	schedHeaders []string, schedRows [][]interface{},
+) {
+	rollHeaders = []string{
+		"Loan #", "Name", "Lender", "Original Principal", "Principal Paid",
+		"Interest Paid", "Remaining Principal", "Rate (%)", "Term (Mo)",
+		"Monthly Payment", "Status",
+	}
+	schedHeaders = []string{
+		"Loan #", "Payment #", "Due Date", "Beginning Balance", "Payment",
+		"Principal", "Interest", "Ending Balance", "Status", "Paid Date",
+	}
+	for _, loan := range loans {
+		var principalPaidCents, interestPaidCents int64
+		for _, ln := range loan.ScheduleLines {
+			if strings.EqualFold(ln.Status, "PAID") {
+				principalPaidCents += ln.PrincipalAmount.Cents
+				interestPaidCents += ln.InterestAmount.Cents
+			}
+			paidStr := ""
+			if ln.PaidDate != nil {
+				paidStr = ln.PaidDate.Format("2006-01-02")
+			}
+			schedRows = append(schedRows, []interface{}{
+				loan.LoanNumber,
+				ln.PaymentNumber,
+				ln.DueDate.Format("2006-01-02"),
+				ln.BeginningBalance.Dollars(),
+				ln.PaymentAmount.Dollars(),
+				ln.PrincipalAmount.Dollars(),
+				ln.InterestAmount.Dollars(),
+				ln.EndingBalance.Dollars(),
+				ln.Status,
+				paidStr,
+			})
+		}
+		if principalPaidCents == 0 && loan.OriginalPrincipal.Cents > loan.RemainingPrincipal.Cents {
+			principalPaidCents = loan.OriginalPrincipal.Cents - loan.RemainingPrincipal.Cents
+		}
+		rollRows = append(rollRows, []interface{}{
+			loan.LoanNumber,
+			loan.Name,
+			loan.LenderName,
+			loan.OriginalPrincipal.Dollars(),
+			models.Money{Cents: principalPaidCents}.Dollars(),
+			models.Money{Cents: interestPaidCents}.Dollars(),
+			loan.RemainingPrincipal.Dollars(),
+			float64(loan.AnnualInterestRateBps) / 100.0,
+			loan.TermMonths,
+			loan.MonthlyPayment.Dollars(),
+			loan.Status,
+		})
+	}
+	return rollHeaders, rollRows, schedHeaders, schedRows
+}
+
+// ExportLoansSchedule exports Loan Roll-Forward & Amortization Schedule in CSV or XLSX format.
+func ExportLoansSchedule(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "database not initialized"})
+	}
+	q := db.DB.Preload("ScheduleLines", func(tx *gorm.DB) *gorm.DB {
+		return tx.Order("payment_number ASC")
+	}).Order("start_date ASC, id ASC")
+	if loanIDStr := strings.TrimSpace(c.Query("loanId")); loanIDStr != "" {
+		if id, err := strconv.Atoi(loanIDStr); err == nil && id > 0 {
+			q = q.Where("id = ?", id)
+		} else {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid loanId"})
+		}
+	}
+	var loans []models.LoanAccount
+	if err := q.Find(&loans).Error; err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	rollHeaders, rollRows, schedHeaders, schedRows := buildLoanExportTables(loans)
+	dateStamp := time.Now().UTC().Format("2006-01-02")
+	format := strings.ToLower(strings.TrimSpace(c.Query("format", "csv")))
+
+	if format == "xlsx" {
+		raw, err := utils.BuildWorkbookBytes([]utils.XLSXSheetSpec{
+			{
+				Name:         "Loan Roll-Forward",
+				Headers:      rollHeaders,
+				Rows:         rollRows,
+				CurrencyCols: []int{3, 4, 5, 6, 9},
+			},
+			{
+				Name:         "Amortization Schedule",
+				Headers:      schedHeaders,
+				Rows:         schedRows,
+				CurrencyCols: []int{3, 4, 5, 6, 7},
+			},
+		})
+		if err != nil {
+			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="Loan_Schedule_%s.xlsx"`, dateStamp))
+		return c.Send(raw)
+	}
+
+	buf := new(bytes.Buffer)
+	buf.WriteString("\xEF\xBB\xBF")
+	w := csv.NewWriter(buf)
+	_ = w.Write([]string{"LOAN BALANCE ROLL-FORWARD"})
+	_ = w.Write(rollHeaders)
+	for _, r := range rollRows {
+		_ = w.Write([]string{
+			sanitizeCSVCell(fmt.Sprint(r[0])),
+			sanitizeCSVCell(fmt.Sprint(r[1])),
+			sanitizeCSVCell(fmt.Sprint(r[2])),
+			fmt.Sprintf("%.2f", r[3].(float64)),
+			fmt.Sprintf("%.2f", r[4].(float64)),
+			fmt.Sprintf("%.2f", r[5].(float64)),
+			fmt.Sprintf("%.2f", r[6].(float64)),
+			fmt.Sprintf("%.2f", r[7].(float64)),
+			fmt.Sprint(r[8]),
+			fmt.Sprintf("%.2f", r[9].(float64)),
+			sanitizeCSVCell(fmt.Sprint(r[10])),
+		})
+	}
+	_ = w.Write([]string{})
+	_ = w.Write([]string{"AMORTIZATION SCHEDULE"})
+	_ = w.Write(schedHeaders)
+	for _, r := range schedRows {
+		_ = w.Write([]string{
+			sanitizeCSVCell(fmt.Sprint(r[0])),
+			fmt.Sprint(r[1]),
+			fmt.Sprint(r[2]),
+			fmt.Sprintf("%.2f", r[3].(float64)),
+			fmt.Sprintf("%.2f", r[4].(float64)),
+			fmt.Sprintf("%.2f", r[5].(float64)),
+			fmt.Sprintf("%.2f", r[6].(float64)),
+			fmt.Sprintf("%.2f", r[7].(float64)),
+			sanitizeCSVCell(fmt.Sprint(r[8])),
+			fmt.Sprint(r[9]),
+		})
+	}
+	w.Flush()
+	c.Set("Content-Type", "text/csv; charset=utf-8")
+	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="Loan_Schedule_%s.csv"`, dateStamp))
+	return c.Send(buf.Bytes())
 }

@@ -1,8 +1,11 @@
 package controllers
 
 import (
+	"bytes"
+	"encoding/csv"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -434,4 +437,104 @@ func DeleteFixedAsset(c fiber.Ctx) error {
 	}
 	events.Broadcast("SUMMARY_UPDATED", nil)
 	return c.JSON(fiber.Map{"status": "success", "message": "Fixed asset deleted"})
+}
+
+// ExportFixedAssetRegister exports the Fixed Asset Register in CSV (default) or XLSX format.
+func ExportFixedAssetRegister(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "database not initialized"})
+	}
+	var assets []models.FixedAsset
+	if err := db.DB.Order("asset_code ASC, placed_in_service_date ASC, id ASC").Find(&assets).Error; err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	headers := []string{
+		"Asset Code", "Name", "Class", "Purchase Date", "Placed In Service",
+		"Cost Basis", "Salvage Value", "Book Method", "Useful Life (Mo)",
+		"Accum Book Depr", "Net Book Value", "Tax Method", "Section 179",
+		"Bonus %", "Accum Tax Depr", "Status", "Disposal Date", "Disposal Proceeds",
+	}
+
+	dateStamp := time.Now().UTC().Format("2006-01-02")
+	format := strings.ToLower(strings.TrimSpace(c.Query("format", "csv")))
+
+	if format == "xlsx" {
+		xlsxRows := make([][]interface{}, 0, len(assets))
+		for _, fa := range assets {
+			nbv := fa.CostBasis.Sub(fa.AccumulatedBookDepr)
+			dispDate := ""
+			if fa.DisposalDate != nil {
+				dispDate = fa.DisposalDate.Format("2006-01-02")
+			}
+			xlsxRows = append(xlsxRows, []interface{}{
+				fa.AssetCode,
+				fa.Name,
+				fa.AssetClass,
+				fa.PurchaseDate.Format("2006-01-02"),
+				fa.PlacedInServiceDate.Format("2006-01-02"),
+				fa.CostBasis.Dollars(),
+				fa.SalvageValue.Dollars(),
+				fa.BookMethod,
+				fa.BookUsefulLifeMonths,
+				fa.AccumulatedBookDepr.Dollars(),
+				nbv.Dollars(),
+				fa.TaxMethod,
+				fa.Section179Amount.Dollars(),
+				fa.BonusDeprPct,
+				fa.AccumulatedTaxDepr.Dollars(),
+				fa.Status,
+				dispDate,
+				fa.DisposalProceeds.Dollars(),
+			})
+		}
+		raw, err := utils.BuildWorkbookBytes([]utils.XLSXSheetSpec{{
+			Name:         "Fixed Asset Register",
+			Headers:      headers,
+			Rows:         xlsxRows,
+			CurrencyCols: []int{5, 6, 9, 10, 12, 14, 17},
+		}})
+		if err != nil {
+			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="Fixed_Asset_Register_%s.xlsx"`, dateStamp))
+		return c.Send(raw)
+	}
+
+	buf := new(bytes.Buffer)
+	buf.WriteString("\xEF\xBB\xBF")
+	w := csv.NewWriter(buf)
+	_ = w.Write(headers)
+	for _, fa := range assets {
+		nbv := fa.CostBasis.Sub(fa.AccumulatedBookDepr)
+		dispDate := ""
+		if fa.DisposalDate != nil {
+			dispDate = fa.DisposalDate.Format("2006-01-02")
+		}
+		_ = w.Write([]string{
+			sanitizeCSVCell(fa.AssetCode),
+			sanitizeCSVCell(fa.Name),
+			sanitizeCSVCell(fa.AssetClass),
+			fa.PurchaseDate.Format("2006-01-02"),
+			fa.PlacedInServiceDate.Format("2006-01-02"),
+			fmt.Sprintf("%.2f", fa.CostBasis.Dollars()),
+			fmt.Sprintf("%.2f", fa.SalvageValue.Dollars()),
+			sanitizeCSVCell(fa.BookMethod),
+			strconv.Itoa(fa.BookUsefulLifeMonths),
+			fmt.Sprintf("%.2f", fa.AccumulatedBookDepr.Dollars()),
+			fmt.Sprintf("%.2f", nbv.Dollars()),
+			sanitizeCSVCell(fa.TaxMethod),
+			fmt.Sprintf("%.2f", fa.Section179Amount.Dollars()),
+			fmt.Sprintf("%.2f", fa.BonusDeprPct),
+			fmt.Sprintf("%.2f", fa.AccumulatedTaxDepr.Dollars()),
+			sanitizeCSVCell(fa.Status),
+			dispDate,
+			fmt.Sprintf("%.2f", fa.DisposalProceeds.Dollars()),
+		})
+	}
+	w.Flush()
+	c.Set("Content-Type", "text/csv; charset=utf-8")
+	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="Fixed_Asset_Register_%s.csv"`, dateStamp))
+	return c.Send(buf.Bytes())
 }

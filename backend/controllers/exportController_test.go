@@ -20,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/xuri/excelize/v2"
 )
 
 func setupExportRoutes(app *fiber.App) {
@@ -577,4 +579,200 @@ func TestRestoreSystemBackupJSON_InvalidFormat(t *testing.T) {
 	if resp.StatusCode != fiber.StatusBadRequest {
 		t.Errorf("Expected status 400 Bad Request for invalid format, got %d", resp.StatusCode)
 	}
+}
+
+func TestExports_FixedAssets_Loans_ReportsXLSX_AndExpandedTaxPack(t *testing.T) {
+	database := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	db.InitSchemaAndSeed(database)
+
+	var equipAcc, accumDeprAcc, deprExpAcc, loanLiabAcc, intExpAcc, chkAcc, revAcc models.ChartAccount
+	if err := database.Where("code = ?", "1300").First(&equipAcc).Error; err != nil {
+		t.Fatalf("missing 1300: %v", err)
+	}
+	if err := database.Where("code = ?", "1350").First(&accumDeprAcc).Error; err != nil {
+		t.Fatalf("missing 1350: %v", err)
+	}
+	if err := database.Where("code = ?", "5750").First(&deprExpAcc).Error; err != nil {
+		database.Where("type = ?", "EXPENSE").First(&deprExpAcc)
+	}
+	if err := database.Where("code = ?", "2510").First(&loanLiabAcc).Error; err != nil {
+		database.Where("type = ?", "LIABILITY").First(&loanLiabAcc)
+	}
+	if err := database.Where("code = ?", "5710").First(&intExpAcc).Error; err != nil {
+		intExpAcc = deprExpAcc
+	}
+	if err := database.Where("code = ?", "1010").First(&chkAcc).Error; err != nil {
+		t.Fatalf("missing 1010: %v", err)
+	}
+	if err := database.Where("code = ?", "4010").First(&revAcc).Error; err != nil {
+		t.Fatalf("missing 4010: %v", err)
+	}
+
+	d := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	fa := models.FixedAsset{
+		AssetCode:            "FA-EXP-1",
+		Name:                 "CNC Milling Unit",
+		AssetClass:           "EQUIPMENT",
+		PurchaseDate:         d,
+		PlacedInServiceDate:  d,
+		CostBasis:            models.NewMoney(12000),
+		SalvageValue:         models.NewMoney(1000),
+		BookMethod:           "STRAIGHT_LINE",
+		BookUsefulLifeMonths: 60,
+		TaxMethod:            "MACRS_5YR",
+		AssetAccountID:       equipAcc.ID,
+		AccumDeprAccountID:   accumDeprAcc.ID,
+		DeprExpenseAccountID: deprExpAcc.ID,
+		Status:               "ACTIVE",
+	}
+	if err := database.Create(&fa).Error; err != nil {
+		t.Fatalf("failed creating fixed asset: %v", err)
+	}
+
+	loan := models.LoanAccount{
+		LoanNumber:            "LOAN-EXP-1",
+		Name:                  "Equipment Note",
+		LenderName:            "First Credit Union",
+		ChartAccountID:        loanLiabAcc.ID,
+		InterestAccountID:     intExpAcc.ID,
+		PaymentBankAccountID:  &chkAcc.ID,
+		OriginalPrincipal:     models.NewMoney(10000),
+		RemainingPrincipal:    models.NewMoney(9000),
+		AnnualInterestRateBps: 650,
+		TermMonths:            24,
+		StartDate:             d,
+		FirstPaymentDate:      d.AddDate(0, 1, 0),
+		MonthlyPayment:        models.NewMoney(445.46),
+		Status:                "ACTIVE",
+		ScheduleLines: []models.LoanScheduleLine{
+			{
+				PaymentNumber:    1,
+				DueDate:          d.AddDate(0, 1, 0),
+				BeginningBalance: models.NewMoney(10000),
+				PaymentAmount:    models.NewMoney(445.46),
+				PrincipalAmount:  models.NewMoney(391.29),
+				InterestAmount:   models.NewMoney(54.17),
+				EndingBalance:    models.NewMoney(9608.71),
+				Status:           "PAID",
+				PaidDate:         &d,
+			},
+		},
+	}
+	if err := database.Create(&loan).Error; err != nil {
+		t.Fatalf("failed creating loan: %v", err)
+	}
+
+	if err := database.Create(&models.Invoice{
+		InvoiceNumber:     "INV-EXP-1",
+		ClientName:        "Customer Export Corp",
+		IssueDate:         d,
+		DueDate:           d.AddDate(0, 1, 0),
+		Subtotal:          models.NewMoney(2500),
+		TaxAmount:         models.NewMoney(200),
+		TaxRate:           8.0,
+		TotalAmount:       models.NewMoney(2700),
+		BalanceDue:        models.NewMoney(2700),
+		Status:            "SENT",
+		CategoryAccountID: &revAcc.ID,
+	}).Error; err != nil {
+		t.Fatalf("failed creating invoice: %v", err)
+	}
+
+	app := newTestApp()
+	setupExportRoutes(app)
+	api := app.Group("/api")
+	api.Get("/fixed-assets/export", ExportFixedAssetRegister)
+	api.Get("/loans/export", ExportLoansSchedule)
+	api.Get("/reports/:reportKey/export", ExportReportXLSX)
+
+	// 1. Fixed Assets XLSX
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/fixed-assets/export?format=xlsx", nil))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("fixed-assets xlsx failed: status=%v err=%v", resp.StatusCode, err)
+	}
+	faRaw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	faWb, err := excelize.OpenReader(bytes.NewReader(faRaw))
+	if err != nil {
+		t.Fatalf("invalid fixed-assets xlsx: %v", err)
+	}
+	faRows, _ := faWb.GetRows("Fixed Asset Register")
+	faWb.Close()
+	if len(faRows) < 2 || faRows[1][0] != "FA-EXP-1" {
+		t.Fatalf("unexpected fixed asset xlsx rows: %+v", faRows)
+	}
+
+	// 2. Loans XLSX
+	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/api/loans/export?format=xlsx", nil))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("loans xlsx failed: status=%v err=%v", resp.StatusCode, err)
+	}
+	lnRaw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	lnWb, err := excelize.OpenReader(bytes.NewReader(lnRaw))
+	if err != nil {
+		t.Fatalf("invalid loans xlsx: %v", err)
+	}
+	if len(lnWb.GetSheetList()) < 2 {
+		t.Fatalf("expected 2 loan worksheets, got %v", lnWb.GetSheetList())
+	}
+	lnWb.Close()
+
+	// 3. Report XLSX (/api/reports/pl/export & trial-balance/export)
+	for _, urlPath := range []string{
+		"/api/reports/pl/export?format=xlsx&startDate=2026-01-01&endDate=2026-12-31&basis=ACCRUAL",
+		"/api/reports/trial-balance/export?format=xlsx&startDate=2026-01-01&endDate=2026-12-31&basis=ACCRUAL",
+	} {
+		resp, err = app.Test(httptest.NewRequest(http.MethodGet, urlPath, nil))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s failed: status=%v err=%v", urlPath, resp.StatusCode, err)
+		}
+		rb, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		wb, oErr := excelize.OpenReader(bytes.NewReader(rb))
+		if oErr != nil {
+			t.Fatalf("invalid xlsx from %s: %v", urlPath, oErr)
+		}
+		wb.Close()
+	}
+
+	// 4. Expanded CPA Tax Pack ZIP
+	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/api/reports/tax-pack?year=2026&startDate=2026-01-01&endDate=2026-12-31&basis=ACCRUAL", nil))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("tax-pack failed: status=%v err=%v", resp.StatusCode, err)
+	}
+	zipBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("invalid tax pack zip: %v", err)
+	}
+
+	found := map[string][]byte{}
+	for _, f := range zr.File {
+		rc, _ := f.Open()
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		found[f.Name] = b
+	}
+	for _, reqName := range []string{
+		"01_Executive_Financials/Chart_Of_Accounts_2026.csv",
+		"01_Executive_Financials/Income_By_Customer_2026.csv",
+		"02_Tax_Workpapers/Sales_Tax_Liability_2026.csv",
+		"03_Subledger_Schedules/Loan_Schedules_And_Rollforward_2026.csv",
+		"00_Accountant_Master_Workbook_2026.xlsx",
+	} {
+		if _, ok := found[reqName]; !ok {
+			t.Fatalf("expected tax-pack entry %q missing", reqName)
+		}
+	}
+	masterWb, err := excelize.OpenReader(bytes.NewReader(found["00_Accountant_Master_Workbook_2026.xlsx"]))
+	if err != nil {
+		t.Fatalf("invalid 00_Accountant_Master_Workbook_2026.xlsx: %v", err)
+	}
+	if len(masterWb.GetSheetList()) < 8 {
+		t.Fatalf("expected 8+ sheets in master workbook, got %v", masterWb.GetSheetList())
+	}
+	masterWb.Close()
 }

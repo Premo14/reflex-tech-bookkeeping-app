@@ -690,6 +690,87 @@ func ExportTaxPackZip(c fiber.Ctx) error {
 		})
 	}
 
+	// 1) 01_Executive_Financials/Chart_Of_Accounts_<year>.csv
+	var coaList []models.ChartAccount
+	_ = db.DB.Order("code ASC").Find(&coaList).Error
+	writeCSVToZip(fmt.Sprintf("01_Executive_Financials/Chart_Of_Accounts_%d.csv", report.Year), func(w *csv.Writer) {
+		_ = w.Write([]string{"Code", "Name", "Type", "SubType", "Normal Balance", "Schedule C Line", "Active", "Description"})
+		for _, a := range coaList {
+			_ = w.Write([]string{
+				sanitizeCSVCell(a.Code), sanitizeCSVCell(a.Name), sanitizeCSVCell(a.Type), sanitizeCSVCell(a.SubType),
+				sanitizeCSVCell(a.NormalBalance), sanitizeCSVCell(a.ScheduleCLine), fmt.Sprintf("%t", a.Active), sanitizeCSVCell(a.Description),
+			})
+		}
+	})
+
+	// 2) 01_Executive_Financials/Income_By_Customer_<year>.csv
+	if ciRep, ciErr := buildCustomerIncomeForRange(startDate, endDate, basis); ciErr == nil {
+		writeCSVToZip(fmt.Sprintf("01_Executive_Financials/Income_By_Customer_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Customer", "Invoices", "Gross Invoiced ($)", "Credit Memos ($)", "Net Income ($)", "% of Total", "Open A/R ($)"})
+			for _, item := range ciRep.Customers {
+				_ = w.Write([]string{
+					sanitizeCSVCell(item.CustomerName), strconv.Itoa(item.InvoiceCount),
+					fmt.Sprintf("%.2f", item.GrossInvoiced.Dollars()), fmt.Sprintf("%.2f", item.CreditMemos.Dollars()),
+					fmt.Sprintf("%.2f", item.NetIncome.Dollars()), fmt.Sprintf("%.2f%%", item.PercentOfTotal),
+					fmt.Sprintf("%.2f", item.OpenBalance.Dollars()),
+				})
+			}
+		})
+	}
+
+	// 3) 02_Tax_Workpapers/Sales_Tax_Liability_<year>.csv
+	if stRep, stErr := buildSalesTaxLiabilityForRange(startDate, endDate, basis); stErr == nil {
+		writeCSVToZip(fmt.Sprintf("02_Tax_Workpapers/Sales_Tax_Liability_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"Jurisdiction", "Agency", "Rate Code", "Rate Name", "Rate (%)", "Invoices", "Taxable Sales ($)", "Exempt Sales ($)", "Tax Collected ($)"})
+			for _, j := range stRep.Jurisdictions {
+				_ = w.Write([]string{
+					sanitizeCSVCell(j.Jurisdiction), sanitizeCSVCell(j.Agency), sanitizeCSVCell(j.Code), sanitizeCSVCell(j.Name),
+					fmt.Sprintf("%.3f", j.RatePercent), strconv.Itoa(j.InvoiceCount),
+					fmt.Sprintf("%.2f", j.TaxableSales.Dollars()), fmt.Sprintf("%.2f", j.ExemptSales.Dollars()),
+					fmt.Sprintf("%.2f", j.TaxCollected.Dollars()),
+				})
+			}
+		})
+	}
+
+	// 4) 03_Subledger_Schedules/Loan_Schedules_And_Rollforward_<year>.csv
+	if db.DB.Migrator().HasTable(&models.LoanAccount{}) {
+		var loansList []models.LoanAccount
+		_ = db.DB.Preload("ScheduleLines", func(tx *gorm.DB) *gorm.DB {
+			return tx.Order("payment_number ASC")
+		}).Order("start_date ASC, id ASC").Find(&loansList).Error
+		rollHeaders, rollRows, schedHeaders, schedRows := buildLoanExportTables(loansList)
+		writeCSVToZip(fmt.Sprintf("03_Subledger_Schedules/Loan_Schedules_And_Rollforward_%d.csv", report.Year), func(w *csv.Writer) {
+			_ = w.Write([]string{"LOAN BALANCE ROLL-FORWARD"})
+			_ = w.Write(rollHeaders)
+			for _, r := range rollRows {
+				_ = w.Write([]string{
+					sanitizeCSVCell(fmt.Sprint(r[0])), sanitizeCSVCell(fmt.Sprint(r[1])), sanitizeCSVCell(fmt.Sprint(r[2])),
+					fmt.Sprintf("%.2f", r[3].(float64)), fmt.Sprintf("%.2f", r[4].(float64)), fmt.Sprintf("%.2f", r[5].(float64)),
+					fmt.Sprintf("%.2f", r[6].(float64)), fmt.Sprintf("%.2f", r[7].(float64)), fmt.Sprint(r[8]),
+					fmt.Sprintf("%.2f", r[9].(float64)), sanitizeCSVCell(fmt.Sprint(r[10])),
+				})
+			}
+			_ = w.Write([]string{})
+			_ = w.Write([]string{"AMORTIZATION SCHEDULE"})
+			_ = w.Write(schedHeaders)
+			for _, r := range schedRows {
+				_ = w.Write([]string{
+					sanitizeCSVCell(fmt.Sprint(r[0])), fmt.Sprint(r[1]), fmt.Sprint(r[2]),
+					fmt.Sprintf("%.2f", r[3].(float64)), fmt.Sprintf("%.2f", r[4].(float64)), fmt.Sprintf("%.2f", r[5].(float64)),
+					fmt.Sprintf("%.2f", r[6].(float64)), fmt.Sprintf("%.2f", r[7].(float64)), sanitizeCSVCell(fmt.Sprint(r[8])), fmt.Sprint(r[9]),
+				})
+			}
+		})
+	}
+
+	// 5) 00_Accountant_Master_Workbook_<year>.xlsx
+	if masterXLSX, mxErr := buildAccountantMasterWorkbook(report.Year, startDate, endDate, endDate); mxErr == nil {
+		if fMaster, mErr := zw.Create(fmt.Sprintf("00_Accountant_Master_Workbook_%d.xlsx", report.Year)); mErr == nil {
+			_, _ = fMaster.Write(masterXLSX)
+		}
+	}
+
 	// --- 3. Organized Receipts Directory ---
 	manifestBuf := new(bytes.Buffer)
 	manifestBuf.WriteString(fmt.Sprintf("REFLEX TECH BOOKKEEPING — TAX PACK RECEIPTS MANIFEST (%d)\n", report.Year))
@@ -852,6 +933,23 @@ func ExportTrialBalanceCSV(c fiber.Ctx) error {
 	startDate := c.Query("startDate")
 	endDate := c.Query("endDate")
 	basis := resolveAccountingBasis(c)
+
+	if strings.EqualFold(strings.TrimSpace(c.Query("format")), "xlsx") {
+		sheet, err := buildTrialBalanceXLSXSheet(startDate, endDate, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+				"error": "Failed to compile trial balance: " + err.Error(),
+			})
+		}
+		raw, err := utils.BuildWorkbookBytes([]utils.XLSXSheetSpec{sheet})
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		filename := fmt.Sprintf("Trial_Balance_%s_%s.xlsx", basis, time.Now().Format("2006-01-02"))
+		c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		return c.Send(raw)
+	}
 
 	report, err := BuildTrialBalanceDataGL(startDate, endDate, basis)
 	if err != nil {
@@ -1889,4 +1987,396 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 	events.Broadcast("QUEUE_UPDATED", nil)
 
 	return nil
+}
+
+func buildChartOfAccountsXLSXSheet() utils.XLSXSheetSpec {
+	var coa []models.ChartAccount
+	_ = db.DB.Order("code ASC").Find(&coa).Error
+	rows := make([][]interface{}, 0, len(coa))
+	for _, a := range coa {
+		rows = append(rows, []interface{}{a.Code, a.Name, a.Type, a.SubType, a.NormalBalance, a.ScheduleCLine, a.Active, a.Description})
+	}
+	return utils.XLSXSheetSpec{
+		Name:    "Chart of Accounts",
+		Headers: []string{"Code", "Name", "Type", "SubType", "Normal Balance", "Schedule C Line", "Active", "Description"},
+		Rows:    rows,
+	}
+}
+
+func buildPLXLSXSheet(sheetName, startDate, endDate, basis string) (utils.XLSXSheetSpec, error) {
+	pl, err := buildProfitLossFromGL(db.DB, startDate, endDate, basis)
+	if err != nil {
+		return utils.XLSXSheetSpec{}, err
+	}
+	var rows [][]interface{}
+	for _, r := range pl.Revenue {
+		rows = append(rows, []interface{}{"REVENUE", r.AccountCode, r.AccountName, r.Total.Dollars()})
+	}
+	rows = append(rows, []interface{}{"SUBTOTAL", "", "Total Revenue", pl.TotalRevenue.Dollars()})
+	for _, e := range pl.Expenses {
+		rows = append(rows, []interface{}{"EXPENSE", e.AccountCode, e.AccountName, e.Total.Dollars()})
+	}
+	rows = append(rows, []interface{}{"SUBTOTAL", "", "Total Expenses", pl.TotalExpenses.Dollars()})
+	rows = append(rows, []interface{}{"SUMMARY", "", "Net Income", pl.NetIncome.Dollars()})
+	return utils.XLSXSheetSpec{
+		Name:         sheetName,
+		Headers:      []string{"Section", "Account Code", "Account Name", "Amount"},
+		Rows:         rows,
+		CurrencyCols: []int{3},
+	}, nil
+}
+
+func buildBalanceSheetXLSXSheet(asOf, basis string) (utils.XLSXSheetSpec, error) {
+	bs, err := computeBalanceSheetData(asOf, basis)
+	if err != nil {
+		return utils.XLSXSheetSpec{}, err
+	}
+	var rows [][]interface{}
+	for _, a := range bs.Assets {
+		rows = append(rows, []interface{}{"ASSET", a.AccountCode, a.AccountName, a.SubType, a.Balance.Dollars()})
+	}
+	rows = append(rows, []interface{}{"TOTAL", "", "Total Assets", "", bs.TotalAssets.Dollars()})
+	for _, l := range bs.Liabilities {
+		rows = append(rows, []interface{}{"LIABILITY", l.AccountCode, l.AccountName, l.SubType, l.Balance.Dollars()})
+	}
+	rows = append(rows, []interface{}{"TOTAL", "", "Total Liabilities", "", bs.TotalLiabilities.Dollars()})
+	for _, eq := range bs.Equity {
+		rows = append(rows, []interface{}{"EQUITY", eq.AccountCode, eq.AccountName, eq.SubType, eq.Balance.Dollars()})
+	}
+	rows = append(rows, []interface{}{"EQUITY", "", "Current Net Income", "", bs.NetIncome.Dollars()})
+	rows = append(rows, []interface{}{"TOTAL", "", "Total Equity", "", bs.TotalEquity.Dollars()})
+	return utils.XLSXSheetSpec{
+		Name:         "Balance Sheet",
+		Headers:      []string{"Section", "Account Code", "Account Name", "SubType", "Balance"},
+		Rows:         rows,
+		CurrencyCols: []int{4},
+	}, nil
+}
+
+func buildTrialBalanceXLSXSheet(startDate, endDate, basis string) (utils.XLSXSheetSpec, error) {
+	tb, err := BuildTrialBalanceDataGL(startDate, endDate, basis)
+	if err != nil {
+		return utils.XLSXSheetSpec{}, err
+	}
+	rows := make([][]interface{}, 0, len(tb.Accounts)+1)
+	for _, a := range tb.Accounts {
+		rows = append(rows, []interface{}{a.AccountCode, a.AccountName, a.AccountType, a.NetDebit.Dollars(), a.NetCredit.Dollars()})
+	}
+	rows = append(rows, []interface{}{"TOTAL", "", "", tb.TotalDebit.Dollars(), tb.TotalCredit.Dollars()})
+	return utils.XLSXSheetSpec{
+		Name:         "Trial Balance",
+		Headers:      []string{"Account Code", "Account Name", "Account Type", "Net Debit", "Net Credit"},
+		Rows:         rows,
+		CurrencyCols: []int{3, 4},
+	}, nil
+}
+
+func buildCashFlowXLSXSheets(startDate, endDate, basis string) ([]utils.XLSXSheetSpec, error) {
+	cf, err := computeCashFlowData(startDate, endDate, basis)
+	if err != nil {
+		return nil, err
+	}
+	summaryRows := [][]interface{}{
+		{"Operating Cash Flow", cf.OperatingCashFlow.Dollars()},
+		{"Investing Cash Flow", cf.InvestingCashFlow.Dollars()},
+		{"Financing Cash Flow", cf.FinancingCashFlow.Dollars()},
+		{"Beginning Cash", cf.BeginningCash.Dollars()},
+		{"Net Cash Flow", cf.NetCashFlow.Dollars()},
+		{"Ending Cash", cf.EndingCash.Dollars()},
+	}
+	periodRows := make([][]interface{}, 0, len(cf.Periods))
+	for _, p := range cf.Periods {
+		periodRows = append(periodRows, []interface{}{p.Period, p.CashIn.Dollars(), p.CashOut.Dollars(), p.NetCashFlow.Dollars(), p.RunningCashTotal.Dollars()})
+	}
+	return []utils.XLSXSheetSpec{
+		{Name: "Cash Flow", Headers: []string{"Metric", "Amount"}, Rows: summaryRows, CurrencyCols: []int{1}},
+		{Name: "Monthly Cash Flow", Headers: []string{"Period", "Cash In", "Cash Out", "Net Cash Flow", "Running Cash"}, Rows: periodRows, CurrencyCols: []int{1, 2, 3, 4}},
+	}, nil
+}
+
+func buildGeneralLedgerXLSXSheet(startDate, endDate string) utils.XLSXSheetSpec {
+	type glXRow struct {
+		EntryDate      time.Time
+		EntryNumber    string
+		SourceType     string
+		BasisScope     string
+		AccountCode    string
+		AccountName    string
+		Debit          models.Money
+		Credit         models.Money
+		Description    string
+		VendorOrClient string
+	}
+	var glRows []glXRow
+	if db.DB.Migrator().HasTable(&models.JournalLine{}) {
+		glQ := db.DB.Table("journal_lines jl").
+			Select("je.entry_date, je.entry_number, je.source_type, je.basis_scope, ca.code as account_code, ca.name as account_name, jl.debit, jl.credit, jl.description, jl.vendor_or_client").
+			Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
+			Joins("LEFT JOIN chart_accounts ca ON ca.id = jl.chart_account_id").
+			Where("COALESCE(je.status, 'POSTED') NOT IN ('DRAFT', 'VOIDED')")
+		glQ = ApplyDateRange(glQ, "je.entry_date", startDate, endDate)
+		_ = glQ.Order("je.entry_date ASC, je.id ASC, jl.line_order ASC").Scan(&glRows).Error
+	}
+	rows := make([][]interface{}, 0, len(glRows))
+	for _, r := range glRows {
+		rows = append(rows, []interface{}{
+			r.EntryDate.Format("2006-01-02"), r.EntryNumber, r.SourceType, r.BasisScope,
+			r.AccountCode, r.AccountName, r.Debit.Dollars(), r.Credit.Dollars(), r.Description, r.VendorOrClient,
+		})
+	}
+	return utils.XLSXSheetSpec{
+		Name:         "General Ledger",
+		Headers:      []string{"Entry Date", "Entry #", "Source", "Basis Scope", "Account Code", "Account Name", "Debit", "Credit", "Description", "Payee"},
+		Rows:         rows,
+		CurrencyCols: []int{6, 7},
+	}
+}
+
+func buildAccountantMasterWorkbook(year int, startDate, endDate, asOfDate string) ([]byte, error) {
+	var sheets []utils.XLSXSheetSpec
+	sheets = append(sheets, buildChartOfAccountsXLSXSheet())
+
+	if tbSheet, err := buildTrialBalanceXLSXSheet(startDate, endDate, "ACCRUAL"); err == nil {
+		sheets = append(sheets, tbSheet)
+	}
+	if plAcc, err := buildPLXLSXSheet("P&L (Accrual)", startDate, endDate, "ACCRUAL"); err == nil {
+		sheets = append(sheets, plAcc)
+	}
+	if plCash, err := buildPLXLSXSheet("P&L (Cash)", startDate, endDate, "CASH"); err == nil {
+		sheets = append(sheets, plCash)
+	}
+	if bsSheet, err := buildBalanceSheetXLSXSheet(asOfDate, "ACCRUAL"); err == nil {
+		sheets = append(sheets, bsSheet)
+	}
+	if cfSheets, err := buildCashFlowXLSXSheets(startDate, endDate, "ACCRUAL"); err == nil && len(cfSheets) > 0 {
+		sheets = append(sheets, cfSheets[0])
+	}
+	sheets = append(sheets, buildGeneralLedgerXLSXSheet(startDate, endDate))
+
+	var assets []models.FixedAsset
+	if db.DB.Migrator().HasTable(&models.FixedAsset{}) {
+		_ = db.DB.Order("asset_code ASC").Find(&assets).Error
+	}
+	faRows := make([][]interface{}, 0, len(assets))
+	for _, fa := range assets {
+		nbv := fa.CostBasis.Sub(fa.AccumulatedBookDepr)
+		faRows = append(faRows, []interface{}{fa.AssetCode, fa.Name, fa.AssetClass, fa.PlacedInServiceDate.Format("2006-01-02"), fa.CostBasis.Dollars(), fa.AccumulatedBookDepr.Dollars(), nbv.Dollars(), fa.AccumulatedTaxDepr.Dollars(), fa.Status})
+	}
+	sheets = append(sheets, utils.XLSXSheetSpec{
+		Name:         "Fixed Assets",
+		Headers:      []string{"Asset Code", "Name", "Class", "Placed In Service", "Cost Basis", "Accum Book Depr", "Net Book Value", "Accum Tax Depr", "Status"},
+		Rows:         faRows,
+		CurrencyCols: []int{4, 5, 6, 7},
+	})
+
+	var loans []models.LoanAccount
+	if db.DB.Migrator().HasTable(&models.LoanAccount{}) {
+		_ = db.DB.Preload("ScheduleLines").Order("start_date ASC").Find(&loans).Error
+	}
+	rollHeaders, rollRows, _, _ := buildLoanExportTables(loans)
+	sheets = append(sheets, utils.XLSXSheetSpec{
+		Name:         "Loans",
+		Headers:      rollHeaders,
+		Rows:         rollRows,
+		CurrencyCols: []int{3, 4, 5, 6, 9},
+	})
+	_ = year
+	return utils.BuildWorkbookBytes(sheets)
+}
+
+// ExportReportXLSX streams a formatted multi-sheet or tabular .xlsx export for any standardized financial report.
+func ExportReportXLSX(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	reportKey := strings.ToLower(strings.TrimSpace(c.Params("reportKey")))
+	basis := resolveAccountingBasis(c)
+	startDate := strings.TrimSpace(c.Query("startDate"))
+	endDate := strings.TrimSpace(c.Query("endDate"))
+	asOf := strings.TrimSpace(c.Query("asOf"))
+	if asOf == "" {
+		asOf = strings.TrimSpace(c.Query("asOfDate"))
+	}
+	if asOf == "" {
+		asOf = endDate
+	}
+	if asOf == "" {
+		asOf = time.Now().UTC().Format("2006-01-02")
+	}
+	year := time.Now().UTC().Year()
+	if yrStr := strings.TrimSpace(c.Query("year")); yrStr != "" {
+		if parsed, err := strconv.Atoi(yrStr); err == nil && parsed >= 1990 && parsed <= 2100 {
+			year = parsed
+		}
+	}
+
+	var sheets []utils.XLSXSheetSpec
+	switch reportKey {
+	case "pl":
+		s, err := buildPLXLSXSheet("Profit & Loss", startDate, endDate, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		sheets = append(sheets, s)
+	case "balance-sheet":
+		s, err := buildBalanceSheetXLSXSheet(asOf, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		sheets = append(sheets, s)
+	case "cash-flow":
+		cfSheets, err := buildCashFlowXLSXSheets(startDate, endDate, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		sheets = append(sheets, cfSheets...)
+	case "trial-balance":
+		s, err := buildTrialBalanceXLSXSheet(startDate, endDate, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		sheets = append(sheets, s)
+	case "general-ledger":
+		sheets = append(sheets, buildGeneralLedgerXLSXSheet(startDate, endDate))
+	case "vendor-spend":
+		vs, err := buildVendorSpendForRange(startDate, endDate)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		rows := make([][]interface{}, 0, len(vs.Vendors))
+		for _, v := range vs.Vendors {
+			rows = append(rows, []interface{}{v.VendorName, v.TotalSpend.Dollars(), v.NonCardSpend.Dollars(), v.CardSpend.Dollars(), v.TransactionCount, v.PercentOfTotal, v.W9Status, v.Reportable1099NEC})
+		}
+		sheets = append(sheets, utils.XLSXSheetSpec{
+			Name:         "Vendor Spend",
+			Headers:      []string{"Vendor", "Total Spend", "1099-NEC Eligible", "Card Spend", "Tx Count", "% of Total", "W-9 Status", "1099-NEC >= $600"},
+			Rows:         rows,
+			CurrencyCols: []int{1, 2, 3},
+		})
+	case "customer-income":
+		ci, err := buildCustomerIncomeForRange(startDate, endDate, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		rows := make([][]interface{}, 0, len(ci.Customers))
+		for _, item := range ci.Customers {
+			rows = append(rows, []interface{}{item.CustomerName, item.InvoiceCount, item.GrossInvoiced.Dollars(), item.CreditMemos.Dollars(), item.NetIncome.Dollars(), item.PercentOfTotal, item.OpenBalance.Dollars()})
+		}
+		sheets = append(sheets, utils.XLSXSheetSpec{
+			Name:         "Income by Customer",
+			Headers:      []string{"Customer", "Invoices", "Gross Invoiced", "Credit Memos", "Net Income", "% of Total", "Open A/R"},
+			Rows:         rows,
+			CurrencyCols: []int{2, 3, 4, 6},
+		})
+	case "ar-aging":
+		ar, err := buildARAgingDataForDate(asOf, 90, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		summaryRows := make([][]interface{}, 0, len(ar.Buckets))
+		var detailRows [][]interface{}
+		for _, b := range ar.Buckets {
+			summaryRows = append(summaryRows, []interface{}{b.BucketName, b.Count, b.TotalAmount.Dollars()})
+			for _, inv := range b.Invoices {
+				detailRows = append(detailRows, []interface{}{b.BucketName, inv.InvoiceNumber, inv.ClientName, inv.IssueDate, inv.DueDate, inv.TotalAmount.Dollars(), inv.AmountPaid.Dollars(), inv.BalanceDue.Dollars(), inv.DaysOverdue, inv.Status})
+			}
+		}
+		sheets = append(sheets,
+			utils.XLSXSheetSpec{Name: "AR Aging Summary", Headers: []string{"Bucket", "Invoice Count", "Total Amount"}, Rows: summaryRows, CurrencyCols: []int{2}},
+			utils.XLSXSheetSpec{Name: "Open Invoices", Headers: []string{"Bucket", "Invoice #", "Client", "Issue Date", "Due Date", "Total", "Paid", "Balance Due", "Days Past Due", "Status"}, Rows: detailRows, CurrencyCols: []int{5, 6, 7}},
+		)
+	case "ap-aging":
+		ap, err := buildAPAgingDataForDate(asOf, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		summaryRows := make([][]interface{}, 0, len(ap.Buckets))
+		var detailRows [][]interface{}
+		for _, b := range ap.Buckets {
+			summaryRows = append(summaryRows, []interface{}{b.BucketName, b.Count, b.TotalAmount.Dollars()})
+			for _, bill := range b.Expenses {
+				detailRows = append(detailRows, []interface{}{b.BucketName, bill.Vendor, bill.Description, bill.BillDate, bill.DueDate, bill.TotalAmount.Dollars(), bill.AmountPaid.Dollars(), bill.BalanceDue.Dollars(), bill.DaysOverdue, bill.PaymentStatus})
+			}
+		}
+		sheets = append(sheets,
+			utils.XLSXSheetSpec{Name: "AP Aging Summary", Headers: []string{"Bucket", "Bill Count", "Total Amount"}, Rows: summaryRows, CurrencyCols: []int{2}},
+			utils.XLSXSheetSpec{Name: "Open Bills", Headers: []string{"Bucket", "Vendor", "Description", "Bill Date", "Due Date", "Total", "Paid", "Balance Due", "Days Past Due", "Status"}, Rows: detailRows, CurrencyCols: []int{5, 6, 7}},
+		)
+	case "schedule-c":
+		scStart := startDate
+		scEnd := endDate
+		if scStart == "" {
+			scStart = fmt.Sprintf("%d-01-01", year)
+		}
+		if scEnd == "" {
+			scEnd = fmt.Sprintf("%d-12-31", year)
+		}
+		sc, err := BuildScheduleCData(scStart, scEnd, year)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		var rows [][]interface{}
+		for _, il := range sc.IncomeLines {
+			rows = append(rows, []interface{}{"INCOME", il.LineNumber, il.LineName, il.Amount.Dollars(), 100.0, il.Amount.Dollars()})
+		}
+		for _, el := range sc.ExpenseLines {
+			rows = append(rows, []interface{}{"EXPENSE", el.LineNumber, el.LineName, el.GrossAmount.Dollars(), el.DeductiblePercent, el.DeductibleAmount.Dollars()})
+		}
+		rows = append(rows, []interface{}{"SUMMARY", "", "Net Profit or Loss", sc.NetProfitOrLoss.Dollars(), 100.0, sc.NetProfitOrLoss.Dollars()})
+		sheets = append(sheets, utils.XLSXSheetSpec{
+			Name:         "Schedule C",
+			Headers:      []string{"Part", "Line #", "Description", "Gross Amount", "Deductible %", "Allowable Amount"},
+			Rows:         rows,
+			CurrencyCols: []int{3, 5},
+		})
+	case "tax-summary":
+		ts, err := utils.BuildEntityTaxSummary(db.DB, year, "", "")
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		var linesRows [][]interface{}
+		for _, il := range ts.IncomeLines {
+			linesRows = append(linesRows, []interface{}{"INCOME", il.FormLine, il.LineTitle, il.GrossAmount.Dollars(), 100.0, il.AllowableDeduction.Dollars()})
+		}
+		for _, dl := range ts.DeductionLines {
+			linesRows = append(linesRows, []interface{}{dl.Section, dl.FormLine, dl.LineTitle, dl.GrossAmount.Dollars(), dl.DeductiblePercent, dl.AllowableDeduction.Dollars()})
+		}
+		m1Rows := [][]interface{}{
+			{"Book Net Income (GAAP)", ts.ScheduleM1.BookNetIncomeGAAP.Dollars()},
+			{"Estimated Taxable Income", ts.ScheduleM1.EstimatedTaxableInc.Dollars()},
+			{"Schedule L Assets", ts.ScheduleL.TotalAssets.Dollars()},
+			{"Schedule L Liabilities", ts.ScheduleL.TotalLiabilities.Dollars()},
+			{"Schedule L Equity", ts.ScheduleL.TotalEquity.Dollars()},
+		}
+		sheets = append(sheets,
+			utils.XLSXSheetSpec{Name: "Entity Tax Lines", Headers: []string{"Section", "Form Line", "Description", "Gross", "Deductible %", "Allowable"}, Rows: linesRows, CurrencyCols: []int{3, 5}},
+			utils.XLSXSheetSpec{Name: "Schedule M1 & L", Headers: []string{"Metric", "Amount"}, Rows: m1Rows, CurrencyCols: []int{1}},
+		)
+	case "sales-tax":
+		st, err := buildSalesTaxLiabilityForRange(startDate, endDate, basis)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		rows := make([][]interface{}, 0, len(st.Jurisdictions))
+		for _, j := range st.Jurisdictions {
+			rows = append(rows, []interface{}{j.Jurisdiction, j.Agency, j.Code, j.Name, j.RatePercent, j.InvoiceCount, j.TaxableSales.Dollars(), j.ExemptSales.Dollars(), j.TaxCollected.Dollars()})
+		}
+		sheets = append(sheets, utils.XLSXSheetSpec{
+			Name:         "Sales Tax Liability",
+			Headers:      []string{"Jurisdiction", "Agency", "Code", "Rate Name", "Rate %", "Invoices", "Taxable Sales", "Exempt Sales", "Tax Collected"},
+			Rows:         rows,
+			CurrencyCols: []int{6, 7, 8},
+		})
+	default:
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": fmt.Sprintf("unsupported reportKey %q", reportKey)})
+	}
+
+	raw, err := utils.BuildWorkbookBytes(sheets)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	filename := fmt.Sprintf("%s_%s.xlsx", strings.ReplaceAll(reportKey, "-", "_"), time.Now().UTC().Format("2006-01-02"))
+	c.Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	c.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	return c.Send(raw)
 }

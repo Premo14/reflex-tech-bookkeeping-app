@@ -8,6 +8,7 @@ import { Modal } from "./ui/Modal";
 import { Select } from "./ui/Select";
 import DetailDrawer from "./DetailDrawer";
 import {
+  downloadReportXLSX,
   getAPAgingReport,
   getARAgingReport,
   getBalanceSheet,
@@ -541,6 +542,33 @@ export default function ReportsModal({
     }
   };
 
+  const handleExportXLSX = () => {
+    if (typeof downloadReportXLSX !== "function") return;
+    const keyMap: Record<ReportTab, string> = {
+      pl: "pl",
+      balance_sheet: "balance-sheet",
+      cash_flow: "cash-flow",
+      vendor_spend: "vendor-spend",
+      customer_income: "customer-income",
+      ar_aging: "ar-aging",
+      ap_aging: "ap-aging",
+      schedule_c: "schedule-c",
+      tax_summary: "tax-summary",
+      sales_tax: "sales-tax",
+      trial_balance: "trial-balance",
+      general_ledger: "general-ledger",
+    };
+    const reportKey = keyMap[activeTab];
+    if (!reportKey) return;
+    downloadReportXLSX(reportKey, {
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      asOf: asOfDate || undefined,
+      basis,
+      year: taxYear,
+    });
+  };
+
   const canExportCSV =
     (activeTab === "pl" && Boolean(plReport)) ||
     (activeTab === "balance_sheet" && Boolean(balanceSheetReport)) ||
@@ -873,6 +901,14 @@ export default function ReportsModal({
                   disabled={!canExportCSV}
                 >
                   Export CSV
+                </Button>
+
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleExportXLSX}
+                >
+                  Export XLSX
                 </Button>
 
                 <Button variant="primary" size="sm" onClick={handlePrint}>
