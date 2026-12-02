@@ -167,6 +167,10 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/expenses/:id/receipt", controllers.UploadReceiptToExpense) // manual receipt upload
 	api.Delete("/receipts/:id", controllers.DeleteReceipt)
 
+	// Unified Document Vault
+	api.Get("/documents", controllers.GetDocuments)
+	api.Patch("/documents/:source/:id", controllers.UpdateDocumentMeta)
+
 	// Mark Expense as Cash (bypasses reconciliation requirement)
 	api.Patch("/expenses/:id/cash", controllers.MarkExpenseAsCash)
 	api.Patch("/reconciliation/cash/:id", controllers.MarkExpenseAsCash)

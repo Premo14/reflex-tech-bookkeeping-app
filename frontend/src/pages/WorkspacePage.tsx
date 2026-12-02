@@ -32,6 +32,7 @@ import VendorsCustomersModal from "../components/VendorsCustomersModal";
 import ReportsModal, { type ReportTab } from "../components/ReportsModal";
 import AccountManager from "../components/AccountManager";
 import BankRulesTab from "../components/BankRulesTab";
+import { DocumentVaultView } from "../components/DocumentVaultView";
 import PeriodLockTab from "../components/PeriodLockTab";
 
 import { EventOverviewSection } from "../components/workspace/EventOverviewSection";
@@ -44,7 +45,7 @@ import {
   RealDatePresetPopover,
 } from "../components/workspace/EventDateAndAccountFilters";
 
-type NavSection = "home" | "ledger" | "ar_ap" | "reports" | "accounting" | "audit_logs" | "settings";
+type NavSection = "home" | "ledger" | "ar_ap" | "documents" | "reports" | "accounting" | "audit_logs" | "settings";
 type ArApSubTab = "invoices" | "bills" | "directory";
 type AccountingSubTab = "coa" | "rules" | "period_lock";
 
@@ -399,6 +400,12 @@ export default function WorkspacePage() {
           lastGPressRef.current = 0;
           return;
         }
+        if (key === "d") {
+          e.preventDefault();
+          setActiveNav("documents");
+          lastGPressRef.current = 0;
+          return;
+        }
       }
 
       if (key === "g") {
@@ -651,6 +658,7 @@ export default function WorkspacePage() {
     } else if (cmdId === "nav:home") setActiveNav("home");
     else if (cmdId === "nav:ledger") setActiveNav("ledger");
     else if (cmdId === "nav:reports") setActiveNav("reports");
+    else if (cmdId === "nav:documents") setActiveNav("documents");
     else if (cmdId === "nav:audit_logs") setActiveNav("audit_logs");
     else if (cmdId.startsWith("nav:ar_ap:")) {
       setActiveNav("ar_ap");
@@ -742,6 +750,16 @@ export default function WorkspacePage() {
       ),
     },
     {
+      id: "documents",
+      label: "Documents",
+      shortcut: "G D",
+      icon: (
+        <svg className="w-[18px] h-[18px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+        </svg>
+      ),
+    },
+    {
       id: "reports",
       label: "Reports",
       shortcut: "G R",
@@ -777,6 +795,7 @@ export default function WorkspacePage() {
     home: "Home",
     ledger: "Ledger",
     ar_ap: "Invoices & Bills",
+    documents: "Document Vault",
     reports: "Reports",
     accounting: "Accounting",
     audit_logs: "Audit Logs",
@@ -1617,6 +1636,21 @@ export default function WorkspacePage() {
                     />
                   )}
                 </div>
+              )}
+
+              {/* ── VIEW 4b: DOCUMENT VAULT ── */}
+              {activeNav === "documents" && (
+                <DocumentVaultView
+                  onOpenExpense={(expenseId) => {
+                    setQueueWalkList([]);
+                    setDrawerConfig({ type: "receipt", id: expenseId });
+                  }}
+                  onOpenVendorDirectory={() => {
+                    setActiveNav("ar_ap");
+                    setArApTab("directory");
+                  }}
+                  onOpenUpload={() => setUploadOpen(true)}
+                />
               )}
 
               {/* ── VIEW 6: APPLICATION AUDIT LOGS ── */}

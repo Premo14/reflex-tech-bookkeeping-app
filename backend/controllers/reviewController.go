@@ -297,6 +297,11 @@ func applyReviewStatus(tx *gorm.DB, txIDs, expIDs, invIDs []uint, fields map[str
 		if err := tx.Model(&models.Expense{}).Where("id IN ?", expIDs).Updates(fields).Error; err != nil {
 			return err
 		}
+		if rs, ok := fields["review_status"].(string); ok && rs == "APPROVED" && tx.Migrator().HasTable(&models.Receipt{}) {
+			_ = tx.Model(&models.Receipt{}).
+				Where("expense_id IN ? AND COALESCE(extraction_status, 'NEEDS_REVIEW') IN ('NEEDS_REVIEW', 'FAILED', 'PENDING', 'EXTRACTING')", expIDs).
+				Update("extraction_status", "APPROVED").Error
+		}
 	}
 	if len(invIDs) > 0 {
 		if err := tx.Model(&models.Invoice{}).Where("id IN ?", invIDs).Updates(fields).Error; err != nil {

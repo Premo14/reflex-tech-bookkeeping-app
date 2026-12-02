@@ -175,9 +175,17 @@ type Receipt struct {
 	Expense   *Expense `json:"expense,omitempty"`
 
 	// File metadata
-	DocumentURI string `gorm:"not null" json:"documentUri"`
-	FileExt     string `gorm:"not null" json:"fileExt"`
-	FileHash    string `gorm:"index" json:"fileHash"` // SHA256, indexed for duplicate detection while allowing shared receipts & re-upload after soft-delete
+	DocumentURI      string  `gorm:"not null" json:"documentUri"`
+	FileExt          string  `gorm:"not null" json:"fileExt"`
+	FileHash         string  `gorm:"index" json:"fileHash"` // SHA256, indexed for duplicate detection while allowing shared receipts & re-upload after soft-delete
+	OriginalFilename string  `gorm:"column:original_filename;size:255" json:"originalFilename,omitempty"`
+	DocumentType     string  `gorm:"column:document_type;size:30;default:'RECEIPT';index" json:"documentType"` // RECEIPT | VENDOR_BILL | STATEMENT | W9 | OTHER
+	ExtractionStatus string  `gorm:"column:extraction_status;size:30;default:'NEEDS_REVIEW';index" json:"extractionStatus"` // PENDING | EXTRACTING | NEEDS_REVIEW | APPROVED | LINKED | FAILED
+	RawExtractedJSON string  `gorm:"column:raw_extracted_json;type:text" json:"rawExtractedJson,omitempty"`
+	ConfidenceScore  float64 `gorm:"column:confidence_score;default:0" json:"confidenceScore"`
+	Tags             string  `gorm:"column:tags;type:text" json:"tags,omitempty"`
+	UploadedBy       string  `gorm:"column:uploaded_by;size:80;default:'Owner'" json:"uploadedBy"`
+	FileSizeBytes    int64   `gorm:"column:file_size_bytes;default:0" json:"fileSizeBytes"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`

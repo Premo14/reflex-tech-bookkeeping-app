@@ -134,7 +134,7 @@ func processFile(filePath string) error {
 	// Check if hash already exists on an active (non-deleted) expense.
 	var existing models.Receipt
 	if err := db.DB.Joins("JOIN expenses ON expenses.id = receipts.expense_id").
-		Where("receipts.file_hash = ? AND COALESCE(expenses.review_status, '') != 'DELETED'", fileHash).
+		Where("receipts.file_hash = ? AND expenses.deleted_at IS NULL AND COALESCE(expenses.review_status, '') != 'DELETED'", fileHash).
 		First(&existing).Error; err == nil {
 		// If existing record was a failed AI placeholder, purge it so fresh processing can proceed.
 		isPlaceholder := false
@@ -167,11 +167,29 @@ func processFile(filePath string) error {
 		return nil
 	}
 
+	origName, docType, fileSize := consumeFileMeta(filePath)
+	if origName == "" {
+		origName = filepath.Base(filePath)
+	}
+	if docType == "" {
+		docType = "RECEIPT"
+	}
+	if fileSize <= 0 {
+		if st, sErr := os.Stat(sourcePath); sErr == nil {
+			fileSize = st.Size()
+		}
+	}
+
 	// Create Receipt record first to obtain its auto-increment ID for final naming.
 	receipt := models.Receipt{
-		DocumentURI: "",
-		FileExt:     finalExt,
-		FileHash:    fileHash,
+		DocumentURI:      "",
+		FileExt:          finalExt,
+		FileHash:         fileHash,
+		OriginalFilename: origName,
+		DocumentType:     docType,
+		ExtractionStatus: "EXTRACTING",
+		UploadedBy:       "Owner",
+		FileSizeBytes:    fileSize,
 	}
 	if err := db.DB.Create(&receipt).Error; err != nil {
 		if tempConvertedPNG != "" {
@@ -207,6 +225,8 @@ func processFile(filePath string) error {
 
 	if err := sendReceiptToScript(processedPath, &receipt); err != nil {
 		log.Printf("sendReceiptToScript failed (%v). Creating fallback expense with ReviewStatus=PENDING for manual review.\n", err)
+		receipt.ExtractionStatus = "FAILED"
+		receipt.ConfidenceScore = 0
 		fallbackExpense := models.Expense{
 			Timestamp:        time.Time{},
 			Vendor:           fmt.Sprintf("Receipt %d", receipt.ID),
@@ -816,8 +836,24 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 		return err
 	}
 
-	// Link the Receipt just uploaded to this new Expense
+	// Link the Receipt just uploaded to this new Expense and persist raw AI payload + confidence
 	receipt.ExpenseID = &newExpense.ID
+	receipt.RawExtractedJSON = rawBody
+	var confScore float64
+	if strings.TrimSpace(raw.Vendor) != "" {
+		confScore += 0.25
+	}
+	if dateValid {
+		confScore += 0.25
+	}
+	if finalAmount > 0 {
+		confScore += 0.25
+	}
+	if validatedAccountID != nil || len(extractedLines) > 0 {
+		confScore += 0.25
+	}
+	receipt.ConfidenceScore = confScore
+	receipt.ExtractionStatus = "NEEDS_REVIEW"
 	db.DB.Save(receipt)
 
 	_ = SyncExpenseJournalEntry(db.DB, newExpense.ID)
@@ -830,10 +866,42 @@ func sendReceiptToScript(filePath string, receipt *models.Receipt) error {
 	return nil
 }
 
+type uploadedFileMeta struct {
+	OriginalFilename string
+	DocumentType     string
+	FileSizeBytes    int64
+}
+
 var batchGroupByFile syncMapString
+var metaByFile = make(map[string]uploadedFileMeta)
 
 type syncMapString struct {
 	m map[string]string
+}
+
+// RegisterFileMeta records the original upload filename, document type, and byte size before queueing.
+func RegisterFileMeta(filePath, origName, docType string, sizeBytes int64) {
+	if filePath == "" {
+		return
+	}
+	inFlightMu.Lock()
+	defer inFlightMu.Unlock()
+	metaByFile[filePath] = uploadedFileMeta{
+		OriginalFilename: origName,
+		DocumentType:     docType,
+		FileSizeBytes:    sizeBytes,
+	}
+}
+
+func consumeFileMeta(filePath string) (string, string, int64) {
+	inFlightMu.Lock()
+	defer inFlightMu.Unlock()
+	m, ok := metaByFile[filePath]
+	if !ok {
+		return "", "", 0
+	}
+	delete(metaByFile, filePath)
+	return m.OriginalFilename, m.DocumentType, m.FileSizeBytes
 }
 
 // RegisterFileBatchGroup associates an inbox file path with a multi-photo receipt batchGroupId.

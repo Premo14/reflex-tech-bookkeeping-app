@@ -64,8 +64,9 @@ var routeAuditRegistry = map[string]routeAuditSpec{
 	// AI Queue
 	"POST /api/ai/clear-recent": {Action: "CLEAR", Category: "SYSTEM", EntityType: "ai_queue", Summary: "Cleared recent AI extraction history"},
 
-	// Uploads
-	"POST /api/upload": {Action: "UPLOAD", Category: "UPLOADS", EntityType: "file", Summary: "Uploaded document"},
+	// Uploads & Document Vault
+	"POST /api/upload":                  {Action: "UPLOAD", Category: "UPLOADS", EntityType: "file", Summary: "Uploaded document"},
+	"PATCH /api/documents/:source/:id":  {Action: "UPDATE", Category: "UPLOADS", EntityType: "document", Summary: "Updated document metadata"},
 
 	// Chart of Accounts
 	"POST /api/accounts":      {Action: "CREATE", Category: "ACCOUNTS", EntityType: "account", Summary: "Created chart account"},

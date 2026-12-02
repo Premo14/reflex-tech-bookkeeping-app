@@ -173,10 +173,15 @@ func UploadFile(c fiber.Ctx) error {
 	// Receipts need the local AI. Enqueue them sequentially so bulk uploads process one at a time.
 	queued := false
 	batchGroupID := strings.TrimSpace(c.FormValue("batchGroupId"))
+	docType := strings.ToUpper(strings.TrimSpace(c.FormValue("documentType")))
+	if docType != "RECEIPT" && docType != "VENDOR_BILL" && docType != "OTHER" {
+		docType = "RECEIPT"
+	}
 	if constants.IsAllowedReceiptExt(ext) {
 		if batchGroupID != "" {
 			utils.RegisterFileBatchGroup(savePath, batchGroupID)
 		}
+		utils.RegisterFileMeta(savePath, file.Filename, docType, file.Size)
 		queued = utils.EnqueueOrMarkExtracting(savePath, file.Filename)
 	}
 
@@ -184,6 +189,7 @@ func UploadFile(c fiber.Ctx) error {
 		"status":       "success",
 		"queued":       queued,
 		"batchGroupId": batchGroupID,
+		"documentType": docType,
 	})
 }
 
@@ -278,7 +284,7 @@ func UploadReceiptToExpense(c fiber.Ctx) error {
 	var existingReceipt models.Receipt
 	if err := db.DB.Preload("Expense").
 		Joins("JOIN expenses ON expenses.id = receipts.expense_id").
-		Where("receipts.file_hash = ? AND COALESCE(expenses.review_status, '') != 'DELETED'", hashStr).
+		Where("receipts.file_hash = ? AND expenses.deleted_at IS NULL AND COALESCE(expenses.review_status, '') != 'DELETED'", hashStr).
 		First(&existingReceipt).Error; err == nil {
 		allowDuplicate := c.FormValue("allowDuplicate") == "true"
 		if !allowDuplicate {
@@ -294,11 +300,21 @@ func UploadReceiptToExpense(c fiber.Ctx) error {
 		documentURI = existingReceipt.DocumentURI
 	}
 
+	docType := strings.ToUpper(strings.TrimSpace(c.FormValue("documentType")))
+	if docType != "RECEIPT" && docType != "VENDOR_BILL" && docType != "OTHER" {
+		docType = "RECEIPT"
+	}
 	receipt := models.Receipt{
-		ExpenseID:   &expense.ID,
-		DocumentURI: documentURI,
-		FileExt:     finalExt,
-		FileHash:    hashStr,
+		ExpenseID:        &expense.ID,
+		DocumentURI:      documentURI,
+		FileExt:          finalExt,
+		FileHash:         hashStr,
+		OriginalFilename: file.Filename,
+		DocumentType:     docType,
+		ExtractionStatus: "APPROVED",
+		ConfidenceScore:  1.0,
+		UploadedBy:       "Owner",
+		FileSizeBytes:    file.Size,
 	}
 
 	if err := db.DB.Create(&receipt).Error; err != nil {

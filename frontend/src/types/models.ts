@@ -35,6 +35,33 @@ export interface Receipt {
   documentUri: string;
   fileExt: string;
   fileHash?: string;
+  originalFilename?: string;
+  documentType?: "RECEIPT" | "VENDOR_BILL" | "STATEMENT" | "W9" | "OTHER" | string;
+  extractionStatus?: "PENDING" | "EXTRACTING" | "NEEDS_REVIEW" | "APPROVED" | "LINKED" | "FAILED" | string;
+  rawExtractedJson?: string;
+  confidenceScore?: number;
+  tags?: string;
+  uploadedBy?: string;
+  fileSizeBytes?: number;
+  createdAt: string;
+}
+
+export interface DocumentVaultItem {
+  source: "receipt" | "statement" | "w9" | string;
+  id: number;
+  filename: string;
+  documentUri: string;
+  fileExt: string;
+  fileSizeBytes: number;
+  documentType: "RECEIPT" | "VENDOR_BILL" | "STATEMENT" | "W9" | "OTHER" | string;
+  status: string;
+  confidenceScore: number;
+  rawExtractedJson?: string;
+  tags?: string;
+  uploadedBy: string;
+  linkedEntityType: "expense" | "account" | "vendor" | string;
+  linkedEntityId: number;
+  linkedLabel: string;
   createdAt: string;
 }
 

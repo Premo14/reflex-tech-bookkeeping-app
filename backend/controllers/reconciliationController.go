@@ -353,6 +353,9 @@ func LinkExpenseToTransaction(c fiber.Ctx) error {
 		}).Error; err != nil {
 			return err
 		}
+		if tx.Migrator().HasTable(&models.Receipt{}) {
+			_ = tx.Model(&models.Receipt{}).Where("expense_id = ?", req.ExpenseID).Update("extraction_status", "LINKED").Error
+		}
 		return nil
 	})
 

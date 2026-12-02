@@ -24,6 +24,7 @@ import type {
   CustomerRetainer,
   DatabaseSnapshot,
   DatabaseSnapshotsResponse,
+  DocumentVaultItem,
   DrilldownResponse,
   EntityTaxSummaryReport,
   ExcludePreview,
@@ -49,6 +50,7 @@ import type {
   MarkExpenseAsCashResponse,
   PeriodAuditLog,
   ProfitLossReport,
+  Receipt,
   ReconciliationWorkspaceResponse,
   RuleCondition,
   RulePreviewResult,
@@ -1702,4 +1704,39 @@ export async function getSalesTaxLiabilityReport(params?: {
     "Failed to load sales tax liability report"
   );
   return data.report;
+}
+
+// ---------------------------------------------------------
+// Unified Document Vault
+// ---------------------------------------------------------
+
+export async function getDocuments(filters?: {
+  q?: string;
+  documentType?: string;
+  status?: string;
+  tag?: string;
+  startDate?: string;
+  endDate?: string;
+}): Promise<DocumentVaultItem[]> {
+  const qs = new URLSearchParams();
+  if (filters?.q) qs.set("q", filters.q);
+  if (filters?.documentType && filters.documentType !== "ALL") {
+    qs.set("documentType", filters.documentType);
+  }
+  if (filters?.status && filters.status !== "ALL") qs.set("status", filters.status);
+  if (filters?.tag) qs.set("tag", filters.tag);
+  if (filters?.startDate) qs.set("startDate", filters.startDate);
+  if (filters?.endDate) qs.set("endDate", filters.endDate);
+  const path = qs.toString() ? `/documents?${qs.toString()}` : "/documents";
+  const data = await getJSON<{ documents?: DocumentVaultItem[] }>(path, "Failed to load documents");
+  return data.documents || [];
+}
+
+export async function updateDocumentMeta(
+  source: string,
+  id: number,
+  payload: { tags?: string; documentType?: string }
+): Promise<Receipt> {
+  const data = await patchJSON<{ receipt: Receipt }>(`/documents/${source}/${id}`, payload);
+  return data.receipt;
 }
