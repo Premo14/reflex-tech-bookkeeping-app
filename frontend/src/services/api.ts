@@ -55,16 +55,18 @@ import type {
   RuleScope,
   RuleSplitSpec,
   RuleTargetRecordType,
+  SalesTaxLiabilityReport,
   ScheduleCReport,
   ScoredDepositCandidate,
+  SnapshotConfig,
   StatementReconciliation,
+  TaxRate,
   TieOutDiagnostics,
   TransactionDetailResponse,
   TransactionFilters,
   TrialBalanceReport,
   UndoAuditLogResponse,
   UpdateChartAccountInput,
-  SnapshotConfig,
   Vendor,
   VendorSpendReport,
 } from "../types/models";
@@ -1633,5 +1635,71 @@ export async function getEntityTaxSummary(params?: {
   if (params?.taxMethod) qs.set("taxMethod", params.taxMethod);
   const path = qs.toString() ? `/reports/tax-summary?${qs.toString()}` : "/reports/tax-summary";
   const data = await getJSON<{ report: EntityTaxSummaryReport }>(path, "Failed to load tax summary");
+  return data.report;
+}
+
+// ---------------------------------------------------------
+// Sales Tax Rates & Sales Tax Liability Report
+// ---------------------------------------------------------
+
+export async function getTaxRates(params?: { activeOnly?: boolean }): Promise<TaxRate[]> {
+  const qs = new URLSearchParams();
+  if (params?.activeOnly) qs.set("activeOnly", "true");
+  const path = qs.toString() ? `/tax-rates?${qs.toString()}` : "/tax-rates";
+  const data = await getJSON<{ taxRates?: TaxRate[] }>(path, "Failed to load tax rates");
+  return data.taxRates || [];
+}
+
+export async function createTaxRate(input: {
+  name: string;
+  code: string;
+  jurisdiction: string;
+  agency?: string;
+  ratePercent: number;
+  isCompound?: boolean;
+  taxPayableAccountId?: number | null;
+  isTaxExempt?: boolean;
+  active?: boolean;
+}): Promise<TaxRate> {
+  const data = await postJSON<{ taxRate: TaxRate }>("/tax-rates", input);
+  return data.taxRate;
+}
+
+export async function updateTaxRate(
+  id: number,
+  input: Partial<{
+    name: string;
+    code: string;
+    jurisdiction: string;
+    agency: string;
+    ratePercent: number;
+    isCompound: boolean;
+    taxPayableAccountId: number | null;
+    isTaxExempt: boolean;
+    active: boolean;
+  }>
+): Promise<TaxRate> {
+  const data = await patchJSON<{ taxRate: TaxRate }>(`/tax-rates/${id}`, input);
+  return data.taxRate;
+}
+
+export async function deleteTaxRate(id: number): Promise<void> {
+  await deleteJSON<unknown>(`/tax-rates/${id}`);
+}
+
+export async function getSalesTaxLiabilityReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  basis?: "ACCRUAL" | "CASH";
+}): Promise<SalesTaxLiabilityReport> {
+  const qs = new URLSearchParams();
+  if (params?.startDate) qs.set("startDate", params.startDate);
+  if (params?.endDate) qs.set("endDate", params.endDate);
+  if (params?.basis) qs.set("basis", params.basis);
+  const path = qs.toString() ? `/reports/sales-tax-liability?${qs.toString()}` : "/reports/sales-tax-liability";
+  const data = await getJSON<{ report: SalesTaxLiabilityReport }>(
+    path,
+    "Failed to load sales tax liability report"
+  );
   return data.report;
 }

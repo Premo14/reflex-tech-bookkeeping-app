@@ -192,12 +192,19 @@ func SetupRoutes(app *fiber.App) {
 	// Period Summary (totals bar)
 	api.Get("/summary", controllers.GetSummary)
 
+	// Tax Rates
+	api.Get("/tax-rates", controllers.GetTaxRates)
+	api.Post("/tax-rates", controllers.CreateTaxRate)
+	api.Patch("/tax-rates/:id", controllers.UpdateTaxRate)
+	api.Delete("/tax-rates/:id", controllers.DeleteTaxRate)
+
 	// Reports
 	api.Get("/reports/available-tax-years", controllers.GetAvailableTaxYears)
 	api.Get("/reports/pl", controllers.GetProfitLoss)
 	api.Get("/reports/balance-sheet", controllers.GetBalanceSheet)
 	api.Get("/reports/schedule-c", controllers.GetScheduleCReport)
 	api.Get("/reports/tax-summary", controllers.GetEntityTaxSummary)
+	api.Get("/reports/sales-tax-liability", controllers.GetSalesTaxLiabilityReport)
 	api.Get("/reports/tax-pack", controllers.ExportTaxPackZip)
 	api.Get("/reports/cash-flow", controllers.GetCashFlowSummary)
 	api.Get("/reports/vendor-spend", controllers.GetVendorSpendReport)

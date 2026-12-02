@@ -7,6 +7,7 @@ import (
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/events"
 	"reflex-tech-bookkeeping-app-api/models"
+	"sort"
 	"strings"
 	"time"
 
@@ -1162,7 +1163,7 @@ func SyncInvoiceJournalEntries(database *gorm.DB, invoiceID uint) error {
 	sys := LoadSystemAccountIDs(database)
 
 	var inv models.Invoice
-	if err := database.Preload("LineItems").Preload("Payments").First(&inv, invoiceID).Error; err != nil {
+	if err := database.Preload("LineItems").Preload("LineItems.TaxRate").Preload("Payments").First(&inv, invoiceID).Error; err != nil {
 		deleteJournalEntriesBySource(database, "INVOICE", invoiceID)
 		return nil
 	}
@@ -1244,17 +1245,55 @@ func SyncInvoiceJournalEntries(database *gorm.DB, invoiceID uint) error {
 
 	taxCents := inv.TotalAmount.Abs().Cents - lineSumCents
 	if taxCents > 0 {
-		taxAccID := sys.SalesTaxPayableID
-		if taxAccID == 0 {
-			taxAccID = sys.SalesRevenueID
+		defaultTaxAccID := sys.SalesTaxPayableID
+		if defaultTaxAccID == 0 {
+			defaultTaxAccID = sys.SalesRevenueID
 		}
-		accrualLines = append(accrualLines, models.JournalLine{
-			LineOrder:      len(accrualLines),
-			ChartAccountID: taxAccID,
-			Credit:         models.Money{Cents: taxCents},
-			Description:    fmt.Sprintf("Invoice %s — Sales Tax Payable", inv.InvoiceNumber),
-			VendorOrClient: inv.ClientName,
-		})
+		taxByAcc := make(map[uint]int64)
+		taxLabelByAcc := make(map[uint]string)
+		var lineTaxSum int64
+		for _, ili := range inv.LineItems {
+			tCents := ili.TaxAmount.Abs().Cents
+			if tCents <= 0 {
+				continue
+			}
+			accID := defaultTaxAccID
+			if ili.TaxRate != nil && ili.TaxRate.TaxPayableAccountID != nil && *ili.TaxRate.TaxPayableAccountID > 0 {
+				accID = *ili.TaxRate.TaxPayableAccountID
+			}
+			taxByAcc[accID] += tCents
+			if ili.TaxRate != nil && ili.TaxRate.Jurisdiction != "" {
+				taxLabelByAcc[accID] = ili.TaxRate.Jurisdiction
+			}
+			lineTaxSum += tCents
+		}
+		if remainder := taxCents - lineTaxSum; remainder != 0 {
+			if remainder > 0 || taxByAcc[defaultTaxAccID] >= -remainder {
+				taxByAcc[defaultTaxAccID] += remainder
+			}
+		}
+
+		accIDs := make([]uint, 0, len(taxByAcc))
+		for id, amtCents := range taxByAcc {
+			if amtCents > 0 {
+				accIDs = append(accIDs, id)
+			}
+		}
+		sort.Slice(accIDs, func(i, j int) bool { return accIDs[i] < accIDs[j] })
+
+		for _, taxAccID := range accIDs {
+			desc := fmt.Sprintf("Invoice %s — Sales Tax Payable", inv.InvoiceNumber)
+			if jur := taxLabelByAcc[taxAccID]; jur != "" {
+				desc = fmt.Sprintf("Invoice %s — Sales Tax (%s)", inv.InvoiceNumber, jur)
+			}
+			accrualLines = append(accrualLines, models.JournalLine{
+				LineOrder:      len(accrualLines),
+				ChartAccountID: taxAccID,
+				Credit:         models.Money{Cents: taxByAcc[taxAccID]},
+				Description:    desc,
+				VendorOrClient: inv.ClientName,
+			})
+		}
 	}
 
 	status := "POSTED"

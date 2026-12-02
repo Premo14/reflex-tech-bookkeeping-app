@@ -871,6 +871,7 @@ func ExportTrialBalanceCSV(c fiber.Ctx) error {
 func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, error) {
 	var settings []models.AppSetting
 	var accounts []models.ChartAccount
+	var taxRates []models.TaxRate
 	var transactions []models.BankTransaction
 	var transactionSplits []models.BankTransactionSplit
 	var statements []models.BankStatement
@@ -904,6 +905,9 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 	if database != nil {
 		database.Find(&settings)
 		database.Order("code ASC").Find(&accounts)
+		if database.Migrator().HasTable(&models.TaxRate{}) {
+			database.Order("id ASC").Find(&taxRates)
+		}
 		database.Order("date ASC, id ASC").Find(&transactions)
 		if database.Migrator().HasTable(&models.BankTransactionSplit{}) {
 			database.Order("id ASC").Find(&transactionSplits)
@@ -980,6 +984,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 	counts := map[string]int{
 		"settings":                     len(settings),
 		"chartAccounts":                len(accounts),
+		"taxRates":                     len(taxRates),
 		"transactions":                 len(transactions),
 		"bankTransactionSplits":        len(transactionSplits),
 		"statements":                   len(statements),
@@ -1035,6 +1040,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		"data": fiber.Map{
 			"settings":                     settings,
 			"chartAccounts":                accounts,
+			"taxRates":                     taxRates,
 			"transactions":                 transactions,
 			"bankTransactionSplits":        transactionSplits,
 			"statements":                   statements,
@@ -1097,6 +1103,7 @@ type SystemBackupRestorePayload struct {
 	Data    struct {
 		Settings              []models.AppSetting             `json:"settings"`
 		ChartAccounts         []models.ChartAccount           `json:"chartAccounts"`
+		TaxRates              []models.TaxRate                `json:"taxRates"`
 		Transactions          []models.BankTransaction        `json:"transactions"`
 		BankTransactionSplits []models.BankTransactionSplit   `json:"bankTransactionSplits"`
 		Statements            []models.BankStatement          `json:"statements"`
@@ -1256,6 +1263,7 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 				&models.BankTransaction{},
 				&models.BankStatement{},
 				&models.BankRule{},
+				&models.TaxRate{},
 				&models.Vendor{},
 				&models.Customer{},
 				&models.ItemAuditLog{},
@@ -1322,6 +1330,40 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 					}
 					if oldID != 0 {
 						acctIDRemap[oldID] = a.ID
+					}
+				}
+			}
+		}
+
+		// 2b. Restore TaxRates & build oldID -> newID remap by Code
+		taxRateIDRemap := make(map[uint]uint)
+		remapTaxRateID := func(idPtr *uint) *uint {
+			if idPtr == nil || *idPtr == 0 {
+				return idPtr
+			}
+			if newID, ok := taxRateIDRemap[*idPtr]; ok {
+				return &newID
+			}
+			return idPtr
+		}
+		if tx.Migrator().HasTable(&models.TaxRate{}) {
+			for _, tr := range payload.Data.TaxRates {
+				oldID := tr.ID
+				tr.TaxPayableAccountID = remapAccountID(tr.TaxPayableAccountID)
+				var existing models.TaxRate
+				if tr.Code != "" && tx.Where("code = ?", tr.Code).First(&existing).Error == nil {
+					if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&tr).Error; err != nil {
+						return err
+					}
+					if oldID != 0 {
+						taxRateIDRemap[oldID] = existing.ID
+					}
+				} else {
+					if err := tx.Create(&tr).Error; err != nil {
+						return err
+					}
+					if oldID != 0 {
+						taxRateIDRemap[oldID] = tr.ID
 					}
 				}
 			}
@@ -1441,6 +1483,7 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 		if tx.Migrator().HasTable(&models.ExpenseLineItem{}) {
 			for _, eli := range payload.Data.ExpenseLineItems {
 				eli.ChartAccountID = remapAccountID(eli.ChartAccountID)
+				eli.TaxRateID = remapTaxRateID(eli.TaxRateID)
 				var existing models.ExpenseLineItem
 				if eli.ID != 0 && tx.Where("id = ?", eli.ID).First(&existing).Error == nil {
 					_ = tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&eli).Error
@@ -1454,6 +1497,7 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 		if tx.Migrator().HasTable(&models.InvoiceLineItem{}) {
 			for _, ili := range payload.Data.InvoiceLineItems {
 				ili.ChartAccountID = remapAccountID(ili.ChartAccountID)
+				ili.TaxRateID = remapTaxRateID(ili.TaxRateID)
 				var existing models.InvoiceLineItem
 				if ili.ID != 0 && tx.Where("id = ?", ili.ID).First(&existing).Error == nil {
 					_ = tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&ili).Error

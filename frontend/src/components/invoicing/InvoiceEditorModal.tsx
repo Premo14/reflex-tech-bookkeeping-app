@@ -1,8 +1,10 @@
+import { useEffect, useState } from "react";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
-import type { Customer, InvoiceLineItem } from "../../types/models";
+import * as api from "../../services/api";
+import type { Customer, InvoiceLineItem, TaxRate } from "../../types/models";
 import type { SubClassGroup } from "../../utils/accountHierarchy";
 import { calculateDueDateFromTerms } from "../../utils/dateUtils";
 import { formatCents, formatCurrency, toCents } from "../../utils/formatCurrency";
@@ -12,6 +14,7 @@ interface InvoiceEditorModalProps {
   isOpen: boolean;
   editingId: number | null;
   customers?: Customer[];
+  taxRates?: TaxRate[];
   customerId?: number | null;
   onSelectCustomer?: (customer: Customer | null) => void;
   clientName: string;
@@ -50,6 +53,7 @@ export function InvoiceEditorModal({
   isOpen,
   editingId,
   customers = [],
+  taxRates: propTaxRates,
   customerId = null,
   onSelectCustomer,
   clientName,
@@ -83,9 +87,46 @@ export function InvoiceEditorModal({
   onSave,
   onClose,
 }: InvoiceEditorModalProps) {
+  const [fetchedTaxRates, setFetchedTaxRates] = useState<TaxRate[]>([]);
+  useEffect(() => {
+    if (!isOpen || propTaxRates !== undefined) return;
+    let active = true;
+    try {
+      const fetchRates = Object.prototype.hasOwnProperty.call(api, "getTaxRates")
+        ? api.getTaxRates
+        : undefined;
+      if (typeof fetchRates === "function") {
+        fetchRates({ activeOnly: true })
+          .then((list) => {
+            if (active) setFetchedTaxRates(list);
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Partial test mocks may omit optional getTaxRates
+    }
+    return () => {
+      active = false;
+    };
+  }, [isOpen, propTaxRates]);
+
+  const availableTaxRates = propTaxRates ?? fetchedTaxRates;
+  const selectedCustomer = customers.find((c) => c.id === customerId);
+  const customerExempt = Boolean(selectedCustomer?.isTaxExempt);
+
   const subtotalCents = lineItems.reduce((sum, item) => sum + toCents(item.amount), 0);
+  const hasLineTaxRates = lineItems.some((item) => item.taxRateId != null && item.taxRateId > 0);
   const effectiveTaxRate = Number.isFinite(taxRate) && taxRate > 0 ? taxRate : 0;
-  const taxAmountCents = Math.round((subtotalCents * effectiveTaxRate) / 100);
+  const taxAmountCents = customerExempt
+    ? 0
+    : hasLineTaxRates
+      ? lineItems.reduce((sum, item) => {
+          if (item.isTaxable === false || !item.taxRateId) return sum;
+          const matchedRate = availableTaxRates.find((r) => r.id === item.taxRateId);
+          if (!matchedRate || matchedRate.isTaxExempt || matchedRate.ratePercent <= 0) return sum;
+          return sum + Math.round((toCents(item.amount) * matchedRate.ratePercent) / 100);
+        }, 0)
+      : Math.round((subtotalCents * effectiveTaxRate) / 100);
   const totalCents = subtotalCents + taxAmountCents;
 
   return (
@@ -323,6 +364,42 @@ export function InvoiceEditorModal({
                     placeholder="Price"
                   />
                 </div>
+                <div className="w-20 shrink-0">
+                  <Input
+                    aria-label={`Line item ${idx + 1} discount percent`}
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    max="100"
+                    value={item.discountPercent ?? 0}
+                    onChange={(e) => onLineItemChange(idx, { discountPercent: Number(e.target.value) })}
+                    placeholder="Disc %"
+                    title="Line discount (%)"
+                  />
+                </div>
+                {availableTaxRates.length > 0 && (
+                  <div className="w-36 shrink-0">
+                    <Select
+                      aria-label={`Line item ${idx + 1} tax rate`}
+                      value={item.taxRateId ?? ""}
+                      onChange={(e) => {
+                        const val = e.target.value ? Number(e.target.value) : null;
+                        const matchedRate = val ? availableTaxRates.find((r) => r.id === val) : undefined;
+                        onLineItemChange(idx, {
+                          taxRateId: val,
+                          isTaxable: matchedRate ? !matchedRate.isTaxExempt : true,
+                        });
+                      }}
+                    >
+                      <option value="">Default Tax</option>
+                      {availableTaxRates.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.code} ({r.isTaxExempt ? "0%" : `${r.ratePercent}%`})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
                 <div className="w-24 font-mono tabular-nums font-bold text-right text-xs text-white px-2">
                   {formatCurrency(item.amount)}
                 </div>
@@ -386,16 +463,19 @@ export function InvoiceEditorModal({
               <span className="font-mono tabular-nums text-white">{formatCents(subtotalCents)}</span>
             </div>
             <div className="flex justify-between items-center text-zinc-400">
-              <label htmlFor="inv-tax-rate">Tax Rate (%):</label>
+              <label htmlFor="inv-tax-rate">
+                Tax Rate (%){hasLineTaxRates ? " [Line]" : ""}:
+              </label>
               <input
                 id="inv-tax-rate"
                 type="number"
                 step="0.1"
                 min="0"
                 max="100"
-                value={taxRate}
+                disabled={hasLineTaxRates || customerExempt}
+                value={hasLineTaxRates || customerExempt ? 0 : taxRate}
                 onChange={(e) => onChangeTaxRate(Number(e.target.value))}
-                className="w-16 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-right font-mono tabular-nums text-xs text-white focus:outline-none focus:border-emerald-500"
+                className="w-16 bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-right font-mono tabular-nums text-xs text-white focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
             </div>
             <div className="flex justify-between text-zinc-400">

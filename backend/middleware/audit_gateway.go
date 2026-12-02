@@ -72,6 +72,11 @@ var routeAuditRegistry = map[string]routeAuditSpec{
 	"PATCH /api/accounts/:id": {Action: "UPDATE", Category: "ACCOUNTS", EntityType: "account", Summary: "Updated chart account"},
 	"DELETE /api/accounts/:id": {Action: "DELETE", Category: "ACCOUNTS", EntityType: "account", Summary: "Deleted chart account"},
 
+	// Tax Rates
+	"POST /api/tax-rates":      {Action: "CREATE", Category: "SETTINGS", EntityType: "tax_rate", Summary: "Created sales tax rate"},
+	"PATCH /api/tax-rates/:id": {Action: "UPDATE", Category: "SETTINGS", EntityType: "tax_rate", Summary: "Updated sales tax rate"},
+	"DELETE /api/tax-rates/:id": {Action: "DELETE", Category: "SETTINGS", EntityType: "tax_rate", Summary: "Deleted sales tax rate"},
+
 	// General Ledger & Journal Entries
 	"POST /api/journal-entries":                    {Action: "CREATE", Category: "JOURNAL", EntityType: "journal_entry", Summary: "Created manual journal entry"},
 	"POST /api/journal-entries/year-end-close":     {Action: "YEAR_END_CLOSE", Category: "JOURNAL", EntityType: "journal_entry", Summary: "Executed fiscal year-end close"},

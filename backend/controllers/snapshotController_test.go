@@ -27,6 +27,7 @@ func setupSnapshotTestDB(t *testing.T) *gorm.DB {
 	}
 	err = testDB.AutoMigrate(
 		&models.ChartAccount{},
+		&models.TaxRate{},
 		&models.AppSetting{},
 		&models.Vendor{},
 		&models.Customer{},

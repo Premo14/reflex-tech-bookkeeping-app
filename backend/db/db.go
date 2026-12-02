@@ -79,6 +79,7 @@ func InitSchemaAndSeed(database *gorm.DB) {
 	// (BankStatement, BankTransaction, Expense), so it goes first.
 	DB.AutoMigrate(
 		&models.ChartAccount{},
+		&models.TaxRate{},
 		&models.AppSetting{},
 		&models.Vendor{},
 		&models.Customer{},

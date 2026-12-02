@@ -2466,3 +2466,245 @@ func GetAvailableTaxYears(c fiber.Ctx) error {
 		"years": years,
 	})
 }
+
+type salesTaxJurisdictionRow struct {
+	TaxRateID    *uint        `json:"taxRateId,omitempty"`
+	Code         string       `json:"code"`
+	Name         string       `json:"name"`
+	Jurisdiction string       `json:"jurisdiction"`
+	Agency       string       `json:"agency"`
+	RatePercent  float64      `json:"ratePercent"`
+	IsTaxExempt  bool         `json:"isTaxExempt"`
+	InvoiceCount int          `json:"invoiceCount"`
+	TaxableSales models.Money `json:"taxableSales"`
+	ExemptSales  models.Money `json:"exemptSales"`
+	TaxCollected models.Money `json:"taxCollected"`
+}
+
+// GetSalesTaxLiabilityReport compiles jurisdiction-level sales tax liability for ACCRUAL or CASH basis.
+func GetSalesTaxLiabilityReport(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	basis := resolveAccountingBasis(c)
+	startStr := strings.TrimSpace(c.Query("startDate"))
+	endStr := strings.TrimSpace(c.Query("endDate"))
+
+	var startTime, endTime *time.Time
+	if startStr != "" {
+		if t, err := parseDateFlexible(startStr); err == nil {
+			s := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+			startTime = &s
+		}
+	}
+	if endStr != "" {
+		if t, err := parseDateFlexible(endStr); err == nil {
+			e := time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 999999999, time.UTC)
+			endTime = &e
+		}
+	}
+
+	inDateRange := func(dt time.Time) bool {
+		if startTime != nil && dt.Before(*startTime) {
+			return false
+		}
+		if endTime != nil && dt.After(*endTime) {
+			return false
+		}
+		return true
+	}
+
+	var invoices []models.Invoice
+	if err := db.DB.
+		Preload("CustomerRef").
+		Preload("LineItems.TaxRate").
+		Preload("Payments").
+		Where("deleted_at IS NULL AND status NOT IN ('DRAFT', 'VOID') AND COALESCE(review_status, 'APPROVED') NOT IN ('IGNORED', 'DELETED', 'PENDING')").
+		Order("issue_date ASC, id ASC").
+		Find(&invoices).Error; err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to query invoices for sales tax report"})
+	}
+
+	type accKey struct {
+		Jurisdiction string
+		Agency       string
+		RateName     string
+		RatePercent  float64
+		IsTaxExempt  bool
+	}
+	buckets := make(map[accKey]*salesTaxJurisdictionRow)
+	seenInvoices := make(map[accKey]map[uint]bool)
+
+	addToBucket := func(k accKey, taxRateID *uint, code string, invID uint, taxableCents, exemptCents, taxCents int64) {
+		row, ok := buckets[k]
+		if !ok {
+			row = &salesTaxJurisdictionRow{
+				TaxRateID:    taxRateID,
+				Code:         code,
+				Name:         k.RateName,
+				Jurisdiction: k.Jurisdiction,
+				Agency:       k.Agency,
+				RatePercent:  k.RatePercent,
+				IsTaxExempt:  k.IsTaxExempt,
+			}
+			buckets[k] = row
+			seenInvoices[k] = make(map[uint]bool)
+		}
+		row.TaxableSales.Cents += taxableCents
+		row.ExemptSales.Cents += exemptCents
+		row.TaxCollected.Cents += taxCents
+		if !seenInvoices[k][invID] {
+			seenInvoices[k][invID] = true
+			row.InvoiceCount++
+		}
+	}
+
+	var totalTaxableCents, totalExemptCents, totalTaxCollectedCents int64
+
+	for _, inv := range invoices {
+		totalCents := inv.TotalAmount.Abs().Cents
+		if totalCents <= 0 {
+			continue
+		}
+
+		// Determine cash/accrual weighting factor
+		weightNum := totalCents
+		weightDen := totalCents
+		if basis == "CASH" {
+			var paidInRange int64
+			for _, p := range inv.Payments {
+				if inDateRange(p.PaidDate) {
+					paidInRange += p.GrossAmount.Abs().Cents
+				}
+			}
+			if paidInRange <= 0 && inv.PaidDate != nil && len(inv.Payments) == 0 && inDateRange(*inv.PaidDate) {
+				paidInRange = inv.AmountPaid.Abs().Cents
+				if paidInRange <= 0 && inv.Status == "PAID" {
+					paidInRange = totalCents
+				}
+			}
+			if paidInRange <= 0 {
+				continue
+			}
+			if paidInRange > totalCents {
+				paidInRange = totalCents
+			}
+			weightNum = paidInRange
+		} else {
+			if !inDateRange(inv.IssueDate) {
+				continue
+			}
+		}
+
+		scaleCents := func(cents int64) int64 {
+			if weightNum == weightDen {
+				return cents
+			}
+			return int64(math.Round(float64(cents) * float64(weightNum) / float64(weightDen)))
+		}
+
+		customerExempt := inv.CustomerRef != nil && inv.CustomerRef.IsTaxExempt
+
+		hasLineRates := false
+		for _, ili := range inv.LineItems {
+			if ili.TaxRateID != nil || ili.TaxAmount.Cents > 0 {
+				hasLineRates = true
+				break
+			}
+		}
+
+		if hasLineRates && len(inv.LineItems) > 0 {
+			for _, ili := range inv.LineItems {
+				lineSales := scaleCents(ili.Amount.Abs().Cents)
+				lineTax := scaleCents(ili.TaxAmount.Abs().Cents)
+				if ili.TaxRate != nil {
+					isEx := customerExempt || !ili.IsTaxable || ili.TaxRate.IsTaxExempt || ili.TaxRate.RatePercent <= 0
+					trID := ili.TaxRate.ID
+					k := accKey{
+						Jurisdiction: ili.TaxRate.Jurisdiction,
+						Agency:       ili.TaxRate.Agency,
+						RateName:     ili.TaxRate.Name,
+						RatePercent:  ili.TaxRate.RatePercent,
+						IsTaxExempt:  isEx,
+					}
+					if isEx {
+						totalExemptCents += lineSales
+						addToBucket(k, &trID, ili.TaxRate.Code, inv.ID, 0, lineSales, 0)
+					} else {
+						totalTaxableCents += lineSales
+						totalTaxCollectedCents += lineTax
+						addToBucket(k, &trID, ili.TaxRate.Code, inv.ID, lineSales, 0, lineTax)
+					}
+				} else {
+					totalExemptCents += lineSales
+					k := accKey{
+						Jurisdiction: "Exempt / Untaxed Lines",
+						Agency:       "—",
+						RateName:     "Tax Exempt / Non-Taxable",
+						RatePercent:  0,
+						IsTaxExempt:  true,
+					}
+					addToBucket(k, nil, "EXEMPT", inv.ID, 0, lineSales, 0)
+				}
+			}
+			continue
+		}
+
+		// Legacy header-level flat TaxRate fallback
+		subCents := inv.Subtotal.Abs().Cents
+		if subCents == 0 && totalCents >= inv.TaxAmount.Abs().Cents {
+			subCents = totalCents - inv.TaxAmount.Abs().Cents
+		}
+		scaledSub := scaleCents(subCents)
+		scaledTax := scaleCents(inv.TaxAmount.Abs().Cents)
+		if customerExempt || (inv.TaxRate <= 0 && scaledTax == 0) {
+			totalExemptCents += scaledSub
+			k := accKey{
+				Jurisdiction: "General / Untaxed",
+				Agency:       "—",
+				RateName:     "Untaxed / Zero Rate",
+				RatePercent:  0,
+				IsTaxExempt:  true,
+			}
+			addToBucket(k, nil, "EXEMPT", inv.ID, 0, scaledSub, 0)
+		} else {
+			totalTaxableCents += scaledSub
+			totalTaxCollectedCents += scaledTax
+			k := accKey{
+				Jurisdiction: "General / Flat Invoice Tax",
+				Agency:       "Invoice Header Rate",
+				RateName:     fmt.Sprintf("Flat %.2f%%", inv.TaxRate),
+				RatePercent:  inv.TaxRate,
+				IsTaxExempt:  false,
+			}
+			addToBucket(k, nil, "FLAT", inv.ID, scaledSub, 0, scaledTax)
+		}
+	}
+
+	rows := make([]salesTaxJurisdictionRow, 0, len(buckets))
+	for _, r := range buckets {
+		rows = append(rows, *r)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Jurisdiction != rows[j].Jurisdiction {
+			return rows[i].Jurisdiction < rows[j].Jurisdiction
+		}
+		if rows[i].Name != rows[j].Name {
+			return rows[i].Name < rows[j].Name
+		}
+		return rows[i].RatePercent < rows[j].RatePercent
+	})
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status": "success",
+		"report": fiber.Map{
+			"startDate":         startStr,
+			"endDate":           endStr,
+			"basis":             basis,
+			"totalTaxableSales": models.NewMoneyFromCents(totalTaxableCents),
+			"totalExemptSales":  models.NewMoneyFromCents(totalExemptCents),
+			"totalTaxCollected": models.NewMoneyFromCents(totalTaxCollectedCents),
+			"jurisdictions":     rows,
+		},
+	})
+}

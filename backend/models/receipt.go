@@ -98,6 +98,8 @@ type ExpenseLineItem struct {
 	AllocatedTax      Money         `gorm:"column:allocated_tax;default:0" json:"allocatedTax"`
 	AllocatedTip      Money         `gorm:"column:allocated_tip;default:0" json:"allocatedTip"`
 	TotalLineAmount   Money         `gorm:"column:total_line_amount;not null;default:0" json:"totalLineAmount"` // Amount - AllocatedDiscount + AllocatedTax + AllocatedTip
+	TaxRateID         *uint         `gorm:"column:tax_rate_id;index" json:"taxRateId,omitempty"`
+	TaxRate           *TaxRate      `gorm:"foreignKey:TaxRateID" json:"taxRate,omitempty"`
 	ChartAccountID    *uint         `gorm:"column:chart_account_id;index" json:"chartAccountId"`
 	ChartAccount      *ChartAccount `gorm:"foreignKey:ChartAccountID" json:"chartAccount,omitempty"`
 	InvoiceID         *uint         `gorm:"column:invoice_id;index" json:"invoiceId,omitempty"`

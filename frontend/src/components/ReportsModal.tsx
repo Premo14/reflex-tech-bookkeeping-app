@@ -16,6 +16,7 @@ import {
   getGeneralLedgerReport,
   getProfitLoss,
   getReportDrilldown,
+  getSalesTaxLiabilityReport,
   getScheduleCReport,
   getSettings,
   getTaxPackDownloadUrl,
@@ -35,6 +36,7 @@ import type {
   EntityTaxSummaryReport,
   JournalEntry,
   ProfitLossReport,
+  SalesTaxLiabilityReport,
   ScheduleCReport,
   TieOutDiagnostics,
   TrialBalanceReport,
@@ -54,6 +56,7 @@ import { CashFlowTab } from "./reports/CashFlowTab";
 import { GeneralLedgerTab } from "./reports/GeneralLedgerTab";
 import { ProfitLossTab } from "./reports/ProfitLossTab";
 import { ReportPrintDocument } from "./reports/ReportPrintDocument";
+import { SalesTaxTab } from "./reports/SalesTaxTab";
 import { ScheduleCTab } from "./reports/ScheduleCTab";
 import { TaxSummaryTab } from "./reports/TaxSummaryTab";
 import { TrialBalanceTab } from "./reports/TrialBalanceTab";
@@ -83,6 +86,7 @@ export type ReportTab =
   | "ap_aging"
   | "schedule_c"
   | "tax_summary"
+  | "sales_tax"
   | "trial_balance"
   | "general_ledger";
 
@@ -123,6 +127,7 @@ const REPORT_TABS: Array<{ id: ReportTab; label: string }> = [
   { id: "ap_aging", label: "A/P Aging" },
   { id: "schedule_c", label: "Schedule C" },
   { id: "tax_summary", label: "Tax Summary" },
+  { id: "sales_tax", label: "Sales Tax" },
   { id: "trial_balance", label: "Trial Balance" },
   { id: "general_ledger", label: "General Ledger" },
 ];
@@ -131,6 +136,7 @@ const RANGE_TABS = new Set<ReportTab>([
   "pl",
   "cash_flow",
   "vendor_spend",
+  "sales_tax",
   "trial_balance",
   "general_ledger",
 ]);
@@ -202,6 +208,7 @@ export default function ReportsModal({
   const [apAgingReport, setApAgingReport] = useState<APAgingReport | null>(null);
   const [scheduleCReport, setScheduleCReport] = useState<ScheduleCReport | null>(null);
   const [entityTaxReport, setEntityTaxReport] = useState<EntityTaxSummaryReport | null>(null);
+  const [salesTaxReport, setSalesTaxReport] = useState<SalesTaxLiabilityReport | null>(null);
   const [trialBalanceReport, setTrialBalanceReport] = useState<TrialBalanceReport | null>(null);
   const [glEntries, setGlEntries] = useState<JournalEntry[]>([]);
 
@@ -355,6 +362,11 @@ export default function ReportsModal({
         case "tax_summary": {
           const data = await getEntityTaxSummary({ year: taxYear, taxMethod });
           setEntityTaxReport(data);
+          break;
+        }
+        case "sales_tax": {
+          const data = await getSalesTaxLiabilityReport({ startDate, endDate, basis });
+          setSalesTaxReport(data);
           break;
         }
         case "trial_balance": {
@@ -1198,6 +1210,14 @@ export default function ReportsModal({
             }}
             onInspectAccount={handleInspectAccount}
             onOpenBalanceSheet={() => setActiveTab("balance_sheet")}
+          />
+        )}
+
+        {activeTab === "sales_tax" && (
+          <SalesTaxTab
+            report={salesTaxReport}
+            isLoading={isLoading}
+            basis={basis}
           />
         )}
 

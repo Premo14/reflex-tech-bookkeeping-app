@@ -65,6 +65,8 @@ export interface ExpenseLineItem {
   allocatedTax?: number;
   allocatedTip?: number;
   totalLineAmount?: number;
+  taxRateId?: number | null;
+  taxRate?: TaxRate;
   chartAccountId?: number | null;
   chartAccount?: ChartAccount;
   invoiceId?: number | null;
@@ -677,6 +679,48 @@ export interface ScheduleCReport {
   quarterlyDeadlines?: QuarterlyTaxDeadline[];
 }
 
+export interface TaxRate {
+  id: number;
+  name: string;
+  code: string;
+  jurisdiction: string;
+  agency?: string;
+  ratePercent: number;
+  isCompound: boolean;
+  componentsJson?: string;
+  taxPayableAccountId?: number | null;
+  taxPayableAccount?: ChartAccount;
+  taxFormLine?: string;
+  isTaxExempt: boolean;
+  active: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SalesTaxJurisdictionRow {
+  taxRateId?: number | null;
+  code: string;
+  name: string;
+  jurisdiction: string;
+  agency: string;
+  ratePercent: number;
+  isTaxExempt: boolean;
+  invoiceCount: number;
+  taxableSales: number;
+  exemptSales: number;
+  taxCollected: number;
+}
+
+export interface SalesTaxLiabilityReport {
+  startDate: string;
+  endDate: string;
+  basis: "ACCRUAL" | "CASH" | string;
+  totalTaxableSales: number;
+  totalExemptSales: number;
+  totalTaxCollected: number;
+  jurisdictions: SalesTaxJurisdictionRow[];
+}
+
 export interface InvoiceLineItem {
   id?: number;
   invoiceId?: number;
@@ -684,8 +728,13 @@ export interface InvoiceLineItem {
   description: string;
   quantity: number;
   unitPrice: number;
+  discountPercent?: number;
+  discountAmount?: number;
   amount: number;
   isTaxable?: boolean;
+  taxRateId?: number | null;
+  taxRate?: TaxRate;
+  taxAmount?: number;
   chartAccountId?: number | null;
   chartAccount?: ChartAccount;
 }

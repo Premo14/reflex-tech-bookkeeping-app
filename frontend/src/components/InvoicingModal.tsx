@@ -357,9 +357,17 @@ export default function InvoicingModal({
       prev.map((item, i) => {
         if (i !== idx) return item;
         const updated = { ...item, ...patch };
-        if (patch.quantity !== undefined || patch.unitPrice !== undefined) {
-          const lineCents = Math.round(updated.quantity * toCents(updated.unitPrice));
-          updated.amount = fromCents(lineCents);
+        if (
+          patch.quantity !== undefined ||
+          patch.unitPrice !== undefined ||
+          patch.discountPercent !== undefined
+        ) {
+          const grossCents = Math.round(updated.quantity * toCents(updated.unitPrice));
+          const discPct = Math.min(100, Math.max(0, Number(updated.discountPercent) || 0));
+          const discCents = Math.round((grossCents * discPct) / 100);
+          updated.discountPercent = discPct;
+          updated.discountAmount = fromCents(discCents);
+          updated.amount = fromCents(Math.max(0, grossCents - discCents));
         }
         return updated;
       })

@@ -61,8 +61,13 @@ type InvoiceLineItem struct {
 	Description             string        `json:"description"`
 	Quantity                float64       `json:"quantity"`
 	UnitPrice               float64       `json:"unitPrice"`
+	DiscountPercent         float64       `gorm:"column:discount_percent;default:0" json:"discountPercent"`
+	DiscountAmount          Money         `gorm:"column:discount_amount;default:0" json:"discountAmount"`
 	Amount                  Money         `json:"amount"`
 	IsTaxable               bool          `gorm:"column:is_taxable;default:true" json:"isTaxable"`
+	TaxRateID               *uint         `gorm:"column:tax_rate_id;index" json:"taxRateId,omitempty"`
+	TaxRate                 *TaxRate      `gorm:"foreignKey:TaxRateID" json:"taxRate,omitempty"`
+	TaxAmount               Money         `gorm:"column:tax_amount;default:0" json:"taxAmount"`
 	ChartAccountID          *uint         `gorm:"column:chart_account_id;index" json:"chartAccountId,omitempty"`
 	ChartAccount            *ChartAccount `gorm:"foreignKey:ChartAccountID" json:"chartAccount,omitempty"`
 	SourceExpenseLineItemID *uint         `gorm:"column:source_expense_line_item_id;index" json:"sourceExpenseLineItemId,omitempty"`

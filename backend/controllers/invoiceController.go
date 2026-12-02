@@ -3,6 +3,7 @@ package controllers
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/events"
 	"reflex-tech-bookkeeping-app-api/models"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -270,6 +272,7 @@ func GetInvoice(c fiber.Ctx) error {
 			return gdb.Order("line_order ASC, id ASC")
 		}).
 		Preload("LineItems.ChartAccount").
+		Preload("LineItems.TaxRate").
 		Preload("Payments", func(gdb *gorm.DB) *gorm.DB {
 			return gdb.Order("paid_date ASC, id ASC")
 		}).
@@ -298,21 +301,148 @@ func GetInvoice(c fiber.Ctx) error {
 	})
 }
 
+type InvoiceLineItemInput struct {
+	ID                      uint         `json:"id,omitempty"`
+	InvoiceID               uint         `json:"invoiceId,omitempty"`
+	LineOrder               int          `json:"lineOrder"`
+	Description             string       `json:"description"`
+	Quantity                float64      `json:"quantity"`
+	UnitPrice               float64      `json:"unitPrice"`
+	DiscountPercent         float64      `json:"discountPercent"`
+	DiscountAmount          models.Money `json:"discountAmount"`
+	Amount                  models.Money `json:"amount"`
+	IsTaxable               *bool        `json:"isTaxable"`
+	TaxRateID               *uint        `json:"taxRateId,omitempty"`
+	TaxAmount               models.Money `json:"taxAmount"`
+	ChartAccountID          *uint        `json:"chartAccountId,omitempty"`
+	SourceExpenseLineItemID *uint        `json:"sourceExpenseLineItemId,omitempty"`
+}
+
 type CreateInvoiceInput struct {
-	InvoiceNumber     string                   `json:"invoiceNumber"`
-	CustomerID        *uint                    `json:"customerId"`
-	ClientName        string                   `json:"clientName"`
-	ClientEmail       string                   `json:"clientEmail"`
-	ClientAddress     string                   `json:"clientAddress"`
-	IssueDate         string                   `json:"issueDate"`
-	DueDate           string                   `json:"dueDate"`
-	Items             []models.InvoiceLineItem `json:"items"`
-	LineItems         []models.InvoiceLineItem `json:"lineItems"`
-	TaxRate           float64                  `json:"taxRate"`
-	Notes             string                   `json:"notes"`
-	PaymentTerms      string                   `json:"paymentTerms"`
-	Status            string                   `json:"status"`
-	CategoryAccountID *uint                    `json:"categoryAccountId"`
+	InvoiceNumber     string                 `json:"invoiceNumber"`
+	CustomerID        *uint                  `json:"customerId"`
+	ClientName        string                 `json:"clientName"`
+	ClientEmail       string                 `json:"clientEmail"`
+	ClientAddress     string                 `json:"clientAddress"`
+	IssueDate         string                 `json:"issueDate"`
+	DueDate           string                 `json:"dueDate"`
+	Items             []InvoiceLineItemInput `json:"items"`
+	LineItems         []InvoiceLineItemInput `json:"lineItems"`
+	TaxRate           float64                `json:"taxRate"`
+	Notes             string                 `json:"notes"`
+	PaymentTerms      string                 `json:"paymentTerms"`
+	Status            string                 `json:"status"`
+	CategoryAccountID *uint                  `json:"categoryAccountId"`
+}
+
+func resolveInvoiceLinesAndTotals(database *gorm.DB, customerID *uint, flatTaxRate float64, rawItems []InvoiceLineItemInput) ([]models.InvoiceLineItem, models.Money, models.Money, error) {
+	customerExempt := false
+	if customerID != nil && *customerID > 0 {
+		var cust models.Customer
+		if err := database.First(&cust, *customerID).Error; err == nil && cust.IsTaxExempt {
+			customerExempt = true
+		}
+	}
+
+	rateIDSet := make(map[uint]bool)
+	hasLineTaxRates := false
+	for _, in := range rawItems {
+		if in.TaxRateID != nil && *in.TaxRateID > 0 {
+			hasLineTaxRates = true
+			rateIDSet[*in.TaxRateID] = true
+		}
+	}
+
+	rateMap := make(map[uint]models.TaxRate)
+	if len(rateIDSet) > 0 {
+		ids := make([]uint, 0, len(rateIDSet))
+		for id := range rateIDSet {
+			ids = append(ids, id)
+		}
+		var rates []models.TaxRate
+		if err := database.Where("id IN ?", ids).Find(&rates).Error; err != nil {
+			return nil, models.Money{}, models.Money{}, fmt.Errorf("failed to resolve tax rates")
+		}
+		for _, r := range rates {
+			rateMap[r.ID] = r
+		}
+		for _, id := range ids {
+			if _, ok := rateMap[id]; !ok {
+				return nil, models.Money{}, models.Money{}, fmt.Errorf("tax rate %d not found", id)
+			}
+		}
+	}
+
+	lines := make([]models.InvoiceLineItem, 0, len(rawItems))
+	var subtotal models.Money
+	var lineTaxTotal models.Money
+
+	for i, in := range rawItems {
+		isTaxable := true
+		if in.IsTaxable != nil {
+			isTaxable = *in.IsTaxable
+		}
+
+		grossCents := int64(math.Round(in.Quantity * in.UnitPrice * 100.0))
+		discPercent := in.DiscountPercent
+		if discPercent < 0 {
+			discPercent = 0
+		} else if discPercent > 100 {
+			discPercent = 100
+		}
+		discCents := in.DiscountAmount.Cents
+		if discCents <= 0 && discPercent > 0 {
+			discCents = int64(math.Round(float64(grossCents) * discPercent / 100.0))
+		}
+		if discCents < 0 {
+			discCents = 0
+		} else if grossCents > 0 && discCents > grossCents {
+			discCents = grossCents
+		}
+
+		var lineAmt models.Money
+		if discCents > 0 || discPercent > 0 {
+			lineAmt = models.NewMoneyFromCents(grossCents - discCents)
+		} else if in.Amount.Cents > 0 {
+			lineAmt = in.Amount
+		} else {
+			lineAmt = models.NewMoneyFromCents(grossCents)
+		}
+
+		var lineTax models.Money
+		if hasLineTaxRates && isTaxable && !customerExempt && in.TaxRateID != nil && *in.TaxRateID > 0 {
+			if rate, ok := rateMap[*in.TaxRateID]; ok && !rate.IsTaxExempt && rate.RatePercent > 0 {
+				lineTax = models.NewMoneyFromCents(int64(math.Round(float64(lineAmt.Cents) * rate.RatePercent / 100.0)))
+			}
+		}
+
+		line := models.InvoiceLineItem{
+			LineOrder:               i,
+			Description:             in.Description,
+			Quantity:                in.Quantity,
+			UnitPrice:               in.UnitPrice,
+			DiscountPercent:         discPercent,
+			DiscountAmount:          models.NewMoneyFromCents(discCents),
+			Amount:                  lineAmt,
+			IsTaxable:               isTaxable,
+			TaxRateID:               normalizeOptionalID(in.TaxRateID),
+			TaxAmount:               lineTax,
+			ChartAccountID:          normalizeOptionalID(in.ChartAccountID),
+			SourceExpenseLineItemID: normalizeOptionalID(in.SourceExpenseLineItemID),
+		}
+		subtotal = subtotal.Add(lineAmt)
+		lineTaxTotal = lineTaxTotal.Add(lineTax)
+		lines = append(lines, line)
+	}
+
+	var taxAmount models.Money
+	if hasLineTaxRates {
+		taxAmount = lineTaxTotal
+	} else if flatTaxRate > 0 && !customerExempt {
+		taxAmount = subtotal.PercentOf(flatTaxRate)
+	}
+
+	return lines, subtotal, taxAmount, nil
 }
 
 // CreateInvoice generates a new client invoice.
@@ -362,25 +492,13 @@ func CreateInvoice(c fiber.Ctx) error {
 	}
 
 	// Calculate Line Items and Totals using exact integer-cent Money arithmetic
-	var subtotal models.Money
-	for i := range input.Items {
-		it := &input.Items[i]
-		it.LineOrder = i
-		lineAmt := models.NewMoney(it.Quantity * it.UnitPrice)
-		if it.Amount.Cents > 0 {
-			lineAmt = it.Amount
-		}
-		it.Amount = lineAmt
-		subtotal = subtotal.Add(lineAmt)
-	}
-
-	var taxAmount models.Money
-	if input.TaxRate > 0 {
-		taxAmount = subtotal.PercentOf(input.TaxRate)
+	resolvedLines, subtotal, taxAmount, err := resolveInvoiceLinesAndTotals(db.DB, normalizeOptionalID(input.CustomerID), input.TaxRate, input.Items)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 	totalAmount := subtotal.Add(taxAmount)
 
-	itemsJSON, _ := json.Marshal(input.Items)
+	itemsJSON, _ := json.Marshal(resolvedLines)
 
 	status := strings.ToUpper(strings.TrimSpace(input.Status))
 	if status == "" {
@@ -441,26 +559,16 @@ func CreateInvoice(c fiber.Ctx) error {
 	}
 
 	// Persist relational InvoiceLineItems
-	for idx, it := range input.Items {
-		lineCatID := normalizeOptionalID(it.ChartAccountID)
-		if lineCatID == nil {
-			lineCatID = catID
-		}
-		row := models.InvoiceLineItem{
-			InvoiceID:      invoice.ID,
-			LineOrder:      idx,
-			Description:    it.Description,
-			Quantity:       it.Quantity,
-			UnitPrice:      it.UnitPrice,
-			Amount:         it.Amount,
-			IsTaxable:      true,
-			ChartAccountID: lineCatID,
+	for _, row := range resolvedLines {
+		row.InvoiceID = invoice.ID
+		if row.ChartAccountID == nil {
+			row.ChartAccountID = catID
 		}
 		db.DB.Create(&row)
 	}
 
 	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
-	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").First(&invoice, invoice.ID)
+	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("LineItems.TaxRate").Preload("Payments").First(&invoice, invoice.ID)
 
 	events.Broadcast("INVOICES_UPDATED", nil)
 	if invoice.Status == "SENT" || invoice.Status == "OVERDUE" || invoice.Status == "PARTIALLY_PAID" {
@@ -557,27 +665,18 @@ func UpdateInvoice(c fiber.Ctx) error {
 		input.Items = input.LineItems
 	}
 
+	var updatedResolvedLines []models.InvoiceLineItem
 	if len(input.Items) > 0 {
-		var subtotal models.Money
-		for i := range input.Items {
-			it := &input.Items[i]
-			it.LineOrder = i
-			lineAmt := models.NewMoney(it.Quantity * it.UnitPrice)
-			if it.Amount.Cents > 0 {
-				lineAmt = it.Amount
-			}
-			it.Amount = lineAmt
-			subtotal = subtotal.Add(lineAmt)
+		resolved, subtotal, taxAmount, rErr := resolveInvoiceLinesAndTotals(db.DB, invoice.CustomerID, input.TaxRate, input.Items)
+		if rErr != nil {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": rErr.Error()})
 		}
+		updatedResolvedLines = resolved
 		invoice.Subtotal = subtotal
 		invoice.TaxRate = input.TaxRate
-		var taxAmount models.Money
-		if input.TaxRate > 0 {
-			taxAmount = subtotal.PercentOf(input.TaxRate)
-		}
 		invoice.TaxAmount = taxAmount
 		invoice.TotalAmount = subtotal.Add(taxAmount)
-		itemsJSON, _ := json.Marshal(input.Items)
+		itemsJSON, _ := json.Marshal(updatedResolvedLines)
 		invoice.Items = string(itemsJSON)
 	}
 
@@ -599,33 +698,23 @@ func UpdateInvoice(c fiber.Ctx) error {
 		invoice.BalanceDue = invoice.TotalAmount
 	}
 
-	if err := db.DB.Save(&invoice).Error; err != nil {
+	if err := db.DB.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update invoice"})
 	}
 
-	if len(input.Items) > 0 {
+	if len(updatedResolvedLines) > 0 {
 		db.DB.Where("invoice_id = ?", invoice.ID).Delete(&models.InvoiceLineItem{})
-		for idx, it := range input.Items {
-			lineCatID := normalizeOptionalID(it.ChartAccountID)
-			if lineCatID == nil {
-				lineCatID = invoice.CategoryAccountID
-			}
-			row := models.InvoiceLineItem{
-				InvoiceID:      invoice.ID,
-				LineOrder:      idx,
-				Description:    it.Description,
-				Quantity:       it.Quantity,
-				UnitPrice:      it.UnitPrice,
-				Amount:         it.Amount,
-				IsTaxable:      true,
-				ChartAccountID: lineCatID,
+		for _, row := range updatedResolvedLines {
+			row.InvoiceID = invoice.ID
+			if row.ChartAccountID == nil {
+				row.ChartAccountID = invoice.CategoryAccountID
 			}
 			db.DB.Create(&row)
 		}
 	}
 
 	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
-	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("Payments").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").Preload("LinkedExpenses.Receipts").Preload("LinkedExpenses.ChartAccount").First(&invoice, invoice.ID)
+	db.DB.Preload("CategoryAccount").Preload("LineItems.ChartAccount").Preload("LineItems.TaxRate").Preload("Payments").Preload("BankTransaction").Preload("BankTransaction.ChartAccount").Preload("LinkedExpenses").Preload("LinkedExpenses.Receipts").Preload("LinkedExpenses.ChartAccount").First(&invoice, invoice.ID)
 	events.Broadcast("INVOICES_UPDATED", nil)
 	if invoice.BalanceDue.Cents > 0 && (invoice.Status == "SENT" || invoice.Status == "OVERDUE" || invoice.Status == "PARTIALLY_PAID") {
 		utils.RunReconciliation()
@@ -876,7 +965,7 @@ func MatchInvoicePayment(c fiber.Ctx) error {
 			invoice.DeclinedTxIDs = ""
 		}
 	}
-	if err := dbTx.Save(&invoice).Error; err != nil {
+	if err := dbTx.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 		dbTx.Rollback()
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update invoice payment"})
 	}
@@ -1058,7 +1147,7 @@ func MarkInvoicePaidCash(c fiber.Ctx) error {
 	invoice.AmountPaid = invoice.TotalAmount
 	invoice.BalanceDue = models.NewMoney(0)
 	invoice.Status = "PAID"
-	if err := dbTx.Save(&invoice).Error; err != nil {
+	if err := dbTx.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 		dbTx.Rollback()
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update invoice cash payment status"})
 	}
@@ -1188,7 +1277,7 @@ func UnmatchInvoicePayment(c fiber.Ctx) error {
 		} else {
 			invoice.Status = "SENT"
 		}
-		if err := db.DB.Save(&invoice).Error; err != nil {
+		if err := db.DB.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to unmatch payment"})
 		}
 		_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
@@ -1239,7 +1328,7 @@ func UnmatchInvoicePayment(c fiber.Ctx) error {
 	invoice.AmountPaid = models.NewMoney(0)
 	invoice.BalanceDue = invoice.TotalAmount
 
-	if err := db.DB.Save(&invoice).Error; err != nil {
+	if err := db.DB.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to unmatch invoice"})
 	}
 
@@ -1437,7 +1526,7 @@ func CreateInvoiceCreditMemo(c fiber.Ctx) error {
 				invoice.Notes = prefix + "\n" + noteLine
 			}
 		}
-		if err := tx.Save(&invoice).Error; err != nil {
+		if err := tx.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 			return err
 		}
 		return utils.SyncInvoiceJournalEntries(tx, invoice.ID)
@@ -1512,7 +1601,7 @@ func WriteOffInvoiceBadDebt(c fiber.Ctx) error {
 				invoice.Notes = prefix + "\n" + noteLine
 			}
 		}
-		if err := tx.Save(&invoice).Error; err != nil {
+		if err := tx.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 			return err
 		}
 		return utils.SyncInvoiceJournalEntries(tx, invoice.ID)

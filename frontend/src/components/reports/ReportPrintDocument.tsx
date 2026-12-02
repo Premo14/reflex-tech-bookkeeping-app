@@ -156,6 +156,12 @@ export function ReportPrintDocument({
           subtitle: "Chronological posted double-entry journal entries & debit/credit lines",
           period: `Reporting Period: ${periodLabel}`,
         };
+      case "sales_tax":
+        return {
+          title: "Sales Tax Liability Summary",
+          subtitle: "Taxable vs. exempt revenue & sales tax collected by jurisdiction",
+          period: `Reporting Period: ${periodLabel}`,
+        };
     }
   };
 
