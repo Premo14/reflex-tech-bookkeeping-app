@@ -259,3 +259,60 @@ func PostDueAccrualPeriods(database *gorm.DB, throughDate time.Time) (postedPeri
 	})
 	return postedPeriods, reversedEntries, totalPostedCents, err
 }
+
+// ReverseAccrualPeriodLine reverses a POSTED AccrualPeriodLine inside an open accounting period.
+func ReverseAccrualPeriodLine(database *gorm.DB, lineID uint) (*models.AccrualPeriodLine, error) {
+	if database == nil {
+		database = db.DB
+	}
+	if database == nil {
+		return nil, fmt.Errorf("database not initialized")
+	}
+	var line models.AccrualPeriodLine
+	err := database.Transaction(func(tx *gorm.DB) error {
+		if err := tx.First(&line, lineID).Error; err != nil {
+			return fmt.Errorf("NOT_FOUND: accrual period line not found")
+		}
+		if line.Status != "POSTED" {
+			return fmt.Errorf("CONFLICT: accrual period line is not POSTED")
+		}
+		if IsDateInClosedPeriod(line.PeriodEndDate) {
+			return fmt.Errorf("CLOSED_PERIOD: cannot reverse accrual entry in a closed accounting period")
+		}
+
+		var sched models.AccrualSchedule
+		if err := tx.First(&sched, line.ScheduleID).Error; err != nil {
+			return fmt.Errorf("NOT_FOUND: accrual schedule not found")
+		}
+
+		if line.JournalEntryID != nil && *line.JournalEntryID > 0 {
+			if err := tx.Model(&models.JournalEntry{}).Where("id = ?", *line.JournalEntryID).Update("status", "VOIDED").Error; err != nil {
+				return err
+			}
+		}
+
+		newRec := sched.RecognizedAmount.Cents - line.Amount.Abs().Cents
+		if newRec < 0 {
+			newRec = 0
+		}
+		sched.RecognizedAmount = models.NewMoneyFromCents(newRec)
+		rem := sched.TotalAmount.Cents - newRec
+		if rem < 0 {
+			rem = 0
+		}
+		sched.RemainingAmount = models.NewMoneyFromCents(rem)
+		sched.Status = "ACTIVE"
+		if err := tx.Save(&sched).Error; err != nil {
+			return err
+		}
+
+		line.Status = "PENDING"
+		line.PostedAt = nil
+		line.JournalEntryID = nil
+		return tx.Save(&line).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &line, nil
+}

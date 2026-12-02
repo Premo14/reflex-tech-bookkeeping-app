@@ -123,18 +123,25 @@ var routeAuditRegistry = map[string]routeAuditSpec{
 	"POST /api/bill-payments/:id/void": {Action: "VOID", Category: "BILL_PAY", EntityType: "bill_payment", Summary: "Voided bill payment"},
 
 	// Accrual Schedules
-	"POST /api/accruals":            {Action: "CREATE", Category: "ACCRUALS", EntityType: "accrual", Summary: "Created accrual schedule"},
-	"POST /api/accruals/post-due":   {Action: "POST_DUE", Category: "ACCRUALS", EntityType: "accrual", Summary: "Posted due accrual entries"},
-	"POST /api/accruals/:id/cancel": {Action: "CANCEL", Category: "ACCRUALS", EntityType: "accrual", Summary: "Cancelled accrual schedule"},
+	"POST /api/accruals":                    {Action: "CREATE", Category: "ACCRUALS", EntityType: "accrual", Summary: "Created accrual schedule"},
+	"POST /api/accruals/post-due":           {Action: "POST_DUE", Category: "ACCRUALS", EntityType: "accrual", Summary: "Posted due accrual entries"},
+	"POST /api/accruals/:id/cancel":         {Action: "CANCEL", Category: "ACCRUALS", EntityType: "accrual", Summary: "Cancelled accrual schedule"},
+	"POST /api/accruals/lines/:lineId/reverse": {Action: "REVERSE", Category: "ACCRUALS", EntityType: "accrual_line", Summary: "Reversed accrual period recognition"},
 
 	// Fixed Assets
-	"POST /api/fixed-assets":                   {Action: "CREATE", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Created fixed asset"},
-	"POST /api/fixed-assets/post-depreciation": {Action: "POST_DEPRECIATION", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Posted monthly asset depreciation"},
-	"POST /api/fixed-assets/:id/dispose":       {Action: "DISPOSE", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Disposed fixed asset"},
+	"POST /api/fixed-assets":                             {Action: "CREATE", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Created fixed asset"},
+	"PATCH /api/fixed-assets/:id":                        {Action: "UPDATE", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Updated fixed asset"},
+	"DELETE /api/fixed-assets/:id":                       {Action: "DELETE", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Deleted fixed asset"},
+	"POST /api/fixed-assets/post-depreciation":           {Action: "POST_DEPRECIATION", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Posted monthly asset depreciation"},
+	"POST /api/fixed-assets/depreciation/:entryId/reverse": {Action: "REVERSE", Category: "FIXED_ASSETS", EntityType: "depreciation_entry", Summary: "Reversed depreciation entry"},
+	"POST /api/fixed-assets/:id/dispose":                 {Action: "DISPOSE", Category: "FIXED_ASSETS", EntityType: "fixed_asset", Summary: "Disposed fixed asset"},
 
 	// Loans
 	"POST /api/loans":                    {Action: "CREATE", Category: "LOANS", EntityType: "loan", Summary: "Created loan account"},
+	"PATCH /api/loans/:id":               {Action: "UPDATE", Category: "LOANS", EntityType: "loan", Summary: "Updated loan account"},
+	"POST /api/loans/:id/payoff":         {Action: "PAYOFF_LOAN", Category: "LOANS", EntityType: "loan", Summary: "Recorded early loan payoff"},
 	"POST /api/loans/lines/:lineId/pay":  {Action: "PAY_LOAN", Category: "LOANS", EntityType: "loan_line", Summary: "Recorded loan payment"},
+	"POST /api/loans/lines/:lineId/reverse": {Action: "REVERSE", Category: "LOANS", EntityType: "loan_line", Summary: "Reversed loan payment"},
 	"DELETE /api/loans/:id":              {Action: "DELETE", Category: "LOANS", EntityType: "loan", Summary: "Deleted loan account"},
 
 	// Recurring Templates

@@ -95,15 +95,22 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/accruals", controllers.CreateAccrualSchedule)
 	api.Post("/accruals/post-due", controllers.PostDueAccruals)
 	api.Post("/accruals/:id/cancel", controllers.CancelAccrualSchedule)
+	api.Post("/accruals/lines/:lineId/reverse", controllers.ReverseAccrualLineHandler)
 
 	api.Get("/fixed-assets", controllers.GetFixedAssets)
 	api.Post("/fixed-assets", controllers.CreateFixedAsset)
+	api.Patch("/fixed-assets/:id", controllers.UpdateFixedAsset)
+	api.Delete("/fixed-assets/:id", controllers.DeleteFixedAsset)
 	api.Post("/fixed-assets/post-depreciation", controllers.PostMonthlyAssetDepreciation)
+	api.Post("/fixed-assets/depreciation/:entryId/reverse", controllers.ReverseAssetDepreciationHandler)
 	api.Post("/fixed-assets/:id/dispose", controllers.DisposeFixedAssetHandler)
 
 	api.Get("/loans", controllers.GetLoans)
 	api.Post("/loans", controllers.CreateLoan)
+	api.Patch("/loans/:id", controllers.UpdateLoan)
+	api.Post("/loans/:id/payoff", controllers.PayoffLoanHandler)
 	api.Post("/loans/lines/:lineId/pay", controllers.RecordLoanPayment)
+	api.Post("/loans/lines/:lineId/reverse", controllers.ReverseLoanPaymentHandler)
 	api.Delete("/loans/:id", controllers.DeleteLoan)
 
 	// Recurring Templates Scheduler

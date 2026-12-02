@@ -1797,3 +1797,64 @@ export async function runDueRecurringTemplates(asOfDate?: string): Promise<{
     ...(asOfDate ? { asOfDate } : {}),
   });
 }
+
+// ---------------------------------------------------------
+// Phase 5 Extensions: Loan Payoff & Open-Period Reversals / Edits
+// ---------------------------------------------------------
+
+export async function payoffLoan(
+  loanId: number,
+  payload: {
+    payoffDate: string;
+    prepayInterest?: number;
+    prepayPenalty?: number;
+    penaltyAccountId?: number | null;
+    paymentBankAccountId?: number;
+    bankTransactionId?: number | null;
+    notes?: string;
+  }
+): Promise<{ loan: LoanAccount; journalEntry?: JournalEntry }> {
+  return postJSON<{ loan: LoanAccount; journalEntry?: JournalEntry }>(`/loans/${loanId}/payoff`, payload);
+}
+
+export async function reverseLoanPayment(lineId: number): Promise<LoanScheduleLine> {
+  const data = await postJSON<{ line: LoanScheduleLine }>(`/loans/lines/${lineId}/reverse`, {});
+  return data.line;
+}
+
+export async function updateLoan(
+  loanId: number,
+  updates: Partial<{ name: string; lenderName: string; notes: string; paymentBankAccountId: number }>
+): Promise<LoanAccount> {
+  const data = await patchJSON<{ loan: LoanAccount }>(`/loans/${loanId}`, updates);
+  return data.loan;
+}
+
+export async function reverseAssetDepreciation(entryId: number): Promise<void> {
+  await postJSON<unknown>(`/fixed-assets/depreciation/${entryId}/reverse`, {});
+}
+
+export async function updateFixedAsset(
+  assetId: number,
+  updates: Partial<{
+    name: string;
+    assetClass: string;
+    notes: string;
+    costBasis: number;
+    salvageValue: number;
+    bookMethod: string;
+    taxMethod: string;
+    placedInServiceDate: string;
+  }>
+): Promise<FixedAsset> {
+  const data = await patchJSON<{ asset: FixedAsset }>(`/fixed-assets/${assetId}`, updates);
+  return data.asset;
+}
+
+export async function deleteFixedAsset(assetId: number): Promise<void> {
+  await deleteJSON<unknown>(`/fixed-assets/${assetId}`);
+}
+
+export async function reverseAccrualLine(lineId: number): Promise<void> {
+  await postJSON<unknown>(`/accruals/lines/${lineId}/reverse`, {});
+}

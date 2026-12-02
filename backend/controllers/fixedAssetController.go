@@ -303,3 +303,135 @@ func DisposeFixedAssetHandler(c fiber.Ctx) error {
 	events.Broadcast("SUMMARY_UPDATED", nil)
 	return c.JSON(fiber.Map{"status": "success", "asset": updated})
 }
+
+// ReverseAssetDepreciationHandler reverses a POSTED depreciation entry inside an open period.
+func ReverseAssetDepreciationHandler(c fiber.Ctx) error {
+	idStr := c.Params("entryId")
+	var existing models.FixedAssetDepreciationEntry
+	if err := db.DB.First(&existing, idStr).Error; err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Depreciation entry not found"})
+	}
+	rev, rErr := utils.ReverseDepreciationEntry(db.DB, existing.ID)
+	if rErr != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(rErr.Error(), "CLOSED_PERIOD") {
+			status = http.StatusForbidden
+		} else if strings.Contains(rErr.Error(), "CONFLICT") {
+			status = http.StatusConflict
+		} else if strings.Contains(rErr.Error(), "NOT_FOUND") {
+			status = http.StatusNotFound
+		}
+		return c.Status(status).JSON(fiber.Map{"error": rErr.Error()})
+	}
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	return c.JSON(fiber.Map{"status": "success", "entry": rev})
+}
+
+// UpdateFixedAsset edits metadata (and financial fields when no POSTED depreciation entries exist).
+func UpdateFixedAsset(c fiber.Ctx) error {
+	id := c.Params("id")
+	var asset models.FixedAsset
+	if err := db.DB.First(&asset, id).Error; err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Fixed asset not found"})
+	}
+	var req struct {
+		Name                *string       `json:"name"`
+		AssetClass          *string       `json:"assetClass"`
+		Notes               *string       `json:"notes"`
+		CostBasis           *models.Money `json:"costBasis"`
+		SalvageValue        *models.Money `json:"salvageValue"`
+		BookMethod          *string       `json:"bookMethod"`
+		TaxMethod           *string       `json:"taxMethod"`
+		PlacedInServiceDate *string       `json:"placedInServiceDate"`
+	}
+	if err := c.Bind().Body(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid JSON body"})
+	}
+
+	var postedCount int64
+	db.DB.Model(&models.FixedAssetDepreciationEntry{}).
+		Where("fixed_asset_id = ? AND status = 'POSTED'", asset.ID).
+		Count(&postedCount)
+
+	hasFinChange := req.CostBasis != nil || req.SalvageValue != nil || req.BookMethod != nil || req.TaxMethod != nil || req.PlacedInServiceDate != nil
+	if hasFinChange && postedCount > 0 {
+		return c.Status(http.StatusConflict).JSON(fiber.Map{
+			"error": "Cannot modify cost basis, salvage, methods, or placed-in-service date after depreciation has been posted.",
+		})
+	}
+
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "name cannot be empty"})
+		}
+		asset.Name = trimmed
+	}
+	if req.AssetClass != nil {
+		asset.AssetClass = strings.ToUpper(strings.TrimSpace(*req.AssetClass))
+	}
+	if req.Notes != nil {
+		asset.Notes = strings.TrimSpace(*req.Notes)
+	}
+	if postedCount == 0 {
+		if req.CostBasis != nil && req.CostBasis.Cents > 0 {
+			asset.CostBasis = req.CostBasis.Abs()
+		}
+		if req.SalvageValue != nil {
+			asset.SalvageValue = req.SalvageValue.Abs()
+		}
+		if req.BookMethod != nil {
+			asset.BookMethod = strings.ToUpper(strings.TrimSpace(*req.BookMethod))
+		}
+		if req.TaxMethod != nil {
+			asset.TaxMethod = strings.ToUpper(strings.TrimSpace(*req.TaxMethod))
+		}
+		if req.PlacedInServiceDate != nil && strings.TrimSpace(*req.PlacedInServiceDate) != "" {
+			p, pErr := parseDateFlexible(*req.PlacedInServiceDate)
+			if pErr != nil {
+				return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid placedInServiceDate"})
+			}
+			asset.PlacedInServiceDate = p
+		}
+	}
+
+	if err := db.DB.Save(&asset).Error; err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"status": "success", "asset": asset})
+}
+
+// DeleteFixedAsset deletes an undepreciated, undisposed FixedAsset and voids its JE-CAPEX entry.
+func DeleteFixedAsset(c fiber.Ctx) error {
+	id := c.Params("id")
+	var asset models.FixedAsset
+	if err := db.DB.First(&asset, id).Error; err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Fixed asset not found"})
+	}
+	if asset.Status == "DISPOSED" {
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": "Cannot delete a disposed fixed asset"})
+	}
+	var postedCount int64
+	db.DB.Model(&models.FixedAssetDepreciationEntry{}).
+		Where("fixed_asset_id = ? AND status = 'POSTED'", asset.ID).
+		Count(&postedCount)
+	if postedCount > 0 {
+		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": "Cannot delete a fixed asset with posted depreciation entries"})
+	}
+	if utils.IsDateInClosedPeriod(asset.PurchaseDate) {
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "Cannot delete a fixed asset purchased in a closed period"})
+	}
+
+	err := db.DB.Transaction(func(tx *gorm.DB) error {
+		tx.Model(&models.JournalEntry{}).
+			Where("entry_number = ? AND source_type = 'DEPRECIATION' AND source_id = ?", fmt.Sprintf("JE-CAPEX-%d", asset.ID), asset.ID).
+			Update("status", "VOIDED")
+		tx.Where("fixed_asset_id = ?", asset.ID).Delete(&models.FixedAssetDepreciationEntry{})
+		return tx.Delete(&asset).Error
+	})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	return c.JSON(fiber.Map{"status": "success", "message": "Fixed asset deleted"})
+}

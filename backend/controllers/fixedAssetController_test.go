@@ -167,3 +167,135 @@ func TestFixedAssetDepreciationDisposalLoansAndAIHints(t *testing.T) {
 	require.Equal(t, float64(1), counts["loans"])
 	require.Equal(t, float64(12), counts["loanScheduleLines"])
 }
+
+func TestLoanPayoff_AndDepreciationReversal(t *testing.T) {
+	database := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	db.InitSchemaAndSeed(database)
+
+	var accounts []models.ChartAccount
+	require.NoError(t, database.Find(&accounts).Error)
+	byCode := make(map[string]models.ChartAccount, len(accounts))
+	for _, a := range accounts {
+		byCode[a.Code] = a
+	}
+
+	app := newTestApp()
+	api := app.Group("/api")
+	api.Post("/fixed-assets", CreateFixedAsset)
+	api.Patch("/fixed-assets/:id", UpdateFixedAsset)
+	api.Delete("/fixed-assets/:id", DeleteFixedAsset)
+	api.Post("/fixed-assets/post-depreciation", PostMonthlyAssetDepreciation)
+	api.Post("/fixed-assets/depreciation/:entryId/reverse", ReverseAssetDepreciationHandler)
+	api.Post("/loans", CreateLoan)
+	api.Patch("/loans/:id", UpdateLoan)
+	api.Post("/loans/:id/payoff", PayoffLoanHandler)
+	api.Post("/loans/lines/:lineId/pay", RecordLoanPayment)
+	api.Post("/loans/lines/:lineId/reverse", ReverseLoanPaymentHandler)
+	api.Get("/reports/trial-balance", GetTrialBalance)
+
+	chk := byCode["1010"].ID
+	equipAcc := byCode["1300"].ID
+	accumAcc := byCode["1350"].ID
+	deprExp := byCode["5720"].ID
+	loanLiab := byCode["2510"].ID
+	intExp := byCode["5710"].ID
+
+	// 1. Loan creation & early payoff with prepayment interest/penalty
+	st, loanRes := doSubledgerJSONReq(t, app, http.MethodPost, "/api/loans", map[string]interface{}{
+		"name":                  "Early Payoff Equipment Loan",
+		"lenderName":            "Metro Bank",
+		"chartAccountId":        loanLiab,
+		"interestAccountId":     intExp,
+		"paymentBankAccountId":  chk,
+		"originalPrincipal":     6000.00,
+		"annualInterestRateBps": 600,
+		"termMonths":            12,
+		"startDate":             "2026-01-01",
+		"firstPaymentDate":      "2026-02-01",
+	})
+	require.Equal(t, http.StatusCreated, st)
+	loanObj := loanRes["loan"].(map[string]interface{})
+	loanID := uint(loanObj["id"].(float64))
+
+	// Post Loan Balance Sheet liability opening JE so payoff zeroes liability cleanly
+	require.NoError(t, db.DB.Create(&models.JournalEntry{
+		EntryNumber: "JE-OPEN-LOAN-TEST",
+		EntryDate:   time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC),
+		Memo:        "Initial loan proceeds",
+		SourceType:  "MANUAL",
+		BasisScope:  "BOTH",
+		Status:      "POSTED",
+		Lines: []models.JournalLine{
+			{LineOrder: 0, ChartAccountID: chk, Debit: models.NewMoney(6000)},
+			{LineOrder: 1, ChartAccountID: loanLiab, Credit: models.NewMoney(6000)},
+		},
+	}).Error)
+
+	st, payoffRes := doSubledgerJSONReq(t, app, http.MethodPost, fmt.Sprintf("/api/loans/%d/payoff", loanID), map[string]interface{}{
+		"payoffDate":           "2026-02-15",
+		"prepayInterest":       25.00,
+		"prepayPenalty":        50.00,
+		"paymentBankAccountId": chk,
+		"notes":                "Settled early",
+	})
+	require.Equal(t, http.StatusOK, st)
+	require.Equal(t, "PAID_OFF", payoffRes["loan"].(map[string]interface{})["status"])
+	require.Equal(t, float64(0), payoffRes["loan"].(map[string]interface{})["remainingPrincipal"])
+	require.Equal(t, int64(0), getGLNetCents(t, "2510", "ACCRUAL"))
+
+	var skippedCount int64
+	db.DB.Model(&models.LoanScheduleLine{}).Where("loan_id = ? AND status = 'SKIPPED'", loanID).Count(&skippedCount)
+	require.Equal(t, int64(12), skippedCount)
+
+	// 2. Fixed Asset depreciation posting & open-period reversal
+	st, faRes := doSubledgerJSONReq(t, app, http.MethodPost, "/api/fixed-assets", map[string]interface{}{
+		"name":                 "Server Rack",
+		"purchaseDate":         "2026-01-05",
+		"placedInServiceDate":  "2026-01-05",
+		"costBasis":            1200.00,
+		"bookMethod":           "STRAIGHT_LINE",
+		"bookUsefulLifeMonths": 12,
+		"taxMethod":            "STRAIGHT_LINE",
+		"assetAccountId":       equipAcc,
+		"accumDeprAccountId":   accumAcc,
+		"deprExpenseAccountId": deprExp,
+	})
+	require.Equal(t, http.StatusCreated, st)
+	assetID := uint(faRes["asset"].(map[string]interface{})["id"].(float64))
+
+	st, depRes := doSubledgerJSONReq(t, app, http.MethodPost, "/api/fixed-assets/post-depreciation?throughDate=2026-01-31", nil)
+	require.Equal(t, http.StatusOK, st)
+	require.Equal(t, float64(1), depRes["entriesPosted"])
+	require.Equal(t, int64(10000), getGLNetCents(t, "5720", "ACCRUAL"))
+
+	var depEntry models.FixedAssetDepreciationEntry
+	require.NoError(t, db.DB.Where("fixed_asset_id = ? AND status = 'POSTED'", assetID).First(&depEntry).Error)
+
+	// Editing financial fields while depreciation posted -> 409 Conflict
+	st, _ = doSubledgerJSONReq(t, app, http.MethodPatch, fmt.Sprintf("/api/fixed-assets/%d", assetID), map[string]interface{}{
+		"costBasis": 2400.00,
+	})
+	require.Equal(t, http.StatusConflict, st)
+
+	// Reverse depreciation entry -> voids JE-DEP & clears accum depr
+	st, revRes := doSubledgerJSONReq(t, app, http.MethodPost, fmt.Sprintf("/api/fixed-assets/depreciation/%d/reverse", depEntry.ID), nil)
+	require.Equal(t, http.StatusOK, st)
+	require.Equal(t, "REVERSED", revRes["entry"].(map[string]interface{})["status"])
+	require.Equal(t, int64(0), getGLNetCents(t, "5720", "ACCRUAL"))
+
+	var assetAfter models.FixedAsset
+	require.NoError(t, db.DB.First(&assetAfter, assetID).Error)
+	require.Equal(t, int64(0), assetAfter.AccumulatedBookDepr.Cents)
+
+	// Now deleting the undepreciated asset succeeds!
+	st, _ = doSubledgerJSONReq(t, app, http.MethodDelete, fmt.Sprintf("/api/fixed-assets/%d", assetID), nil)
+	require.Equal(t, http.StatusOK, st)
+
+	// Trial Balance balanced on BOTH bases
+	for _, basis := range []string{"ACCRUAL", "CASH"} {
+		st, tb := doSubledgerJSONReq(t, app, http.MethodGet, "/api/reports/trial-balance?basis="+basis, nil)
+		require.Equal(t, http.StatusOK, st)
+		require.Equal(t, true, tb["report"].(map[string]interface{})["isBalanced"])
+	}
+}

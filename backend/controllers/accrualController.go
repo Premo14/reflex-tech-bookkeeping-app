@@ -280,3 +280,26 @@ func CancelAccrualSchedule(c fiber.Ctx) error {
 	}
 	return c.JSON(fiber.Map{"schedule": sched})
 }
+
+// ReverseAccrualLineHandler reverses a POSTED AccrualPeriodLine inside an open accounting period.
+func ReverseAccrualLineHandler(c fiber.Ctx) error {
+	idStr := c.Params("lineId")
+	var existing models.AccrualPeriodLine
+	if err := db.DB.First(&existing, idStr).Error; err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Accrual period line not found"})
+	}
+	line, rErr := utils.ReverseAccrualPeriodLine(db.DB, existing.ID)
+	if rErr != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(rErr.Error(), "CLOSED_PERIOD") {
+			status = http.StatusForbidden
+		} else if strings.Contains(rErr.Error(), "CONFLICT") {
+			status = http.StatusConflict
+		} else if strings.Contains(rErr.Error(), "NOT_FOUND") {
+			status = http.StatusNotFound
+		}
+		return c.Status(status).JSON(fiber.Map{"error": rErr.Error()})
+	}
+	events.Broadcast("SUMMARY_UPDATED", nil)
+	return c.JSON(fiber.Map{"status": "success", "line": line})
+}

@@ -132,7 +132,7 @@ func getGLNetCents(t *testing.T, code, basis string) int64 {
 	err := db.DB.Table("journal_lines jl").
 		Select("COALESCE(SUM(jl.debit), 0) as dr, COALESCE(SUM(jl.credit), 0) as cr").
 		Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
-		Where("jl.chart_account_id = ? AND je.status != 'DRAFT'", acc.ID).
+		Where("jl.chart_account_id = ? AND COALESCE(je.status, 'POSTED') NOT IN ('DRAFT', 'VOIDED')", acc.ID).
 		Where("je.basis_scope IN ?", glBasisFilter(basis)).
 		Scan(&sums).Error
 	require.NoError(t, err)

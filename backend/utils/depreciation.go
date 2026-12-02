@@ -333,3 +333,64 @@ func DisposeFixedAsset(database *gorm.DB, assetID uint, disposalDate time.Time, 
 	}
 	return &asset, nil
 }
+
+// ReverseDepreciationEntry reverses a POSTED FixedAssetDepreciationEntry inside an open period.
+func ReverseDepreciationEntry(database *gorm.DB, entryID uint) (*models.FixedAssetDepreciationEntry, error) {
+	if database == nil {
+		database = db.DB
+	}
+	if database == nil {
+		return nil, fmt.Errorf("database not initialized")
+	}
+
+	var entry models.FixedAssetDepreciationEntry
+	err := database.Transaction(func(tx *gorm.DB) error {
+		if err := tx.First(&entry, entryID).Error; err != nil {
+			return fmt.Errorf("NOT_FOUND: depreciation entry not found")
+		}
+		if entry.Status != "POSTED" {
+			return fmt.Errorf("CONFLICT: depreciation entry is not POSTED")
+		}
+		if IsDateInClosedPeriod(entry.PeriodEndDate) {
+			return fmt.Errorf("CLOSED_PERIOD: cannot reverse depreciation in a closed accounting period")
+		}
+
+		var asset models.FixedAsset
+		if err := tx.First(&asset, entry.FixedAssetID).Error; err != nil {
+			return fmt.Errorf("NOT_FOUND: fixed asset not found")
+		}
+
+		entry.Status = "REVERSED"
+		if err := tx.Save(&entry).Error; err != nil {
+			return err
+		}
+
+		newBook := asset.AccumulatedBookDepr.Cents - entry.BookAmount.Cents
+		if newBook < 0 {
+			newBook = 0
+		}
+		newTax := asset.AccumulatedTaxDepr.Cents - entry.TaxAmount.Cents
+		if newTax < 0 {
+			newTax = 0
+		}
+		asset.AccumulatedBookDepr = models.NewMoneyFromCents(newBook)
+		asset.AccumulatedTaxDepr = models.NewMoneyFromCents(newTax)
+		if asset.Status == "FULLY_DEPRECIATED" {
+			asset.Status = "ACTIVE"
+		}
+		if err := tx.Save(&asset).Error; err != nil {
+			return err
+		}
+
+		if entry.JournalEntryID != nil && *entry.JournalEntryID > 0 {
+			if err := tx.Model(&models.JournalEntry{}).Where("id = ?", *entry.JournalEntryID).Update("status", "VOIDED").Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &entry, nil
+}
