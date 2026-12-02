@@ -521,8 +521,9 @@ func CreateCustomerRetainer(c fiber.Ctx) error {
 				return fmt.Errorf("linked bank transaction is in a closed accounting period")
 			}
 			if err := tx.Model(&bt).Updates(map[string]interface{}{
-				"review_status": "MATCHED",
-				"category_id":   nil,
+				"review_status":       "APPROVED",
+				"allocation_status":   "BALANCED",
+				"category_account_id": nil,
 			}).Error; err != nil {
 				return err
 			}
@@ -674,7 +675,12 @@ func VoidCustomerRetainer(c fiber.Ctx) error {
 			return err
 		}
 		if ret.BankTransactionID != nil && *ret.BankTransactionID > 0 {
-			_ = tx.Model(&models.BankTransaction{}).Where("id = ?", *ret.BankTransactionID).Update("review_status", "CONFIRMED").Error
+			if err := tx.Model(&models.BankTransaction{}).Where("id = ?", *ret.BankTransactionID).Updates(map[string]interface{}{
+				"review_status":     "APPROVED",
+				"allocation_status": "UNLINKED",
+			}).Error; err != nil {
+				return err
+			}
 			_ = utils.SyncBankTransactionJournalEntry(tx, *ret.BankTransactionID)
 		}
 		return nil

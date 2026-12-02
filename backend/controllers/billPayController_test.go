@@ -128,3 +128,65 @@ func TestBillPayPartialVendorCreditDiscountVoidAndGLTieOut(t *testing.T) {
 	require.Equal(t, int64(17000), billReload.BalanceDue.Cents)
 	require.Equal(t, int64(17000), getGLNetCents(t, "2010", "ACCRUAL"))
 }
+
+func TestBillPayment_WithLinkedBankTransactionAndVoid(t *testing.T) {
+	app, byCode := setupSubledgerTestApp(t)
+	chkAcc := byCode["1010"].ID
+	swAcc := byCode["5120"].ID
+
+	// Seed unpaid AP bill ($500) + negative bank outflow ($-500) with an existing category
+	bill := models.Expense{
+		Timestamp:      time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC),
+		Vendor:         "ServerPro",
+		Description:    "Dedicated Cluster",
+		Amount:         models.NewMoney(500.00),
+		BalanceDue:     models.NewMoney(500.00),
+		PaymentStatus:  "UNPAID",
+		ChartAccountID: &swAcc,
+		ReviewStatus:   "APPROVED",
+		LineItems: []models.ExpenseLineItem{
+			{Description: "Nodes", Quantity: 1, UnitPrice: models.NewMoney(500.00), Amount: models.NewMoney(500.00), TotalLineAmount: models.NewMoney(500.00), ChartAccountID: &swAcc},
+		},
+	}
+	require.NoError(t, db.DB.Create(&bill).Error)
+	require.NoError(t, utils.SyncExpenseJournalEntry(db.DB, bill.ID))
+
+	bt := models.BankTransaction{
+		Date:              time.Date(2026, 3, 10, 12, 0, 0, 0, time.UTC),
+		Description:       "ACH TO SERVERPRO",
+		Amount:            models.NewMoney(-500.00),
+		TransactionType:   "DEBIT",
+		FITID:             "F-BP-LINK",
+		ChartAccountID:    &chkAcc,
+		CategoryAccountID: &swAcc,
+	}
+	require.NoError(t, db.DB.Create(&bt).Error)
+
+	// Pay the bill linked to the bank transaction -> 201
+	status, bpResp := doSubledgerJSONReq(t, app, http.MethodPost, "/api/bill-payments", map[string]interface{}{
+		"paymentAccountId":  chkAcc,
+		"bankTransactionId": bt.ID,
+		"paidDate":          "2026-03-10",
+		"paymentMethod":     "ACH",
+		"allocations": []map[string]interface{}{
+			{"expenseId": bill.ID, "amountApplied": 500.00, "discountApplied": 0},
+		},
+	})
+	require.Equal(t, http.StatusCreated, status)
+	bpID := uint(bpResp["billPayment"].(map[string]interface{})["id"].(float64))
+
+	// Linked bank transaction is approved, balanced, and un-categorized
+	var btReload models.BankTransaction
+	require.NoError(t, db.DB.First(&btReload, bt.ID).Error)
+	require.Equal(t, "APPROVED", btReload.ReviewStatus)
+	require.Equal(t, "BALANCED", btReload.AllocationStatus)
+	require.Nil(t, btReload.CategoryAccountID)
+
+	// Void the payment -> 200; bank transaction returns to UNLINKED allocation
+	status, _ = doSubledgerJSONReq(t, app, http.MethodPost, fmt.Sprintf("/api/bill-payments/%d/void", bpID), nil)
+	require.Equal(t, http.StatusOK, status)
+
+	require.NoError(t, db.DB.First(&btReload, bt.ID).Error)
+	require.Equal(t, "APPROVED", btReload.ReviewStatus)
+	require.Equal(t, "UNLINKED", btReload.AllocationStatus)
+}

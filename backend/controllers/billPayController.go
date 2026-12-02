@@ -119,8 +119,9 @@ func CreateBillPayment(c fiber.Ctx) error {
 				return fmt.Errorf("linked bank transaction for bill payment must be an outflow (negative amount)")
 			}
 			if err := tx.Model(&bt).Updates(map[string]interface{}{
-				"review_status": "MATCHED",
-				"category_id":   nil,
+				"review_status":       "APPROVED",
+				"allocation_status":   "BALANCED",
+				"category_account_id": nil,
 			}).Error; err != nil {
 				return err
 			}
@@ -318,7 +319,20 @@ func VoidBillPayment(c fiber.Ctx) error {
 			return err
 		}
 		if bp.BankTransactionID != nil && *bp.BankTransactionID > 0 {
-			_ = tx.Model(&models.BankTransaction{}).Where("id = ?", *bp.BankTransactionID).Update("review_status", "CONFIRMED").Error
+			var confirmedLinks int64
+			tx.Model(&models.ExpenseBankTransaction{}).
+				Where("bank_transaction_id = ? AND status = 'confirmed'", *bp.BankTransactionID).
+				Count(&confirmedLinks)
+			allocStatus := "UNLINKED"
+			if confirmedLinks > 0 {
+				allocStatus = "BALANCED"
+			}
+			if err := tx.Model(&models.BankTransaction{}).Where("id = ?", *bp.BankTransactionID).Updates(map[string]interface{}{
+				"review_status":     "APPROVED",
+				"allocation_status": allocStatus,
+			}).Error; err != nil {
+				return err
+			}
 			_ = utils.SyncBankTransactionJournalEntry(tx, *bp.BankTransactionID)
 		}
 		return nil

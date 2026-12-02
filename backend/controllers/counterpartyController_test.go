@@ -228,3 +228,52 @@ func TestCustomerRetainerCreditMemoBadDebtAndClearingSettlement(t *testing.T) {
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, float64(0), tieHealth["diagnostics"].(map[string]interface{})["errorCount"])
 }
+
+func TestCustomerRetainer_WithLinkedBankTransactionAndVoid(t *testing.T) {
+	app, byCode := setupSubledgerTestApp(t)
+	chkAcc := byCode["1010"].ID
+	revAcc := byCode["4010"].ID
+
+	// Create customer + seed positive deposit bank transaction with an existing category
+	status, cResp := doSubledgerJSONReq(t, app, http.MethodPost, "/api/customers", map[string]interface{}{"name": "Lighthouse Legal"})
+	require.Equal(t, http.StatusCreated, status)
+	custID := uint(cResp["customer"].(map[string]interface{})["id"].(float64))
+
+	bt := models.BankTransaction{
+		Date:              time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC),
+		Description:       "WIRE DEP LIGHTHOUSE",
+		Amount:            models.NewMoney(1000.00),
+		TransactionType:   "DEP",
+		FITID:             "F-RET-LINK",
+		ChartAccountID:    &chkAcc,
+		CategoryAccountID: &revAcc,
+	}
+	require.NoError(t, db.DB.Create(&bt).Error)
+
+	// Receive retainer linked to the deposit -> 201
+	status, retResp := doSubledgerJSONReq(t, app, http.MethodPost, "/api/retainers", map[string]interface{}{
+		"customerId":        custID,
+		"depositAccountId":  chkAcc,
+		"receivedDate":      "2026-04-01",
+		"amount":            1000.00,
+		"paymentMethod":     "WIRE",
+		"bankTransactionId": bt.ID,
+	})
+	require.Equal(t, http.StatusCreated, status)
+	retID := uint(retResp["retainer"].(map[string]interface{})["id"].(float64))
+
+	// Linked bank transaction is approved, balanced, and un-categorized
+	var btReload models.BankTransaction
+	require.NoError(t, db.DB.First(&btReload, bt.ID).Error)
+	require.Equal(t, "APPROVED", btReload.ReviewStatus)
+	require.Equal(t, "BALANCED", btReload.AllocationStatus)
+	require.Nil(t, btReload.CategoryAccountID)
+
+	// Void the retainer -> 200; bank transaction returns to UNLINKED allocation
+	status, _ = doSubledgerJSONReq(t, app, http.MethodPost, fmt.Sprintf("/api/retainers/%d/void", retID), nil)
+	require.Equal(t, http.StatusOK, status)
+
+	require.NoError(t, db.DB.First(&btReload, bt.ID).Error)
+	require.Equal(t, "APPROVED", btReload.ReviewStatus)
+	require.Equal(t, "UNLINKED", btReload.AllocationStatus)
+}
