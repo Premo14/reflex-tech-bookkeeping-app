@@ -56,6 +56,7 @@ interface LedgerGridProps {
   onOpenInvoices?: () => void;
   onEditInvoice?: (inv: Invoice) => void;
   onPrintInvoice?: (inv: Invoice) => void;
+  onReconcileAccount?: (accountId: number | null) => void;
 }
 
 type TransactionFormState = Partial<CreateTransactionInput> & { timestamp?: string };
@@ -85,6 +86,7 @@ export default function LedgerGrid({
   onOpenInvoices,
   onEditInvoice,
   onPrintInvoice,
+  onReconcileAccount,
 }: LedgerGridProps) {
   const { alert } = useConfirm();
   const [transactions, setTransactions] = useState<BankTransaction[]>([]);
@@ -559,6 +561,17 @@ export default function LedgerGrid({
               <option value="amount-asc">Amount (Lowest)</option>
             </Select>
           </div>
+          {onReconcileAccount && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => onReconcileAccount(activeAccountId)}
+              className="h-9 whitespace-nowrap shrink-0"
+            >
+              Reconcile Account
+            </Button>
+          )}
         </div>
       </div>
 

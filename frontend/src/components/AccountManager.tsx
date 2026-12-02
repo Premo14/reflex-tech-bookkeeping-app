@@ -26,6 +26,7 @@ interface AccountManagerProps {
   accounts: ChartAccount[];
   refreshAccounts: () => void;
   openCreateTrigger?: number;
+  onReconcileAccount?: (accountId: number) => void;
 }
 
 interface AccountFormData {
@@ -129,6 +130,7 @@ export default function AccountManager({
   accounts,
   refreshAccounts,
   openCreateTrigger,
+  onReconcileAccount,
 }: AccountManagerProps) {
   const { confirm } = useConfirm();
   const [isCreating, setIsCreating] = useState(false);
@@ -876,6 +878,19 @@ export default function AccountManager({
                                 )}
                               </div>
                             )}
+                            {onReconcileAccount &&
+                              acc.active &&
+                              (["BANK", "SAVINGS", "CASH", "CREDIT_CARD", "LINE_OF_CREDIT", "CLEARING"].includes(acc.subType || "") ||
+                                ["1010", "1020", "1030", "1040", "1090", "2020"].includes(acc.code)) && (
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => onReconcileAccount(acc.id)}
+                                >
+                                  Reconcile
+                                </Button>
+                              )}
                             <button
                               type="button"
                               aria-label={`Edit account ${acc.code}`}

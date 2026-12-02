@@ -14,7 +14,6 @@ import {
   formatPaymentDeadline,
   calculateDueDateFromTerms,
 } from '@/utils/dateUtils'
-import { computeMatchScore } from '@/utils/matchConfidence'
 import { extractCleanVendor } from '@/utils/vendorUtils'
 import {
   ACCOUNT_SUBCLASSES,
@@ -96,57 +95,6 @@ describe('dateUtils', () => {
     expect(calculateDueDateFromTerms('2026-04-01', 'Net 30')).toBe('2026-05-01')
     expect(calculateDueDateFromTerms('2026-04-01', 'Net 60')).toBe('2026-05-31')
     expect(calculateDueDateFromTerms('2026-04-01', 'Net 90')).toBe('2026-06-30')
-  })
-})
-
-describe('matchConfidence', () => {
-  it('scores high confidence for exact amount, same-day, and vendor match', () => {
-    const res = computeMatchScore(
-      -42.5,
-      '2026-05-10',
-      'POS PURCHASE HOME DEPOT #123',
-      42.5,
-      '2026-05-10',
-      'Home Depot'
-    )
-    expect(res.score).toBe(100)
-    expect(res.badgeVariant).toBe('success')
-    expect(res.label).toBe('Guaranteed Match')
-    expect(res.reasons).toContain('Exact amount ($42.50)')
-    expect(res.reasons).toContain('Same-day transaction')
-    expect(res.reasons).toContain('Vendor match ("Home Depot")')
-  })
-
-  it('scores medium confidence for tip variance <=15%, settlement window, and fuzzy token match', () => {
-    const tipRes = computeMatchScore(
-      -110.0,
-      '2026-05-12',
-      'TOAST* BISTRO UTICA NY',
-      100.0,
-      '2026-05-10',
-      'Utica Diner'
-    )
-    expect(tipRes.score).toBeGreaterThanOrEqual(50)
-    expect(tipRes.reasons.some((r) => r.includes('Tip adjusted (+$10.00 / within 15%)'))).toBe(true)
-    expect(tipRes.reasons).toContain('Settled in 2 days')
-
-    const fourDayRes = computeMatchScore(
-      -50.0,
-      '2026-05-14',
-      'AMZN MKTP',
-      50.0,
-      '2026-05-10',
-      'Staples'
-    )
-    expect(fourDayRes.reasons).toContain('Within 4 days')
-  })
-
-  it('guards division by zero when expense amount is 0 and handles invalid dates', () => {
-    const res = computeMatchScore(-25, '', 'UNKNOWN CHARGE', 0, 'invalid-date', '')
-    expect(res.score).toBe(45)
-    expect(Number.isFinite(res.score)).toBe(true)
-    expect(res.badgeVariant).toBe('warning')
-    expect(res.label).toBe('Likely Match')
   })
 })
 

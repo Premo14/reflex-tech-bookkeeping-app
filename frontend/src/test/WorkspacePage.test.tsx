@@ -457,7 +457,7 @@ describe('Event-Driven View (Option 3) & 2-View App Switcher', () => {
       // 4. Command Center (⌘K) -> jumps to Reports view
       await user.click(screen.getByRole('button', { name: /Search or run a command/i }))
       const cmdDlg = await screen.findByRole('dialog', { name: 'Command Center' })
-      await user.click(within(cmdDlg).getByText('Financial & Tax Reports (All 10)'))
+      await user.click(within(cmdDlg).getByText('Financial & Tax Reports'))
       expect(screen.getByTestId('real-reports')).toHaveTextContent('Reports:pl:inline=true')
 
       // 5. Sidebar navigation across Ledger, Invoices & Bills (all 3 tabs), and Accounting (all 5 tabs)

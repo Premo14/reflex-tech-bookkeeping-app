@@ -5,7 +5,7 @@ import "@testing-library/jest-dom/vitest";
 import AppSettingsModal from "@/components/AppSettingsModal";
 import PeriodLockTab from "@/components/PeriodLockTab";
 import AccountManager from "@/components/AccountManager";
-import BankRulesModal from "@/components/BankRulesModal";
+import BankRulesTab from "@/components/BankRulesTab";
 import { ConfirmationProvider } from "@/components/ui/ConfirmDialog";
 import type { BankRule, ChartAccount } from "@/types/models";
 import * as api from "@/services/api";
@@ -816,15 +816,13 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
     });
   });
 
-  describe("BankRulesModal & BankRulesTab", () => {
+  describe("BankRulesTab", () => {
     it("renders rules & smart suggestions, toggles active, edits/deletes, and runs all rules", async () => {
       const user = userEvent.setup();
       const onRulesApplied = vi.fn();
 
       wrapWithProviders(
-        <BankRulesModal
-          isOpen
-          onClose={vi.fn()}
+        <BankRulesTab
           onRulesApplied={onRulesApplied}
         />
       );
@@ -886,7 +884,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
 
       const { rerender } = render(
         <ConfirmationProvider>
-          <BankRulesModal isOpen onClose={vi.fn()} />
+          <BankRulesTab />
         </ConfirmationProvider>
       );
 
@@ -961,9 +959,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       // Prefill via initialRuleData prop
       rerender(
         <ConfirmationProvider>
-          <BankRulesModal
-            isOpen
-            onClose={vi.fn()}
+          <BankRulesTab
             initialRuleData={{
               name: "Coffee Shop",
               descriptionKeyword: "STARBUCKS",
@@ -980,7 +976,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       const user = userEvent.setup();
       mockedApi.reorderBankRules.mockResolvedValueOnce({ status: "success", message: "Rules reordered" });
 
-      wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} />);
+      wrapWithProviders(<BankRulesTab />);
 
       // Search rule
       const searchInput = await screen.findByPlaceholderText(/Search rules/i);
@@ -1022,7 +1018,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       mockedApi.getBankRules.mockResolvedValueOnce([]);
       mockedApi.getBankRuleSuggestions.mockResolvedValueOnce({ suggestions: [] });
 
-      wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} />);
+      wrapWithProviders(<BankRulesTab />);
       expect(await screen.findByText("No rules yet")).toBeInTheDocument();
     });
 
@@ -1030,7 +1026,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       const user = userEvent.setup();
       const onRulesApplied = vi.fn();
 
-      wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} onRulesApplied={onRulesApplied} />);
+      wrapWithProviders(<BankRulesTab onRulesApplied={onRulesApplied} />);
       expect(await screen.findByText("AWS Hosting")).toBeInTheDocument();
 
       // 1. Editing paused rule preserves active: false & supports clearCategory + does NOT double-call applyAllBankRules
@@ -1154,7 +1150,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       }));
       mockedApi.getBankRules.mockResolvedValueOnce(manyRules);
 
-      wrapWithProviders(<BankRulesModal isOpen onClose={vi.fn()} />);
+      wrapWithProviders(<BankRulesTab />);
 
       expect(await screen.findByText("Starter Rule 01")).toBeInTheDocument();
       expect(screen.queryByText("Starter Rule 21")).not.toBeInTheDocument();

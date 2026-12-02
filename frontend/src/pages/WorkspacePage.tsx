@@ -10,7 +10,7 @@ import {
   seedDemoData,
   uploadFile,
 } from "../services/api";
-import type { ChartAccount, Invoice } from "../types/models";
+import type { ChartAccount, Expense, Invoice } from "../types/models";
 import { useLiveEvent } from "../utils/useLiveSync";
 import { useAIStatus } from "../utils/useAIStatus";
 import { useViewportTier } from "../utils/useViewportTier";
@@ -34,6 +34,11 @@ import AccountManager from "../components/AccountManager";
 import BankRulesTab from "../components/BankRulesTab";
 import { DocumentVaultView } from "../components/DocumentVaultView";
 import PeriodLockTab from "../components/PeriodLockTab";
+import StatementReconcileModal from "../components/StatementReconcileModal";
+import AccrualHubModal, { type AccrualPrefillExpense } from "../components/AccrualHubModal";
+import { RecurringTemplatesTab } from "../components/RecurringTemplatesTab";
+import { TaxRatesTab } from "../components/TaxRatesTab";
+import MigrationImportWizardModal from "../components/MigrationImportWizardModal";
 
 import { EventOverviewSection } from "../components/workspace/EventOverviewSection";
 import { EventReviewQueueSection } from "../components/workspace/EventReviewQueueSection";
@@ -47,7 +52,7 @@ import {
 
 type NavSection = "home" | "ledger" | "ar_ap" | "documents" | "reports" | "accounting" | "audit_logs" | "settings";
 type ArApSubTab = "invoices" | "bills" | "directory";
-type AccountingSubTab = "coa" | "rules" | "period_lock";
+type AccountingSubTab = "coa" | "journals" | "accruals" | "recurring" | "tax_rates" | "rules" | "period_lock";
 
 export default function WorkspacePage() {
   const { confirm, alert } = useConfirm();
@@ -113,7 +118,11 @@ export default function WorkspacePage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [createModalType, setCreateModalType] = useState<CreateRecordType | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reconcileModalOpen, setReconcileModalOpen] = useState(false);
+  const [reconcileAccountId, setReconcileAccountId] = useState<number | null>(null);
+  const [importWizardOpen, setImportWizardOpen] = useState(false);
+  const [accrualInitialTab, setAccrualInitialTab] = useState<"accruals" | "assets" | "loans">("accruals");
+  const [accrualPrefillExpense, setAccrualPrefillExpense] = useState<AccrualPrefillExpense | null>(null);
 
   /* ── Demo Sandbox Controls (Full Parity with Header.tsx) ──────────────── */
   const [demoMenuOpen, setDemoMenuOpen] = useState(false);
@@ -351,7 +360,8 @@ export default function WorkspacePage() {
         uploadOpen ||
         exportOpen ||
         createModalType ||
-        settingsOpen ||
+        reconcileModalOpen ||
+        importWizardOpen ||
         drawerConfig.type
       ) {
         if (e.key === "Escape") {
@@ -433,7 +443,7 @@ export default function WorkspacePage() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cmdOpen, uploadOpen, exportOpen, createModalType, settingsOpen, drawerConfig.type, isMobile, isNarrow, toggleSidebar]);
+  }, [cmdOpen, uploadOpen, exportOpen, createModalType, importWizardOpen, reconcileModalOpen, drawerConfig.type, isMobile, isNarrow, toggleSidebar]);
 
   /* ── Demo Sandbox Handlers (Exact Parity with Header.tsx) ─────────────── */
   const handleSeedDemo = async () => {
@@ -658,15 +668,37 @@ export default function WorkspacePage() {
     });
   };
 
+  const openReconcileForAccount = useCallback((accountId: number | null) => {
+    setReconcileAccountId(accountId);
+    setReconcileModalOpen(true);
+  }, []);
+
+  const openAccrualPrefill = useCallback((exp: Expense, targetTab: "accruals" | "assets") => {
+    setDrawerConfig({ type: null, id: null });
+    setQueueWalkList([]);
+    setAccrualInitialTab(targetTab);
+    setAccrualPrefillExpense({
+      id: exp.id,
+      vendor: exp.vendor || "",
+      description: exp.description || "",
+      amount: exp.amount || 0,
+      date: exp.timestamp || "",
+    });
+    setActiveNav("accounting");
+    setAccountingTab("accruals");
+  }, []);
+
   /* ── Command Center Dispatcher ────────────────────────────────────────── */
   const handleRunCommand = (cmdId: string) => {
     if (cmdId === "action:upload") setUploadOpen(true);
     else if (cmdId === "action:export") setExportOpen(true);
+    else if (cmdId === "action:reconcile") openReconcileForAccount(activeAccountId);
+    else if (cmdId === "action:import") setImportWizardOpen(true);
     else if (cmdId === "action:toggle-sidebar") {
       if (isMobile) setMobileMenuOpen((v) => !v);
       else toggleSidebar();
     } else if (cmdId === "action:settings") {
-      setSettingsOpen(true);
+      setActiveNav("settings");
     } else if (cmdId.startsWith("create:")) {
       setCreateModalType(cmdId.replace("create:", "") as CreateRecordType);
     } else if (cmdId === "nav:home") setActiveNav("home");
@@ -1406,6 +1438,7 @@ export default function WorkspacePage() {
               }}
               onEditInvoice={(inv) => handleOpenInvoiceDeepLink(inv, "edit")}
               onPrintInvoice={(inv) => handleOpenInvoiceDeepLink(inv, "print")}
+              onReconcileAccount={openReconcileForAccount}
             />
           </div>
         ) : (
@@ -1597,13 +1630,17 @@ export default function WorkspacePage() {
                 </div>
               )}
 
-              {/* ── VIEW 5: ACCOUNTING CONTROLS (3 EMBEDDED MODULES) ── */}
+              {/* ── VIEW 5: ACCOUNTING CONTROLS ───────────────────────────── */}
               {activeNav === "accounting" && (
                 <div className="space-y-5">
                   <div className="flex flex-wrap items-center gap-1.5 border-b border-white/10 pb-3">
                     {(
                       [
                         { id: "coa", label: "Chart of Accounts" },
+                        { id: "journals", label: "Journal Entries" },
+                        { id: "accruals", label: "Fixed Assets, Loans & Accruals" },
+                        { id: "recurring", label: "Recurring Schedules" },
+                        { id: "tax_rates", label: "Tax Rates" },
                         { id: "rules", label: "Bank Rules" },
                         { id: "period_lock", label: "Period Lock & Close" },
                       ] as const
@@ -1631,7 +1668,36 @@ export default function WorkspacePage() {
                       accounts={accounts}
                       refreshAccounts={refreshAllData}
                       openCreateTrigger={coaCreateTrigger}
+                      onReconcileAccount={(accId) => openReconcileForAccount(accId)}
                     />
+                  )}
+
+                  {accountingTab === "journals" && (
+                    <div className="rounded-xl border border-white/10 bg-[#0a0c10] p-6 text-center text-xs text-zinc-400">
+                      Journal Entries Explorer — select &quot;New Manual Journal Entry&quot; from + Create or open General Ledger in Reports.
+                    </div>
+                  )}
+
+                  {accountingTab === "accruals" && (
+                    <AccrualHubModal
+                      key={`${accrualInitialTab}-${accrualPrefillExpense?.id ?? 0}`}
+                      isOpen
+                      inline
+                      onClose={() => setActiveNav("home")}
+                      accounts={accounts}
+                      initialTab={accrualInitialTab}
+                      prefillExpense={accrualPrefillExpense}
+                      onPrefillConsumed={() => setAccrualPrefillExpense(null)}
+                      onUpdated={refreshAllData}
+                    />
+                  )}
+
+                  {accountingTab === "recurring" && (
+                    <RecurringTemplatesTab onGenerated={refreshAllData} />
+                  )}
+
+                  {accountingTab === "tax_rates" && (
+                    <TaxRatesTab onUpdated={refreshAllData} />
                   )}
 
                   {accountingTab === "rules" && (
@@ -1763,6 +1829,21 @@ export default function WorkspacePage() {
           setQueueWalkList([]);
           handleOpenInvoiceDeepLink(inv, "print");
         }}
+        onOpenAccrualPrefill={openAccrualPrefill}
+      />
+
+      <StatementReconcileModal
+        isOpen={reconcileModalOpen}
+        onClose={() => setReconcileModalOpen(false)}
+        accounts={accounts}
+        initialAccountId={reconcileAccountId}
+        onUpdated={refreshAllData}
+      />
+
+      <MigrationImportWizardModal
+        isOpen={importWizardOpen}
+        onClose={() => setImportWizardOpen(false)}
+        onImported={refreshAllData}
       />
 
       {/* REAL UNIVERSAL UPLOAD MODAL */}
@@ -1803,17 +1884,6 @@ export default function WorkspacePage() {
           showToast(msg);
           void refreshAllData();
         }}
-      />
-
-      {/* REAL APP SETTINGS, STORAGE & BACKUP MODAL */}
-      <AppSettingsModal
-        isOpen={settingsOpen}
-        onClose={() => {
-          setSettingsOpen(false);
-          setInitialRuleData(null);
-        }}
-        settings={settings}
-        refreshSettings={refreshAllData}
       />
 
       {/* REAL LIVE COMMAND CENTER (⌘K) */}

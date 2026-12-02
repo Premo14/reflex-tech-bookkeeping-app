@@ -89,6 +89,7 @@ interface DetailDrawerProps {
   onOpenInvoices?: () => void;
   onEditInvoice?: (inv: Invoice) => void;
   onPrintInvoice?: (inv: Invoice) => void;
+  onOpenAccrualPrefill?: (expense: Expense, targetTab: "accruals" | "assets") => void;
 }
 
 const LINK_LIMIT = 20;
@@ -103,6 +104,7 @@ export default function DetailDrawer({
   onOpenInvoices,
   onEditInvoice,
   onPrintInvoice,
+  onOpenAccrualPrefill,
 }: DetailDrawerProps) {
   const { confirm, alert } = useConfirm();
   const activeRequestId = useRef(0);
@@ -1664,6 +1666,7 @@ export default function DetailDrawer({
                     onAllowExpenseClosed={setAllowConfirmTarget}
                     onCardAction={handleCardAction}
                     onCreateRule={onCreateRule}
+                    onOpenAccrualPrefill={onOpenAccrualPrefill}
                     journalEntries={expenseJournalEntries}
                   />
 

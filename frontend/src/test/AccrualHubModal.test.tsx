@@ -20,6 +20,13 @@ vi.mock("@/services/api", () => ({
   createLoan: vi.fn(),
   recordLoanPayment: vi.fn(),
   deleteLoan: vi.fn(),
+  payoffLoan: vi.fn(),
+  reverseLoanPayment: vi.fn(),
+  reverseAssetDepreciation: vi.fn(),
+  reverseAccrualLine: vi.fn(),
+  downloadFixedAssetsExport: vi.fn(),
+  downloadLoansExport: vi.fn(),
+  getTransactions: vi.fn(),
 }));
 
 const mockedApi = vi.mocked(api);
@@ -182,6 +189,7 @@ it("renders Accruals waterfall, posts due accruals, runs monthly depreciation, a
     expect(await screen.findByText(/Equipment Term Note/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Schedule" }));
     await user.click(await screen.findByRole("button", { name: /Post Payment/i }));
-    await waitFor(() => expect(mockedApi.recordLoanPayment).toHaveBeenCalledWith(101, {}));
+    await user.click(await screen.findByRole("button", { name: /Confirm Payment/i }));
+    await waitFor(() => expect(mockedApi.recordLoanPayment).toHaveBeenCalledWith(101, expect.any(Object)));
   })
 })

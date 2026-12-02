@@ -6,6 +6,7 @@ import { LoadingSpinner } from "./ui/LoadingSpinner";
 import type {
   AccrualSchedule,
   AccrualWaterfallSummary,
+  BankTransaction,
   ChartAccount,
   FixedAsset,
   FixedAssetSummary,
@@ -18,15 +19,30 @@ import {
   createLoan,
   deleteLoan,
   disposeFixedAsset,
+  downloadFixedAssetsExport,
+  downloadLoansExport,
   getAccrualSchedules,
   getFixedAssets,
   getLoans,
+  getTransactions,
+  payoffLoan,
   postDueAccruals,
   postMonthlyAssetDepreciation,
   recordLoanPayment,
+  reverseAccrualLine,
+  reverseAssetDepreciation,
+  reverseLoanPayment,
 } from "../services/api";
 import { formatCurrency } from "../utils/formatCurrency";
 import { formatDate, toLocalISODate } from "../utils/dateUtils";
+
+export interface AccrualPrefillExpense {
+  id: number;
+  vendor: string;
+  description: string;
+  amount: number;
+  date: string;
+}
 
 interface AccrualHubModalProps {
   isOpen: boolean;
@@ -34,6 +50,9 @@ interface AccrualHubModalProps {
   inline?: boolean;
   onClose: () => void;
   accounts: ChartAccount[];
+  initialTab?: "accruals" | "assets" | "loans";
+  prefillExpense?: AccrualPrefillExpense | null;
+  onPrefillConsumed?: () => void;
   onUpdated?: () => void;
 }
 
@@ -43,9 +62,12 @@ export default function AccrualHubModal({
   inline = false,
   onClose,
   accounts,
+  initialTab,
+  prefillExpense = null,
+  onPrefillConsumed,
   onUpdated,
 }: AccrualHubModalProps) {
-  const [tab, setTab] = useState<"accruals" | "assets" | "loans">("accruals");
+  const [tab, setTab] = useState<"accruals" | "assets" | "loans">(initialTab || "accruals");
   const [schedules, setSchedules] = useState<AccrualSchedule[]>([]);
   const [waterfall, setWaterfall] = useState<AccrualWaterfallSummary | null>(null);
   const [assets, setAssets] = useState<FixedAsset[]>([]);
@@ -57,25 +79,48 @@ export default function AccrualHubModal({
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
 
+  const prefillDateClean =
+    prefillExpense?.date && prefillExpense.date.length >= 10
+      ? prefillExpense.date.slice(0, 10)
+      : toLocalISODate(new Date());
+  const prefillLabel = prefillExpense
+    ? [prefillExpense.vendor, prefillExpense.description].filter(Boolean).join(" — ")
+    : "";
+
   // New Accrual Schedule form
   const [schedType, setSchedType] = useState<"PREPAID_EXPENSE" | "DEFERRED_REVENUE">("PREPAID_EXPENSE");
-  const [schedName, setSchedName] = useState("");
-  const [schedAmount, setSchedAmount] = useState("");
-  const [schedStart, setSchedStart] = useState(toLocalISODate(new Date()));
-  const [schedEnd, setSchedEnd] = useState(toLocalISODate(new Date()));
+  const [schedName, setSchedName] = useState(prefillLabel);
+  const [schedAmount, setSchedAmount] = useState(
+    prefillExpense && prefillExpense.amount > 0 ? String(prefillExpense.amount.toFixed(2)) : ""
+  );
+  const [schedStart, setSchedStart] = useState(prefillDateClean);
+  const [schedEnd, setSchedEnd] = useState(() => {
+    const base = new Date(prefillDateClean + "T00:00:00");
+    if (Number.isNaN(base.getTime())) return toLocalISODate(new Date());
+    base.setFullYear(base.getFullYear() + 1);
+    return toLocalISODate(base);
+  });
   const [schedMethod, setSchedMethod] = useState<"STRAIGHT_LINE_MONTHLY" | "DAILY_PRO_RATA">("STRAIGHT_LINE_MONTHLY");
   const [schedRecAccId, setSchedRecAccId] = useState("");
+  const [schedSourceId, setSchedSourceId] = useState<number | undefined>(prefillExpense?.id);
+  const [reclassifySource, setReclassifySource] = useState(Boolean(prefillExpense));
+  const [expandedScheduleId, setExpandedScheduleId] = useState<number | null>(null);
 
   // New Fixed Asset form
-  const [faName, setFaName] = useState("");
+  const [faName, setFaName] = useState(prefillLabel);
   const [faClass, setFaClass] = useState("EQUIPMENT");
-  const [faPurchaseDate, setFaPurchaseDate] = useState(toLocalISODate(new Date()));
-  const [faCost, setFaCost] = useState("");
+  const [faPurchaseDate, setFaPurchaseDate] = useState(prefillDateClean);
+  const [faCost, setFaCost] = useState(
+    prefillExpense && prefillExpense.amount > 0 ? String(prefillExpense.amount.toFixed(2)) : ""
+  );
   const [faSalvage, setFaSalvage] = useState("0");
   const [faBookMethod, setFaBookMethod] = useState<"STRAIGHT_LINE" | "DOUBLE_DECLINING">("STRAIGHT_LINE");
   const [faLifeMonths, setFaLifeMonths] = useState("60");
   const [faTaxMethod, setFaTaxMethod] = useState("MACRS_5YR");
   const [fa179, setFa179] = useState("0");
+  const [faSourceExpenseId, setFaSourceExpenseId] = useState<number | undefined>(prefillExpense?.id);
+  const [capitalizeFromExpense, setCapitalizeFromExpense] = useState(Boolean(prefillExpense));
+  const [expandedAssetId, setExpandedAssetId] = useState<number | null>(null);
   const [disposeAssetId, setDisposeAssetId] = useState<number | null>(null);
   const [disposeDate, setDisposeDate] = useState(toLocalISODate(new Date()));
   const [disposeProceeds, setDisposeProceeds] = useState("0");
@@ -89,12 +134,38 @@ export default function AccrualHubModal({
   const [loanStartDate, setLoanStartDate] = useState(toLocalISODate(new Date()));
   const [expandedLoanId, setExpandedLoanId] = useState<number | null>(null);
 
+  // Loan Payment Confirmation Panel
+  const [payingLine, setPayingLine] = useState<{ loanId: number; lineId: number; dueDate: string } | null>(null);
+  const [payDate, setPayDate] = useState(toLocalISODate(new Date()));
+  const [payBankAccId, setPayBankAccId] = useState<string>("");
+  const [payBankTxId, setPayBankTxId] = useState<string>("");
+  const [unlinkedBankTxs, setUnlinkedBankTxs] = useState<BankTransaction[]>([]);
+
+  // Early Loan Payoff Panel
+  const [payoffLoanId, setPayoffLoanId] = useState<number | null>(null);
+  const [payoffDate, setPayoffDate] = useState(toLocalISODate(new Date()));
+  const [payoffInterest, setPayoffInterest] = useState("0");
+  const [payoffPenalty, setPayoffPenalty] = useState("0");
+  const [payoffBankAccId, setPayoffBankAccId] = useState<string>("");
+
   const expenseAccounts = useMemo(
     () => accounts.filter((a) => a.active && a.type === "EXPENSE"),
     [accounts]
   );
   const revenueAccounts = useMemo(
     () => accounts.filter((a) => a.active && a.type === "REVENUE"),
+    [accounts]
+  );
+  const bankAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (a) =>
+          a.active &&
+          (a.subType === "BANK" ||
+            a.subType === "SAVINGS" ||
+            a.subType === "CASH" ||
+            a.code.startsWith("10"))
+      ),
     [accounts]
   );
 
@@ -136,6 +207,9 @@ export default function AccrualHubModal({
       await createAccrualSchedule({
         scheduleType: schedType,
         name: schedName.trim(),
+        sourceType: schedSourceId ? "EXPENSE" : undefined,
+        sourceId: schedSourceId,
+        reclassifySource: schedSourceId ? reclassifySource : undefined,
         totalAmount: amt,
         startDate: schedStart,
         endDate: schedEnd,
@@ -144,6 +218,9 @@ export default function AccrualHubModal({
       });
       setSchedName("");
       setSchedAmount("");
+      setSchedSourceId(undefined);
+      setReclassifySource(false);
+      onPrefillConsumed?.();
       setBanner("Amortization schedule created.");
       await loadAll();
       onUpdated?.();
@@ -172,6 +249,22 @@ export default function AccrualHubModal({
     }
   };
 
+  const handleReverseAccrualPeriod = async (lineId: number) => {
+    if (typeof reverseAccrualLine !== "function") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await reverseAccrualLine(lineId);
+      setBanner("Accrual period entry reversed.");
+      await loadAll();
+      onUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reverse accrual line");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCreateAsset = async (e: React.FormEvent) => {
     e.preventDefault();
     const cost = parseFloat(faCost);
@@ -183,6 +276,8 @@ export default function AccrualHubModal({
       await createFixedAsset({
         name: faName.trim(),
         assetClass: faClass,
+        sourceExpenseId: faSourceExpenseId,
+        capitalizeFromExpense: faSourceExpenseId ? capitalizeFromExpense : undefined,
         purchaseDate: faPurchaseDate,
         placedInServiceDate: faPurchaseDate,
         costBasis: cost,
@@ -194,6 +289,9 @@ export default function AccrualHubModal({
       });
       setFaName("");
       setFaCost("");
+      setFaSourceExpenseId(undefined);
+      setCapitalizeFromExpense(false);
+      onPrefillConsumed?.();
       setBanner("Fixed asset added to register (1300).");
       await loadAll();
       onUpdated?.();
@@ -217,6 +315,22 @@ export default function AccrualHubModal({
       onUpdated?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to post monthly depreciation");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReverseDepreciation = async (entryId: number) => {
+    if (typeof reverseAssetDepreciation !== "function") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await reverseAssetDepreciation(entryId);
+      setBanner("Depreciation entry reversed.");
+      await loadAll();
+      onUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reverse depreciation entry");
     } finally {
       setBusy(false);
     }
@@ -272,16 +386,80 @@ export default function AccrualHubModal({
     }
   };
 
-  const handlePayLoanLine = async (lineId: number) => {
+  const openPayLoanPanel = async (loan: LoanAccount, lineId: number, dueDate: string) => {
+    const cleanDue = dueDate && dueDate.length >= 10 ? dueDate.slice(0, 10) : toLocalISODate(new Date());
+    setPayingLine({ loanId: loan.id, lineId, dueDate: cleanDue });
+    setPayDate(cleanDue);
+    const defaultBank =
+      loan.paymentBankAccountId ? String(loan.paymentBankAccountId) : bankAccounts[0] ? String(bankAccounts[0].id) : "";
+    setPayBankAccId(defaultBank);
+    setPayBankTxId("");
+    if (typeof getTransactions === "function") {
+      try {
+        const res = await getTransactions({ status: "UNLINKED", limit: 50 });
+        setUnlinkedBankTxs((res.transactions || []).filter((t) => t.amount < 0));
+      } catch {
+        setUnlinkedBankTxs([]);
+      }
+    }
+  };
+
+  const handleConfirmLoanPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payingLine) return;
     setBusy(true);
     setError(null);
     try {
-      await recordLoanPayment(lineId, {});
+      await recordLoanPayment(payingLine.lineId, {
+        paidDate: payDate || undefined,
+        paymentBankAccountId: payBankAccId ? Number(payBankAccId) : undefined,
+        bankTransactionId: payBankTxId ? Number(payBankTxId) : undefined,
+      });
+      setPayingLine(null);
       setBanner("Loan payment split into Principal (2510) + Interest (5710).");
       await loadAll();
       onUpdated?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to post loan payment");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReverseLoanLine = async (lineId: number) => {
+    if (typeof reverseLoanPayment !== "function") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await reverseLoanPayment(lineId);
+      setBanner("Loan schedule payment reversed.");
+      await loadAll();
+      onUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reverse loan payment");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmPayoff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payoffLoanId || typeof payoffLoan !== "function") return;
+    setBusy(true);
+    setError(null);
+    try {
+      await payoffLoan(payoffLoanId, {
+        payoffDate,
+        prepayInterest: parseFloat(payoffInterest) || 0,
+        prepayPenalty: parseFloat(payoffPenalty) || 0,
+        paymentBankAccountId: payoffBankAccId ? Number(payoffBankAccId) : undefined,
+      });
+      setPayoffLoanId(null);
+      setBanner("Loan paid off and remaining schedule closed.");
+      await loadAll();
+      onUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to complete loan payoff");
     } finally {
       setBusy(false);
     }
@@ -331,9 +509,31 @@ export default function AccrualHubModal({
               </Button>
             )}
             {tab === "assets" && (
-              <Button type="button" variant="primary" size="sm" glow onClick={handlePostDepreciation} isLoading={busy}>
-                Post Monthly Depreciation
-              </Button>
+              <>
+                <Button type="button" variant="primary" size="sm" glow onClick={handlePostDepreciation} isLoading={busy}>
+                  Post Monthly Depreciation
+                </Button>
+                {typeof downloadFixedAssetsExport === "function" && (
+                  <>
+                    <Button type="button" variant="secondary" size="sm" onClick={() => downloadFixedAssetsExport("csv")}>
+                      CSV
+                    </Button>
+                    <Button type="button" variant="secondary" size="sm" onClick={() => downloadFixedAssetsExport("xlsx")}>
+                      XLSX
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+            {tab === "loans" && typeof downloadLoansExport === "function" && (
+              <>
+                <Button type="button" variant="secondary" size="sm" onClick={() => downloadLoansExport("csv")}>
+                  CSV
+                </Button>
+                <Button type="button" variant="secondary" size="sm" onClick={() => downloadLoansExport("xlsx")}>
+                  XLSX
+                </Button>
+              </>
             )}
           </div>
         </div>
@@ -379,6 +579,19 @@ export default function AccrualHubModal({
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <form onSubmit={handleCreateSchedule} className="surface-glass border border-white/10 rounded-xl p-4 space-y-2.5 h-fit">
                 <h3 className="text-xs font-bold uppercase text-zinc-300">New Amortization Schedule</h3>
+                {schedSourceId && (
+                  <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-[11px] text-cyan-200 space-y-1">
+                    <div>Prefilled from Expense #{schedSourceId}</div>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={reclassifySource}
+                        onChange={(e) => setReclassifySource(e.target.checked)}
+                      />
+                      <span>Reclassify source expense to Prepaid (1400)</span>
+                    </label>
+                  </div>
+                )}
                 <select
                   aria-label="Schedule Type"
                   value={schedType}
@@ -454,7 +667,7 @@ export default function AccrualHubModal({
                 </Button>
               </form>
 
-              <div className="lg:col-span-2 overflow-auto max-h-[55vh] border border-white/10 rounded-xl">
+              <div className="lg:col-span-2 overflow-auto max-h-[55vh] border border-white/10 rounded-xl space-y-1">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-zinc-900/90 text-zinc-400 uppercase text-[10px]">
                     <tr>
@@ -466,7 +679,7 @@ export default function AccrualHubModal({
                   </thead>
                   <tbody className="divide-y divide-white/5">
                     {schedules.map((s) => (
-                      <tr key={s.id} className="hover:bg-white/5">
+                      <tr key={s.id} className="hover:bg-white/5 align-top">
                         <td className="p-2.5">
                           <div className="font-semibold text-white">
                             {s.name}{" "}
@@ -477,6 +690,33 @@ export default function AccrualHubModal({
                           <div className="text-[11px] text-zinc-400">
                             {s.balanceAccount?.code} → {s.recognitionAccount?.code} ({s.periodLines?.length || 0} periods)
                           </div>
+                          {expandedScheduleId === s.id && s.periodLines && s.periodLines.length > 0 && (
+                            <div className="mt-2 border border-white/10 rounded-lg divide-y divide-white/5 bg-black/40">
+                              {s.periodLines.map((pl) => (
+                                <div key={pl.id} className="px-2 py-1 flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-mono text-zinc-300">
+                                    #{pl.periodIndex} • {formatDate(pl.periodEndDate)}
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono text-white">{formatCurrency(pl.amount)}</span>
+                                    <Badge variant={pl.status === "POSTED" ? "success" : "neutral"} size="sm">
+                                      {pl.status}
+                                    </Badge>
+                                    {pl.status === "POSTED" && (
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={() => void handleReverseAccrualPeriod(pl.id)}
+                                      >
+                                        Reverse
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="p-2.5 text-zinc-300">
                           {formatDate(s.startDate)} – {formatDate(s.endDate)}
@@ -487,7 +727,17 @@ export default function AccrualHubModal({
                             of {formatCurrency(s.totalAmount)} ({formatCurrency(s.remainingAmount)} left)
                           </div>
                         </td>
-                        <td className="p-2.5 text-right">
+                        <td className="p-2.5 text-right space-x-1">
+                          {s.periodLines && s.periodLines.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setExpandedScheduleId(expandedScheduleId === s.id ? null : s.id)}
+                            >
+                              {expandedScheduleId === s.id ? "Hide" : "Periods"}
+                            </Button>
+                          )}
                           {s.status === "ACTIVE" && (
                             <Button
                               type="button"
@@ -539,6 +789,19 @@ export default function AccrualHubModal({
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <form onSubmit={handleCreateAsset} className="surface-glass border border-white/10 rounded-xl p-4 space-y-2.5 h-fit">
                 <h3 className="text-xs font-bold uppercase text-zinc-300">Register Fixed Asset (1300)</h3>
+                {faSourceExpenseId && (
+                  <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-[11px] text-cyan-200 space-y-1">
+                    <div>Prefilled from Expense #{faSourceExpenseId}</div>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={capitalizeFromExpense}
+                        onChange={(e) => setCapitalizeFromExpense(e.target.checked)}
+                      />
+                      <span>Capitalize from Expense (CR 5xxx → DR 1300)</span>
+                    </label>
+                  </div>
+                )}
                 <input
                   type="text"
                   placeholder="Asset Name (e.g. CNC Router) *"
@@ -676,7 +939,7 @@ export default function AccrualHubModal({
                   </thead>
                   <tbody className="divide-y divide-white/5">
                     {assets.map((a) => (
-                      <tr key={a.id} className="hover:bg-white/5">
+                      <tr key={a.id} className="hover:bg-white/5 align-top">
                         <td className="p-2.5">
                           <div className="font-semibold text-white">
                             {a.assetCode} — {a.name}{" "}
@@ -687,6 +950,31 @@ export default function AccrualHubModal({
                           <div className="text-[11px] text-zinc-400">
                             {a.bookMethod} ({a.bookUsefulLifeMonths}m) • Tax: {a.taxMethod}
                           </div>
+                          {expandedAssetId === a.id && a.depreciationEntries && a.depreciationEntries.length > 0 && (
+                            <div className="mt-2 border border-white/10 rounded-lg divide-y divide-white/5 bg-black/40">
+                              {a.depreciationEntries.map((de) => (
+                                <div key={de.id} className="px-2 py-1 flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-mono text-zinc-300">{formatDate(de.periodEndDate)}</span>
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono text-amber-300">Book {formatCurrency(de.bookAmount)}</span>
+                                    <Badge variant={de.status === "POSTED" ? "success" : "neutral"} size="sm">
+                                      {de.status}
+                                    </Badge>
+                                    {de.status === "POSTED" && (
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={() => void handleReverseDepreciation(de.id)}
+                                      >
+                                        Reverse
+                                      </Button>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </td>
                         <td className="p-2.5 text-right font-mono">
                           <div className="text-white">{formatCurrency(a.costBasis)}</div>
@@ -698,7 +986,17 @@ export default function AccrualHubModal({
                           <div className="text-amber-300">Book {formatCurrency(a.accumulatedBookDepr)}</div>
                           <div className="text-[10px] text-cyan-300">Tax {formatCurrency(a.accumulatedTaxDepr)}</div>
                         </td>
-                        <td className="p-2.5 text-right">
+                        <td className="p-2.5 text-right space-x-1">
+                          {a.depreciationEntries && a.depreciationEntries.length > 0 && (
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setExpandedAssetId(expandedAssetId === a.id ? null : a.id)}
+                            >
+                              {expandedAssetId === a.id ? "Hide" : "Entries"}
+                            </Button>
+                          )}
                           {a.status !== "DISPOSED" && (
                             <Button
                               type="button"
@@ -812,6 +1110,25 @@ export default function AccrualHubModal({
                       >
                         {expandedLoanId === ln.id ? "Hide Schedule" : "Schedule"}
                       </Button>
+                      {ln.status === "ACTIVE" && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setPayoffLoanId(payoffLoanId === ln.id ? null : ln.id);
+                            setPayoffBankAccId(
+                              ln.paymentBankAccountId
+                                ? String(ln.paymentBankAccountId)
+                                : bankAccounts[0]
+                                  ? String(bankAccounts[0].id)
+                                  : ""
+                            );
+                          }}
+                        >
+                          Early Payoff
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="danger"
@@ -822,40 +1139,156 @@ export default function AccrualHubModal({
                       </Button>
                     </div>
                   </div>
+
+                  {payoffLoanId === ln.id && (
+                    <form onSubmit={handleConfirmPayoff} className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end">
+                      <div>
+                        <label className="block text-[10px] text-zinc-300 mb-0.5">Payoff Date</label>
+                        <input
+                          type="date"
+                          value={payoffDate}
+                          onChange={(e) => setPayoffDate(e.target.value)}
+                          className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-zinc-300 mb-0.5">Accrued Interest $</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={payoffInterest}
+                          onChange={(e) => setPayoffInterest(e.target.value)}
+                          className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs font-mono text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-zinc-300 mb-0.5">Penalty $</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={payoffPenalty}
+                          onChange={(e) => setPayoffPenalty(e.target.value)}
+                          className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs font-mono text-white"
+                        />
+                      </div>
+                      <div className="flex gap-1.5">
+                        <Button type="submit" variant="primary" size="sm" isLoading={busy}>
+                          Confirm Payoff
+                        </Button>
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setPayoffLoanId(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
                   {expandedLoanId === ln.id && ln.scheduleLines && (
-                    <div className="overflow-auto max-h-48 border border-white/10 rounded-lg">
-                      <table className="w-full text-[11px] text-left">
-                        <thead className="bg-zinc-900/90 text-zinc-400 uppercase">
-                          <tr>
-                            <th className="p-1.5">#</th>
-                            <th className="p-1.5">Due Date</th>
-                            <th className="p-1.5 text-right">Principal</th>
-                            <th className="p-1.5 text-right">Interest</th>
-                            <th className="p-1.5 text-right">Ending</th>
-                            <th className="p-1.5 text-right">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/5">
-                          {ln.scheduleLines.map((sl) => (
-                            <tr key={sl.id}>
-                              <td className="p-1.5 text-zinc-400">{sl.paymentNumber}</td>
-                              <td className="p-1.5 text-zinc-300">{formatDate(sl.dueDate)}</td>
-                              <td className="p-1.5 text-right font-mono text-white">{formatCurrency(sl.principalAmount)}</td>
-                              <td className="p-1.5 text-right font-mono text-amber-300">{formatCurrency(sl.interestAmount)}</td>
-                              <td className="p-1.5 text-right font-mono text-zinc-400">{formatCurrency(sl.endingBalance)}</td>
-                              <td className="p-1.5 text-right">
-                                {sl.status === "PAID" ? (
-                                  <Badge variant="success" size="sm">PAID</Badge>
-                                ) : (
-                                  <Button type="button" variant="primary" size="sm" onClick={() => handlePayLoanLine(sl.id)}>
-                                    Post Payment
-                                  </Button>
-                                )}
-                              </td>
+                    <div className="space-y-2">
+                      {payingLine && payingLine.loanId === ln.id && (
+                        <form onSubmit={handleConfirmLoanPayment} className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs items-end">
+                          <div>
+                            <label className="block text-[10px] text-zinc-300 mb-0.5">Paid Date</label>
+                            <input
+                              type="date"
+                              aria-label="Payment Paid Date"
+                              value={payDate}
+                              onChange={(e) => setPayDate(e.target.value)}
+                              className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-zinc-300 mb-0.5">Bank Account</label>
+                            <select
+                              aria-label="Payment Bank Account"
+                              value={payBankAccId}
+                              onChange={(e) => setPayBankAccId(e.target.value)}
+                              className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-white"
+                            >
+                              <option value="">Default (1010 Checking)</option>
+                              {bankAccounts.map((ba) => (
+                                <option key={ba.id} value={String(ba.id)}>
+                                  {ba.code} — {ba.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-zinc-300 mb-0.5">Match Bank Tx (opt)</label>
+                            <select
+                              aria-label="Match Bank Transaction"
+                              value={payBankTxId}
+                              onChange={(e) => setPayBankTxId(e.target.value)}
+                              className="w-full bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-white"
+                            >
+                              <option value="">None</option>
+                              {unlinkedBankTxs.map((bt) => (
+                                <option key={bt.id} value={String(bt.id)}>
+                                  {formatDate(bt.date)} • {bt.description} ({formatCurrency(bt.amount)})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex gap-1.5">
+                            <Button type="submit" variant="primary" size="sm" isLoading={busy}>
+                              Confirm Payment
+                            </Button>
+                            <Button type="button" variant="ghost" size="sm" onClick={() => setPayingLine(null)}>
+                              Cancel
+                            </Button>
+                          </div>
+                        </form>
+                      )}
+                      <div className="overflow-auto max-h-48 border border-white/10 rounded-lg">
+                        <table className="w-full text-[11px] text-left">
+                          <thead className="bg-zinc-900/90 text-zinc-400 uppercase">
+                            <tr>
+                              <th className="p-1.5">#</th>
+                              <th className="p-1.5">Due Date</th>
+                              <th className="p-1.5 text-right">Principal</th>
+                              <th className="p-1.5 text-right">Interest</th>
+                              <th className="p-1.5 text-right">Ending</th>
+                              <th className="p-1.5 text-right">Action</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {ln.scheduleLines.map((sl) => (
+                              <tr key={sl.id}>
+                                <td className="p-1.5 text-zinc-400">{sl.paymentNumber}</td>
+                                <td className="p-1.5 text-zinc-300">{formatDate(sl.dueDate)}</td>
+                                <td className="p-1.5 text-right font-mono text-white">{formatCurrency(sl.principalAmount)}</td>
+                                <td className="p-1.5 text-right font-mono text-amber-300">{formatCurrency(sl.interestAmount)}</td>
+                                <td className="p-1.5 text-right font-mono text-zinc-400">{formatCurrency(sl.endingBalance)}</td>
+                                <td className="p-1.5 text-right space-x-1">
+                                  {sl.status === "PAID" ? (
+                                    <>
+                                      <Badge variant="success" size="sm">PAID</Badge>
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={() => void handleReverseLoanLine(sl.id)}
+                                      >
+                                        Reverse
+                                      </Button>
+                                    </>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      variant="primary"
+                                      size="sm"
+                                      onClick={() => void openPayLoanPanel(ln, sl.id, sl.dueDate)}
+                                    >
+                                      Post Payment
+                                    </Button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
                 </div>

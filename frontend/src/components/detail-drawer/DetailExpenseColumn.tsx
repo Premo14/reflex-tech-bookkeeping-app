@@ -72,6 +72,7 @@ export interface DetailExpenseColumnProps {
     vendorFilter?: string;
     ofxAccountId?: string;
   }) => void;
+  onOpenAccrualPrefill?: (expense: Expense, targetTab: "accruals" | "assets") => void;
   journalEntries?: JournalEntry[];
 }
 
@@ -126,6 +127,7 @@ export function DetailExpenseColumn({
   onAllowExpenseClosed,
   onCardAction,
   onCreateRule,
+  onOpenAccrualPrefill,
   journalEntries,
 }: DetailExpenseColumnProps) {
   const renderExpenseBody = () => {
@@ -187,9 +189,31 @@ export function DetailExpenseColumn({
         )}
 
         {(e.accrualHint || e.capexHint) && !isEditingExpense && (
-          <div className="mb-2 bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 p-2.5 rounded-xl text-xs space-y-1">
-            {e.accrualHint && <div>💡 {e.accrualHint}</div>}
-            {e.capexHint && <div>🏗️ {e.capexHint}</div>}
+          <div className="mb-2 bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 p-2.5 rounded-xl text-xs space-y-1.5">
+            {e.accrualHint && (
+              <button
+                type="button"
+                onClick={() => onOpenAccrualPrefill?.(e, "accruals")}
+                className="w-full text-left flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-cyan-500/15 transition-colors cursor-pointer"
+              >
+                <span>💡 {e.accrualHint}</span>
+                {onOpenAccrualPrefill && (
+                  <span className="text-[10px] font-semibold underline shrink-0">Amortize →</span>
+                )}
+              </button>
+            )}
+            {e.capexHint && (
+              <button
+                type="button"
+                onClick={() => onOpenAccrualPrefill?.(e, "assets")}
+                className="w-full text-left flex items-center justify-between gap-2 px-2 py-1 rounded-lg hover:bg-cyan-500/15 transition-colors cursor-pointer"
+              >
+                <span>🏗️ {e.capexHint}</span>
+                {onOpenAccrualPrefill && (
+                  <span className="text-[10px] font-semibold underline shrink-0">Capitalize →</span>
+                )}
+              </button>
+            )}
           </div>
         )}
 
