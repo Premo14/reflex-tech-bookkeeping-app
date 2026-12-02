@@ -277,3 +277,38 @@ func TestCustomerRetainer_WithLinkedBankTransactionAndVoid(t *testing.T) {
 	require.Equal(t, "APPROVED", btReload.ReviewStatus)
 	require.Equal(t, "UNLINKED", btReload.AllocationStatus)
 }
+
+func TestUpdateVendor_PartialPatchPreservesOmittedFields(t *testing.T) {
+	app, _ := setupSubledgerTestApp(t)
+	app.Patch("/api/vendors/:id", UpdateVendor)
+
+	status, createResp := doSubledgerJSONReq(t, app, http.MethodPost, "/api/vendors", map[string]interface{}{
+		"name":           "Northstar Plumbing",
+		"legalName":      "Northstar Plumbing LLC",
+		"email":          "ap@northstar.example",
+		"phone":          "315-555-0199",
+		"address":        "100 Genesee St, Utica, NY",
+		"w9DocumentUri":  "w9_northstar.pdf",
+		"notes":          "Preferred contractor",
+		"is1099Eligible": true,
+	})
+	require.Equal(t, http.StatusCreated, status)
+	vID := uint(createResp["vendor"].(map[string]interface{})["id"].(float64))
+
+	status, patchResp := doSubledgerJSONReq(t, app, http.MethodPatch, fmt.Sprintf("/api/vendors/%d", vID), map[string]interface{}{
+		"tinLast4": "9876",
+		"w9Status": "ON_FILE",
+	})
+	require.Equal(t, http.StatusOK, status)
+
+	v := patchResp["vendor"].(map[string]interface{})
+	require.Equal(t, "9876", v["tinLast4"])
+	require.Equal(t, "ON_FILE", v["w9Status"])
+	require.Equal(t, "Northstar Plumbing LLC", v["legalName"])
+	require.Equal(t, "ap@northstar.example", v["email"])
+	require.Equal(t, "315-555-0199", v["phone"])
+	require.Equal(t, "100 Genesee St, Utica, NY", v["address"])
+	require.Equal(t, "w9_northstar.pdf", v["w9DocumentUri"])
+	require.Equal(t, "Preferred contractor", v["notes"])
+	require.Equal(t, true, v["is1099Eligible"])
+}

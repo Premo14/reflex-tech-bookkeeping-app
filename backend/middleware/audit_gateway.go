@@ -100,9 +100,12 @@ var routeAuditRegistry = map[string]routeAuditSpec{
 	// Counterparties & Retainers
 	"POST /api/vendors":           {Action: "CREATE", Category: "COUNTERPARTIES", EntityType: "vendor", Summary: "Created vendor"},
 	"PUT /api/vendors/:id":        {Action: "UPDATE", Category: "COUNTERPARTIES", EntityType: "vendor", Summary: "Updated vendor"},
+	"PATCH /api/vendors/:id":      {Action: "UPDATE", Category: "COUNTERPARTIES", EntityType: "vendor", Summary: "Updated vendor"},
+	"POST /api/vendors/:id/w9":    {Action: "UPLOAD_W9", Category: "COUNTERPARTIES", EntityType: "vendor", Summary: "Uploaded vendor W-9 document"},
 	"DELETE /api/vendors/:id":     {Action: "DELETE", Category: "COUNTERPARTIES", EntityType: "vendor", Summary: "Deleted vendor"},
 	"POST /api/customers":         {Action: "CREATE", Category: "COUNTERPARTIES", EntityType: "customer", Summary: "Created customer"},
 	"PUT /api/customers/:id":      {Action: "UPDATE", Category: "COUNTERPARTIES", EntityType: "customer", Summary: "Updated customer"},
+	"PATCH /api/customers/:id":    {Action: "UPDATE", Category: "COUNTERPARTIES", EntityType: "customer", Summary: "Updated customer"},
 	"DELETE /api/customers/:id":   {Action: "DELETE", Category: "COUNTERPARTIES", EntityType: "customer", Summary: "Deleted customer"},
 	"POST /api/counterparties/sync": {Action: "SYNC", Category: "COUNTERPARTIES", EntityType: "counterparty", Summary: "Synced counterparties from history"},
 	"POST /api/retainers":         {Action: "CREATE", Category: "COUNTERPARTIES", EntityType: "retainer", Summary: "Created customer retainer"},

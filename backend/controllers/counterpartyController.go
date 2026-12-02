@@ -3,9 +3,12 @@ package controllers
 import (
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"reflex-tech-bookkeeping-app-api/constants"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/models"
 	"reflex-tech-bookkeeping-app-api/utils"
@@ -31,17 +34,55 @@ type vendorPayload struct {
 	Active               *bool  `json:"active"`
 }
 
+type vendorUpdatePayload struct {
+	Name                 *string `json:"name"`
+	LegalName            *string `json:"legalName"`
+	Email                *string `json:"email"`
+	Phone                *string `json:"phone"`
+	Address              *string `json:"address"`
+	DefaultTerms         *string `json:"defaultTerms"`
+	DefaultAccountID     *uint   `json:"defaultAccountId"`
+	ClearDefaultAccount  *bool   `json:"clearDefaultAccount"`
+	Is1099Eligible       *bool   `json:"is1099Eligible"`
+	EntityClassification *string `json:"entityClassification"`
+	W9Status             *string `json:"w9Status"`
+	TINLast4             *string `json:"tinLast4"`
+	W9DocumentURI        *string `json:"w9DocumentUri"`
+	Notes                *string `json:"notes"`
+	Active               *bool   `json:"active"`
+}
+
 type customerPayload struct {
 	Name                string `json:"name"`
+	CompanyName         string `json:"companyName"`
 	Email               string `json:"email"`
 	Phone               string `json:"phone"`
 	BillingAddress      string `json:"billingAddress"`
+	ShippingAddress     string `json:"shippingAddress"`
 	DefaultTerms        string `json:"defaultTerms"`
 	DefaultAccountID    *uint  `json:"defaultAccountId"`
 	IsTaxExempt         bool   `json:"isTaxExempt"`
 	TaxExemptionCertURI string `json:"taxExemptionCertUri"`
+	TaxExemptionNotes   string `json:"taxExemptionNotes"`
 	Notes               string `json:"notes"`
 	Active              *bool  `json:"active"`
+}
+
+type customerUpdatePayload struct {
+	Name                *string `json:"name"`
+	CompanyName         *string `json:"companyName"`
+	Email               *string `json:"email"`
+	Phone               *string `json:"phone"`
+	BillingAddress      *string `json:"billingAddress"`
+	ShippingAddress     *string `json:"shippingAddress"`
+	DefaultTerms        *string `json:"defaultTerms"`
+	DefaultAccountID    *uint   `json:"defaultAccountId"`
+	ClearDefaultAccount *bool   `json:"clearDefaultAccount"`
+	IsTaxExempt         *bool   `json:"isTaxExempt"`
+	TaxExemptionCertURI *string `json:"taxExemptionCertUri"`
+	TaxExemptionNotes   *string `json:"taxExemptionNotes"`
+	Notes               *string `json:"notes"`
+	Active              *bool   `json:"active"`
 }
 
 // GetVendors lists vendor master records enriched with open A/P balances.
@@ -134,43 +175,110 @@ func CreateVendor(c fiber.Ctx) error {
 	return c.Status(http.StatusCreated).JSON(fiber.Map{"vendor": v})
 }
 
-// UpdateVendor updates an existing vendor master record.
+// UpdateVendor updates an existing vendor master record without wiping omitted fields.
 func UpdateVendor(c fiber.Ctx) error {
 	id := c.Params("id")
 	var v models.Vendor
 	if err := db.DB.First(&v, id).Error; err != nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Vendor not found"})
 	}
-	var req vendorPayload
+	var req vendorUpdatePayload
 	if err := c.Bind().Body(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid JSON body"})
 	}
-	if strings.TrimSpace(req.Name) != "" {
-		v.Name = strings.TrimSpace(req.Name)
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		v.Name = strings.TrimSpace(*req.Name)
 	}
-	v.LegalName = strings.TrimSpace(req.LegalName)
-	v.Email = strings.TrimSpace(req.Email)
-	v.Phone = strings.TrimSpace(req.Phone)
-	v.Address = strings.TrimSpace(req.Address)
-	if strings.TrimSpace(req.DefaultTerms) != "" {
-		v.DefaultTerms = strings.TrimSpace(req.DefaultTerms)
+	if req.LegalName != nil {
+		v.LegalName = strings.TrimSpace(*req.LegalName)
 	}
-	v.DefaultAccountID = req.DefaultAccountID
-	v.Is1099Eligible = req.Is1099Eligible
-	if strings.TrimSpace(req.EntityClassification) != "" {
-		v.EntityClassification = strings.ToUpper(strings.TrimSpace(req.EntityClassification))
+	if req.Email != nil {
+		v.Email = strings.TrimSpace(*req.Email)
 	}
-	if strings.TrimSpace(req.W9Status) != "" {
-		v.W9Status = strings.ToUpper(strings.TrimSpace(req.W9Status))
+	if req.Phone != nil {
+		v.Phone = strings.TrimSpace(*req.Phone)
 	}
-	v.TINLast4 = strings.TrimSpace(req.TINLast4)
-	v.W9DocumentURI = strings.TrimSpace(req.W9DocumentURI)
-	v.Notes = strings.TrimSpace(req.Notes)
+	if req.Address != nil {
+		v.Address = strings.TrimSpace(*req.Address)
+	}
+	if req.DefaultTerms != nil && strings.TrimSpace(*req.DefaultTerms) != "" {
+		v.DefaultTerms = strings.TrimSpace(*req.DefaultTerms)
+	}
+	if req.ClearDefaultAccount != nil && *req.ClearDefaultAccount {
+		v.DefaultAccountID = nil
+	} else if req.DefaultAccountID != nil {
+		v.DefaultAccountID = req.DefaultAccountID
+	}
+	if req.Is1099Eligible != nil {
+		v.Is1099Eligible = *req.Is1099Eligible
+	}
+	if req.EntityClassification != nil && strings.TrimSpace(*req.EntityClassification) != "" {
+		v.EntityClassification = strings.ToUpper(strings.TrimSpace(*req.EntityClassification))
+	}
+	if req.W9Status != nil && strings.TrimSpace(*req.W9Status) != "" {
+		v.W9Status = strings.ToUpper(strings.TrimSpace(*req.W9Status))
+	}
+	if req.TINLast4 != nil {
+		v.TINLast4 = strings.TrimSpace(*req.TINLast4)
+	}
+	if req.W9DocumentURI != nil {
+		v.W9DocumentURI = strings.TrimSpace(*req.W9DocumentURI)
+	}
+	if req.Notes != nil {
+		v.Notes = strings.TrimSpace(*req.Notes)
+	}
 	if req.Active != nil {
 		v.Active = *req.Active
 	}
 	if err := db.DB.Save(&v).Error; err != nil {
 		return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+	}
+	_ = db.DB.Preload("DefaultAccount").First(&v, v.ID)
+	return c.JSON(fiber.Map{"vendor": v})
+}
+
+// UploadVendorW9 attaches a W-9 PDF/image to a vendor and marks W9Status as ON_FILE.
+func UploadVendorW9(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	id := c.Params("id")
+	var v models.Vendor
+	if err := db.DB.First(&v, id).Error; err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Vendor not found"})
+	}
+
+	file, err := c.FormFile("file")
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "No file uploaded"})
+	}
+	const maxW9Bytes int64 = 20 * 1024 * 1024
+	if file.Size > maxW9Bytes {
+		return c.Status(http.StatusRequestEntityTooLarge).JSON(fiber.Map{"error": "File too large. Maximum size is 20 MB."})
+	}
+	ext := strings.ToLower(filepath.Ext(file.Filename))
+	switch ext {
+	case ".pdf", ".png", ".jpg", ".jpeg", ".webp":
+	default:
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Unsupported W-9 file type (allowed: pdf, png, jpg, jpeg, webp)"})
+	}
+
+	_ = os.MkdirAll(constants.GetProcessedPath(), 0755)
+	filename := fmt.Sprintf("w9_%d_%d%s", v.ID, time.Now().UnixNano(), ext)
+	savePath := filepath.Join(constants.GetProcessedPath(), filename)
+	if err := c.SaveFile(file, savePath); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to save W-9 file"})
+	}
+	if err := validateMIME(savePath, ext); err != nil {
+		_ = os.Remove(savePath)
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "File content does not match extension"})
+	}
+	_ = os.Chmod(savePath, 0644)
+
+	v.W9DocumentURI = filepath.Base(savePath)
+	v.W9Status = "ON_FILE"
+	if err := db.DB.Save(&v).Error; err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	_ = db.DB.Preload("DefaultAccount").First(&v, v.ID)
 	return c.JSON(fiber.Map{"vendor": v})
@@ -258,13 +366,16 @@ func CreateCustomer(c fiber.Ctx) error {
 	}
 	cust := models.Customer{
 		Name:                req.Name,
+		CompanyName:         strings.TrimSpace(req.CompanyName),
 		Email:               strings.TrimSpace(req.Email),
 		Phone:               strings.TrimSpace(req.Phone),
 		BillingAddress:      strings.TrimSpace(req.BillingAddress),
+		ShippingAddress:     strings.TrimSpace(req.ShippingAddress),
 		DefaultTerms:        terms,
 		DefaultAccountID:    req.DefaultAccountID,
 		IsTaxExempt:         req.IsTaxExempt,
 		TaxExemptionCertURI: strings.TrimSpace(req.TaxExemptionCertURI),
+		TaxExemptionNotes:   strings.TrimSpace(req.TaxExemptionNotes),
 		Notes:               strings.TrimSpace(req.Notes),
 		Active:              active,
 	}
@@ -275,30 +386,55 @@ func CreateCustomer(c fiber.Ctx) error {
 	return c.Status(http.StatusCreated).JSON(fiber.Map{"customer": cust})
 }
 
-// UpdateCustomer updates an existing customer master record.
+// UpdateCustomer updates an existing customer master record without wiping omitted fields.
 func UpdateCustomer(c fiber.Ctx) error {
 	id := c.Params("id")
 	var cust models.Customer
 	if err := db.DB.First(&cust, id).Error; err != nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Customer not found"})
 	}
-	var req customerPayload
+	var req customerUpdatePayload
 	if err := c.Bind().Body(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid JSON body"})
 	}
-	if strings.TrimSpace(req.Name) != "" {
-		cust.Name = strings.TrimSpace(req.Name)
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		cust.Name = strings.TrimSpace(*req.Name)
 	}
-	cust.Email = strings.TrimSpace(req.Email)
-	cust.Phone = strings.TrimSpace(req.Phone)
-	cust.BillingAddress = strings.TrimSpace(req.BillingAddress)
-	if strings.TrimSpace(req.DefaultTerms) != "" {
-		cust.DefaultTerms = strings.TrimSpace(req.DefaultTerms)
+	if req.CompanyName != nil {
+		cust.CompanyName = strings.TrimSpace(*req.CompanyName)
 	}
-	cust.DefaultAccountID = req.DefaultAccountID
-	cust.IsTaxExempt = req.IsTaxExempt
-	cust.TaxExemptionCertURI = strings.TrimSpace(req.TaxExemptionCertURI)
-	cust.Notes = strings.TrimSpace(req.Notes)
+	if req.Email != nil {
+		cust.Email = strings.TrimSpace(*req.Email)
+	}
+	if req.Phone != nil {
+		cust.Phone = strings.TrimSpace(*req.Phone)
+	}
+	if req.BillingAddress != nil {
+		cust.BillingAddress = strings.TrimSpace(*req.BillingAddress)
+	}
+	if req.ShippingAddress != nil {
+		cust.ShippingAddress = strings.TrimSpace(*req.ShippingAddress)
+	}
+	if req.DefaultTerms != nil && strings.TrimSpace(*req.DefaultTerms) != "" {
+		cust.DefaultTerms = strings.TrimSpace(*req.DefaultTerms)
+	}
+	if req.ClearDefaultAccount != nil && *req.ClearDefaultAccount {
+		cust.DefaultAccountID = nil
+	} else if req.DefaultAccountID != nil {
+		cust.DefaultAccountID = req.DefaultAccountID
+	}
+	if req.IsTaxExempt != nil {
+		cust.IsTaxExempt = *req.IsTaxExempt
+	}
+	if req.TaxExemptionCertURI != nil {
+		cust.TaxExemptionCertURI = strings.TrimSpace(*req.TaxExemptionCertURI)
+	}
+	if req.TaxExemptionNotes != nil {
+		cust.TaxExemptionNotes = strings.TrimSpace(*req.TaxExemptionNotes)
+	}
+	if req.Notes != nil {
+		cust.Notes = strings.TrimSpace(*req.Notes)
+	}
 	if req.Active != nil {
 		cust.Active = *req.Active
 	}

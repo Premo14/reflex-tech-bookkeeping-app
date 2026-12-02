@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { VendorSpendItem } from "../../types/models";
-import { createVendor, updateVendor } from "../../services/api";
+import { createVendor, updateVendor, uploadVendorW9 } from "../../services/api";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -55,9 +55,10 @@ function VendorTaxQuickFixForm({
     vendor.entityClassification || "INDIVIDUAL"
   );
   const [tinLast4, setTinLast4] = useState(vendor.tinLast4 || "");
-  const [is1099Vendor, setIs1099Vendor] = useState(
+  const [is1099Eligible, setIs1099Eligible] = useState(
     Boolean(vendor.reportable1099Nec ?? vendor.requires1099Nec ?? vendor.requires1099)
   );
+  const [w9File, setW9File] = useState<File | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -66,17 +67,28 @@ function VendorTaxQuickFixForm({
     setSaving(true);
     setError(null);
     try {
-      const payload = {
-        name: vendor.vendorName,
-        w9Status,
-        entityClassification,
-        tinLast4: tinLast4.replace(/\D/g, "").slice(-4),
-        is1099Vendor,
-      };
-      if (vendor.vendorId) {
-        await updateVendor(vendor.vendorId, payload);
+      const cleanTin4 = tinLast4.replace(/\D/g, "").slice(-4);
+      let targetVendorId = vendor.vendorId;
+      if (targetVendorId) {
+        await updateVendor(targetVendorId, {
+          w9Status: w9File ? "ON_FILE" : w9Status,
+          entityClassification,
+          tinLast4: cleanTin4,
+          is1099Eligible,
+        });
       } else {
-        await createVendor({ ...payload, active: true });
+        const created = await createVendor({
+          name: vendor.vendorName,
+          w9Status: w9File ? "ON_FILE" : w9Status,
+          entityClassification,
+          tinLast4: cleanTin4,
+          is1099Eligible,
+          active: true,
+        });
+        targetVendorId = created.vendor?.id;
+      }
+      if (w9File && targetVendorId) {
+        await uploadVendorW9(targetVendorId, w9File);
       }
       onSaved();
       onClose();
@@ -139,7 +151,7 @@ function VendorTaxQuickFixForm({
             setEntityClassification(next);
             if ((next === "S_CORP" || next === "C_CORP" || next === "NONPROFIT") && w9Status === "MISSING") {
               setW9Status("EXEMPT");
-              setIs1099Vendor(false);
+              setIs1099Eligible(false);
             }
           }}
         >
@@ -160,11 +172,29 @@ function VendorTaxQuickFixForm({
           className="font-mono"
         />
 
+        <div className="space-y-1.5">
+          <label htmlFor="vendor-tax-w9-file" className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest pl-1 block">
+            Attach W-9 Document (PDF / Image)
+          </label>
+          <input
+            id="vendor-tax-w9-file"
+            type="file"
+            accept=".pdf,.png,.jpg,.jpeg,.webp"
+            onChange={(e) => {
+              const f = e.target.files?.[0] || null;
+              setW9File(f);
+              if (f) setW9Status("ON_FILE");
+            }}
+            className="w-full text-xs text-zinc-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-white/15 file:bg-white/5 file:text-white hover:file:bg-white/10 cursor-pointer"
+          />
+          {w9File && <div className="text-[11px] text-emerald-400">Selected: {w9File.name}</div>}
+        </div>
+
         <label className="flex items-center gap-2 text-zinc-200 cursor-pointer pt-1">
           <input
             type="checkbox"
-            checked={is1099Vendor}
-            onChange={(e) => setIs1099Vendor(e.target.checked)}
+            checked={is1099Eligible}
+            onChange={(e) => setIs1099Eligible(e.target.checked)}
             className="rounded border-white/20 bg-zinc-950 text-emerald-500"
           />
           <span>Track as Form 1099-NEC contractor</span>

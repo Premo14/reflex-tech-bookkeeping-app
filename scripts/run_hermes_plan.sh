@@ -479,7 +479,7 @@ for id in "${RUN_LIST[@]}"; do
   fi
 
   if [ "$NO_COMMIT" -eq 0 ]; then
-    git add -A -- . ':!plans/state' ':!node_modules'
+    git add -A -- . ':!node_modules'
     if ! git diff --cached --quiet; then
       git commit -m "wo($id): $title"
       echo "[$(timestamp)] [$id] Committed cleanly to git."

@@ -1109,14 +1109,17 @@ export interface Vendor {
 export interface Customer {
   id: number;
   name: string;
+  companyName?: string;
   email: string;
   phone: string;
   billingAddress: string;
+  shippingAddress?: string;
   defaultTerms: string;
   defaultAccountId?: number;
   defaultAccount?: ChartAccount;
   isTaxExempt: boolean;
   taxExemptionCertUri?: string;
+  taxExemptionNotes?: string;
   notes: string;
   active: boolean;
   openBalance: number;

@@ -173,18 +173,6 @@ function deleteJSON<T>(path: string, fallbackError?: string): Promise<T> {
   return requestJSON<T>(path, { method: "DELETE" }, fallbackError ? { fallbackError } : undefined);
 }
 
-function putJSON<T>(path: string, body: unknown, fallbackError?: string): Promise<T> {
-  return requestJSON<T>(
-    path,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
-    fallbackError ? { fallbackError } : undefined
-  );
-}
-
 // ---------------------------------------------------------
 // Chart of Accounts
 // ---------------------------------------------------------
@@ -1358,8 +1346,18 @@ export function createVendor(payload: Partial<Vendor>): Promise<{ vendor: Vendor
   return postJSON("/vendors", payload, "Failed to create vendor");
 }
 
-export function updateVendor(id: number, payload: Partial<Vendor>): Promise<{ vendor: Vendor }> {
-  return putJSON(`/vendors/${id}`, payload, "Failed to update vendor");
+export function updateVendor(id: number, payload: Partial<Vendor> & { clearDefaultAccount?: boolean }): Promise<{ vendor: Vendor }> {
+  return patchJSON(`/vendors/${id}`, payload, "Failed to update vendor");
+}
+
+export async function uploadVendorW9(vendorId: number, file: File): Promise<{ vendor: Vendor }> {
+  const formData = new FormData();
+  formData.append("file", file);
+  return requestJSON<{ vendor: Vendor }>(
+    `/vendors/${vendorId}/w9`,
+    { method: "POST", body: formData },
+    { fallbackError: "Failed to upload vendor W-9", timeoutMs: UPLOAD_TIMEOUT_MS }
+  );
 }
 
 export function deleteVendor(id: number): Promise<{ message: string }> {
@@ -1378,8 +1376,8 @@ export function createCustomer(payload: Partial<Customer>): Promise<{ customer: 
   return postJSON("/customers", payload, "Failed to create customer");
 }
 
-export function updateCustomer(id: number, payload: Partial<Customer>): Promise<{ customer: Customer }> {
-  return putJSON(`/customers/${id}`, payload, "Failed to update customer");
+export function updateCustomer(id: number, payload: Partial<Customer> & { clearDefaultAccount?: boolean }): Promise<{ customer: Customer }> {
+  return patchJSON(`/customers/${id}`, payload, "Failed to update customer");
 }
 
 export function deleteCustomer(id: number): Promise<{ message: string }> {

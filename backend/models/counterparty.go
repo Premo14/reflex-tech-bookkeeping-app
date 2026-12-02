@@ -29,14 +29,17 @@ type Vendor struct {
 type Customer struct {
 	ID                  uint          `gorm:"primaryKey;autoIncrement" json:"id"`
 	Name                string        `gorm:"size:255;uniqueIndex;not null" json:"name"`
+	CompanyName         string        `gorm:"column:company_name;size:255" json:"companyName"`
 	Email               string        `gorm:"size:255" json:"email"`
 	Phone               string        `gorm:"size:50" json:"phone"`
 	BillingAddress      string        `gorm:"type:text" json:"billingAddress"`
+	ShippingAddress     string        `gorm:"column:shipping_address;type:text" json:"shippingAddress"`
 	DefaultTerms        string        `gorm:"size:50;default:'Net 30'" json:"defaultTerms"`
 	DefaultAccountID    *uint         `gorm:"column:default_account_id;index" json:"defaultAccountId,omitempty"`
 	DefaultAccount      *ChartAccount `gorm:"foreignKey:DefaultAccountID" json:"defaultAccount,omitempty"`
 	IsTaxExempt         bool          `gorm:"column:is_tax_exempt;default:false" json:"isTaxExempt"`
 	TaxExemptionCertURI string        `gorm:"column:tax_exemption_cert_uri;type:text" json:"taxExemptionCertUri"`
+	TaxExemptionNotes   string        `gorm:"column:tax_exemption_notes;type:text" json:"taxExemptionNotes"`
 	Notes               string        `gorm:"type:text" json:"notes"`
 	Active              bool          `gorm:"default:true" json:"active"`
 	OpenBalance         Money         `gorm:"-" json:"openBalance"`

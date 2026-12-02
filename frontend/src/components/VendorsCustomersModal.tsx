@@ -29,6 +29,7 @@ import {
   syncCounterpartiesFromHistory,
   updateCustomer,
   updateVendor,
+  uploadVendorW9,
   voidCustomerRetainer,
 } from "../services/api";
 import { formatCurrency } from "../utils/formatCurrency";
@@ -66,6 +67,7 @@ export default function VendorsCustomersModal({
   const [retainers, setRetainers] = useState<CustomerRetainer[]>([]);
   const [openInvoices, setOpenInvoices] = useState<Invoice[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "archived">("all");
   const [page, setPage] = useState(1);
   const [sortField, setSortField] = useState<string>("name");
   const [sortDir, setSortDir] = useState<DataTableSortDirection>("asc");
@@ -89,15 +91,20 @@ export default function VendorsCustomersModal({
   const [vendorTin4, setVendorTin4] = useState("");
   const [vendorClass, setVendorClass] = useState("INDIVIDUAL");
   const [vendorNotes, setVendorNotes] = useState("");
+  const [vendorW9Uri, setVendorW9Uri] = useState("");
+  const [vendorW9File, setVendorW9File] = useState<File | null>(null);
 
   // Customer form state
   const [editingCustId, setEditingCustId] = useState<number | null>(null);
   const [custName, setCustName] = useState("");
+  const [custCompanyName, setCustCompanyName] = useState("");
   const [custEmail, setCustEmail] = useState("");
   const [custPhone, setCustPhone] = useState("");
   const [custAddress, setCustAddress] = useState("");
+  const [custShippingAddress, setCustShippingAddress] = useState("");
   const [custTerms, setCustTerms] = useState("Net 30");
   const [custExempt, setCustExempt] = useState(false);
+  const [custExemptNotes, setCustExemptNotes] = useState("");
 
   // Retainer form state
   const [retCustomerId, setRetCustomerId] = useState<string>("");
@@ -200,6 +207,8 @@ export default function VendorsCustomersModal({
     setVendorTin4("");
     setVendorClass("INDIVIDUAL");
     setVendorNotes("");
+    setVendorW9Uri("");
+    setVendorW9File(null);
   };
 
   const scrollToForm = () => {
@@ -228,12 +237,17 @@ export default function VendorsCustomersModal({
         entityClassification: vendorClass,
         notes: vendorNotes.trim(),
       };
+      let savedVendorId = editingVendorId;
       if (editingVendorId) {
         await updateVendor(editingVendorId, payload);
         setBanner(`Updated vendor “${payload.name}”.`);
       } else {
-        await createVendor(payload);
+        const res = await createVendor(payload);
+        savedVendorId = res.vendor?.id || null;
         setBanner(`Added vendor “${payload.name}”.`);
+      }
+      if (vendorW9File && savedVendorId) {
+        await uploadVendorW9(savedVendorId, vendorW9File);
       }
       resetVendorForm();
       setShowForm(false);
@@ -273,11 +287,14 @@ export default function VendorsCustomersModal({
   const resetCustForm = () => {
     setEditingCustId(null);
     setCustName("");
+    setCustCompanyName("");
     setCustEmail("");
     setCustPhone("");
     setCustAddress("");
+    setCustShippingAddress("");
     setCustTerms("Net 30");
     setCustExempt(false);
+    setCustExemptNotes("");
   };
 
   const handleSaveCustomer = async (e: React.FormEvent) => {
@@ -289,11 +306,14 @@ export default function VendorsCustomersModal({
     try {
       const payload = {
         name: custName.trim(),
+        companyName: custCompanyName.trim(),
         email: custEmail.trim(),
         phone: custPhone.trim(),
         billingAddress: custAddress.trim(),
+        shippingAddress: custShippingAddress.trim(),
         defaultTerms: custTerms,
         isTaxExempt: custExempt,
+        taxExemptionNotes: custExemptNotes.trim(),
       };
       if (editingCustId) {
         await updateCustomer(editingCustId, payload);
@@ -428,10 +448,45 @@ export default function VendorsCustomersModal({
     }
   };
 
+  const handleToggleVendorActive = async (v: Vendor) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await updateVendor(v.id, { active: v.active === false });
+      setBanner(v.active === false ? `Restored vendor “${v.name}”.` : `Archived vendor “${v.name}”.`);
+      await loadAll();
+      onUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update vendor status");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleCustomerActive = async (cu: Customer) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await updateCustomer(cu.id, { active: cu.active === false });
+      setBanner(cu.active === false ? `Restored customer “${cu.name}”.` : `Archived customer “${cu.name}”.`);
+      await loadAll();
+      onUpdated?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update customer status");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const filteredVendors = useMemo(() => {
+    const byStatus = vendors.filter((v) => {
+      if (statusFilter === "active") return v.active !== false;
+      if (statusFilter === "archived") return v.active === false;
+      return true;
+    });
     const base = !searchQuery.trim()
-      ? vendors
-      : vendors.filter((v) => {
+      ? byStatus
+      : byStatus.filter((v) => {
           const q = searchQuery.toLowerCase();
           return (
             v.name.toLowerCase().includes(q) ||
@@ -447,14 +502,23 @@ export default function VendorsCustomersModal({
       if (cmp === 0) cmp = a.id - b.id;
       return sortDir === "asc" ? cmp : -cmp;
     });
-  }, [vendors, searchQuery, sortField, sortDir]);
+  }, [vendors, statusFilter, searchQuery, sortField, sortDir]);
 
   const filteredCustomers = useMemo(() => {
+    const byStatus = customers.filter((c) => {
+      if (statusFilter === "active") return c.active !== false;
+      if (statusFilter === "archived") return c.active === false;
+      return true;
+    });
     const base = !searchQuery.trim()
-      ? customers
-      : customers.filter((c) => {
+      ? byStatus
+      : byStatus.filter((c) => {
           const q = searchQuery.toLowerCase();
-          return c.name.toLowerCase().includes(q) || (c.email && c.email.toLowerCase().includes(q));
+          return (
+            c.name.toLowerCase().includes(q) ||
+            (c.companyName && c.companyName.toLowerCase().includes(q)) ||
+            (c.email && c.email.toLowerCase().includes(q))
+          );
         });
     return [...base].sort((a, b) => {
       let cmp: number;
@@ -464,7 +528,7 @@ export default function VendorsCustomersModal({
       if (cmp === 0) cmp = a.id - b.id;
       return sortDir === "asc" ? cmp : -cmp;
     });
-  }, [customers, searchQuery, sortField, sortDir]);
+  }, [customers, statusFilter, searchQuery, sortField, sortDir]);
 
   const filteredRetainers = useMemo(() => {
     const base = !searchQuery.trim()
@@ -556,6 +620,27 @@ export default function VendorsCustomersModal({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+            {activeTab !== "retainers" && (
+              <div className="flex items-center rounded-lg border border-white/10 bg-zinc-950/60 p-0.5">
+                {(["all", "active", "archived"] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter(st);
+                      setPage(1);
+                    }}
+                    className={`px-2 py-1 rounded-md text-[11px] capitalize cursor-pointer transition-colors ${
+                      statusFilter === st
+                        ? "bg-white/10 text-white font-semibold"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="relative flex-1 min-w-[160px] sm:flex-initial sm:w-48">
               <Input
                 type="text"
@@ -767,6 +852,34 @@ export default function VendorsCustomersModal({
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
+                    <div>
+                      <label className={labelCls}>W-9 Document (PDF / Image)</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg,.webp"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            setVendorW9File(f);
+                            if (f) setVendorW9("ON_FILE");
+                          }}
+                          className="w-full text-[11px] text-zinc-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-md file:border file:border-white/15 file:bg-white/5 file:text-white cursor-pointer"
+                        />
+                        {vendorW9Uri && (
+                          <a
+                            href={`/api/images/${encodeURIComponent(vendorW9Uri)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] text-emerald-400 hover:underline whitespace-nowrap"
+                          >
+                            View W-9
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                     <input
                       type="text"
@@ -806,7 +919,10 @@ export default function VendorsCustomersModal({
                       sortable: true,
                       render: (v) => (
                         <>
-                          <div className="font-medium text-white">{v.name}</div>
+                          <div className="font-medium text-white flex items-center gap-1.5 flex-wrap">
+                            <span>{v.name}</span>
+                            {v.active === false && <Badge variant="neutral" size="sm">Archived</Badge>}
+                          </div>
                           <div className="text-[11px] text-zinc-400">
                             {v.defaultTerms}
                             {v.email ? ` · ${v.email}` : ""}
@@ -871,11 +987,21 @@ export default function VendorsCustomersModal({
                               setVendorTin4(v.tinLast4 || "");
                               setVendorClass(v.entityClassification || "INDIVIDUAL");
                               setVendorNotes(v.notes || "");
+                              setVendorW9Uri(v.w9DocumentUri || "");
+                              setVendorW9File(null);
                               setShowForm(true);
                               scrollToForm();
                             }}
                           >
                             Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleToggleVendorActive(v)}
+                          >
+                            {v.active === false ? "Restore" : "Archive"}
                           </Button>
                           <Button
                             type="button"
@@ -1001,7 +1127,7 @@ export default function VendorsCustomersModal({
                     </label>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                     <div>
                       <label className={labelCls}>Customer name</label>
                       <input
@@ -1010,6 +1136,16 @@ export default function VendorsCustomersModal({
                         value={custName}
                         onChange={(e) => setCustName(e.target.value)}
                         required
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Company name</label>
+                      <input
+                        type="text"
+                        placeholder="Optional company"
+                        value={custCompanyName}
+                        onChange={(e) => setCustCompanyName(e.target.value)}
                         className={inputCls}
                       />
                     </div>
@@ -1048,12 +1184,29 @@ export default function VendorsCustomersModal({
                     </div>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input
                       type="text"
                       placeholder="Billing address (optional)"
                       value={custAddress}
                       onChange={(e) => setCustAddress(e.target.value)}
+                      className={inputCls}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Shipping address (optional)"
+                      value={custShippingAddress}
+                      onChange={(e) => setCustShippingAddress(e.target.value)}
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <input
+                      type="text"
+                      placeholder="Tax exemption certificate / notes (optional)"
+                      value={custExemptNotes}
+                      onChange={(e) => setCustExemptNotes(e.target.value)}
                       className={`${inputCls} flex-1`}
                     />
                     <div className="flex items-center gap-2 shrink-0">
@@ -1087,11 +1240,17 @@ export default function VendorsCustomersModal({
                       sortable: true,
                       render: (cu) => (
                         <>
-                          <div className="font-medium text-white">
-                            {cu.name}{" "}
+                          <div className="font-medium text-white flex items-center gap-1.5 flex-wrap">
+                            <span>{cu.name}</span>
+                            {cu.companyName && <span className="text-zinc-400 font-normal">({cu.companyName})</span>}
                             {cu.isTaxExempt && (
                               <Badge variant="neutral" size="sm">
                                 Tax Exempt
+                              </Badge>
+                            )}
+                            {cu.active === false && (
+                              <Badge variant="neutral" size="sm">
+                                Archived
                               </Badge>
                             )}
                           </div>
@@ -1132,16 +1291,27 @@ export default function VendorsCustomersModal({
                             onClick={() => {
                               setEditingCustId(cu.id);
                               setCustName(cu.name);
+                              setCustCompanyName(cu.companyName || "");
                               setCustEmail(cu.email || "");
                               setCustPhone(cu.phone || "");
                               setCustAddress(cu.billingAddress || "");
+                              setCustShippingAddress(cu.shippingAddress || "");
                               setCustTerms(cu.defaultTerms || "Net 30");
                               setCustExempt(Boolean(cu.isTaxExempt));
+                              setCustExemptNotes(cu.taxExemptionNotes || "");
                               setShowForm(true);
                               scrollToForm();
                             }}
                           >
                             Edit
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleToggleCustomerActive(cu)}
+                          >
+                            {cu.active === false ? "Restore" : "Archive"}
                           </Button>
                           <Button
                             type="button"

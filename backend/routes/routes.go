@@ -69,10 +69,13 @@ func SetupRoutes(app *fiber.App) {
 	api.Get("/vendors", controllers.GetVendors)
 	api.Post("/vendors", controllers.CreateVendor)
 	api.Put("/vendors/:id", controllers.UpdateVendor)
+	api.Patch("/vendors/:id", controllers.UpdateVendor)
+	api.Post("/vendors/:id/w9", controllers.UploadVendorW9)
 	api.Delete("/vendors/:id", controllers.DeleteVendor)
 	api.Get("/customers", controllers.GetCustomers)
 	api.Post("/customers", controllers.CreateCustomer)
 	api.Put("/customers/:id", controllers.UpdateCustomer)
+	api.Patch("/customers/:id", controllers.UpdateCustomer)
 	api.Delete("/customers/:id", controllers.DeleteCustomer)
 	api.Post("/counterparties/sync", controllers.SyncCounterpartiesFromHistory)
 
