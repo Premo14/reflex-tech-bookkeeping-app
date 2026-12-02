@@ -106,6 +106,13 @@ func SetupRoutes(app *fiber.App) {
 	api.Post("/loans/lines/:lineId/pay", controllers.RecordLoanPayment)
 	api.Delete("/loans/:id", controllers.DeleteLoan)
 
+	// Recurring Templates Scheduler
+	api.Get("/recurring", controllers.GetRecurringTemplates)
+	api.Post("/recurring", controllers.CreateRecurringTemplate)
+	api.Patch("/recurring/:id", controllers.UpdateRecurringTemplate)
+	api.Delete("/recurring/:id", controllers.DeleteRecurringTemplate)
+	api.Post("/recurring/run-due", controllers.RunDueRecurringTemplatesHandler)
+
 	// Global Settings (Books Closed Date)
 	api.Get("/settings", controllers.GetSettings)
 	api.Post("/settings", controllers.UpdateSettings)

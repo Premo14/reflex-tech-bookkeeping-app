@@ -107,7 +107,7 @@ func buildIndirectCashFlow(database *gorm.DB, startDate, endDate, basis string) 
 			_ = database.Table("journal_lines jl").
 				Select("jl.chart_account_id, COALESCE(SUM(jl.debit), 0) as debits, COALESCE(SUM(jl.credit), 0) as credits").
 				Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
-				Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+				Where("COALESCE(je.status, 'POSTED') NOT IN ('VOIDED', 'DRAFT')").
 				Where("COALESCE(je.basis_scope, 'BOTH') IN ?", scopes).
 				Where("je.entry_date < ?", tStart).
 				Group("jl.chart_account_id").
@@ -125,7 +125,7 @@ func buildIndirectCashFlow(database *gorm.DB, startDate, endDate, basis string) 
 	q := database.Table("journal_lines jl").
 		Select("jl.chart_account_id, COALESCE(SUM(jl.debit), 0) as debits, COALESCE(SUM(jl.credit), 0) as credits").
 		Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
-		Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+		Where("COALESCE(je.status, 'POSTED') NOT IN ('VOIDED', 'DRAFT')").
 		Where("COALESCE(je.source_type, '') != 'YEAR_END_CLOSE'").
 		Where("COALESCE(je.basis_scope, 'BOTH') IN ?", scopes)
 	q = ApplyDateRange(q, "je.entry_date", startDate, endDate)
@@ -266,7 +266,7 @@ func BuildTrialBalanceDataGL(startDate, endDate, basis string) (*TrialBalanceRep
 	q := db.DB.Table("journal_lines jl").
 		Select("jl.chart_account_id, je.is_adjusting, COALESCE(SUM(jl.debit), 0) as debits, COALESCE(SUM(jl.credit), 0) as credits").
 		Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
-		Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+		Where("COALESCE(je.status, 'POSTED') NOT IN ('VOIDED', 'DRAFT')").
 		Where("COALESCE(je.source_type, '') != 'YEAR_END_CLOSE'").
 		Where("COALESCE(je.basis_scope, 'BOTH') IN ?", glBasisFilter(basis))
 	q = ApplyDateRange(q, "je.entry_date", startDate, endDate)
@@ -375,7 +375,7 @@ func buildProfitLossFromGL(database *gorm.DB, startDate, endDate, basis string) 
 		Select("ca.id as account_id, ca.code as account_code, ca.name as account_name, ca.type as account_type, ca.sub_type, COALESCE(SUM(jl.debit), 0) as debits, COALESCE(SUM(jl.credit), 0) as credits").
 		Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
 		Joins("JOIN chart_accounts ca ON ca.id = jl.chart_account_id").
-		Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+		Where("COALESCE(je.status, 'POSTED') NOT IN ('VOIDED', 'DRAFT')").
 		Where("COALESCE(je.source_type, '') != 'YEAR_END_CLOSE'").
 		Where("COALESCE(je.basis_scope, 'BOTH') IN ?", glBasisFilter(basis)).
 		Where("ca.type IN ('REVENUE', 'EXPENSE')")
@@ -598,7 +598,7 @@ func computeTieOutDiagnostics(database *gorm.DB, asOfDate, basis string) TieOutD
 		q := database.Table("journal_lines jl").
 			Select("jl.chart_account_id, COALESCE(SUM(jl.debit), 0) as debits, COALESCE(SUM(jl.credit), 0) as credits").
 			Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
-			Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+			Where("COALESCE(je.status, 'POSTED') NOT IN ('VOIDED', 'DRAFT')").
 			Where("COALESCE(je.basis_scope, 'BOTH') IN ?", glBasisFilter(basis))
 		q = ApplyDateRange(q, "je.entry_date", "", asOfDate)
 		_ = q.Group("jl.chart_account_id").Scan(&rows).Error
@@ -872,7 +872,7 @@ func GetReportDrilldown(c fiber.Ctx) error {
 		Select("jl.id as journal_line_id, je.id as journal_entry_id, je.entry_number, je.entry_date, je.source_type, je.source_id, je.memo, jl.description, jl.vendor_or_client, jl.debit, jl.credit").
 		Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
 		Where("jl.chart_account_id = ?", account.ID).
-		Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+		Where("COALESCE(je.status, 'POSTED') NOT IN ('VOIDED', 'DRAFT')").
 		Where("COALESCE(je.source_type, '') != 'YEAR_END_CLOSE'").
 		Where("COALESCE(je.basis_scope, 'BOTH') IN ?", glBasisFilter(basis))
 	q = ApplyDateRange(q, "je.entry_date", startDate, endDate)
@@ -984,7 +984,7 @@ func ExecuteYearEndClose(c fiber.Ctx) error {
 	q := db.DB.Table("journal_lines jl").
 		Select("jl.chart_account_id, COALESCE(SUM(jl.debit), 0) as debits, COALESCE(SUM(jl.credit), 0) as credits").
 		Joins("JOIN journal_entries je ON je.id = jl.journal_entry_id").
-		Where("COALESCE(je.status, 'POSTED') != 'VOIDED'").
+		Where("COALESCE(je.status, 'POSTED') NOT IN ('VOIDED', 'DRAFT')").
 		Where("COALESCE(je.source_type, '') != 'YEAR_END_CLOSE'").
 		Where("COALESCE(je.basis_scope, 'BOTH') IN ('BOTH', 'ACCRUAL_ONLY')")
 	q = ApplyDateRange(q, "je.entry_date", startOfYear, closeDateStr)

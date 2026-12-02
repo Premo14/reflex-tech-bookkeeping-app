@@ -1572,3 +1572,21 @@ export interface ActivityAuditLogsResponse {
   categories: string[];
   actions: string[];
 }
+
+export interface RecurringTemplate {
+  id: number;
+  name: string;
+  entityType: "INVOICE" | "BILL" | "JOURNAL_ENTRY" | string;
+  frequency: "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "QUARTERLY" | "ANNUALLY" | string;
+  intervalCount: number;
+  startDate: string;
+  endDate?: string | null;
+  nextRunDate: string;
+  autoPost: boolean;
+  templateJson: string;
+  generatedCount: number;
+  lastRunAt?: string | null;
+  active: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}

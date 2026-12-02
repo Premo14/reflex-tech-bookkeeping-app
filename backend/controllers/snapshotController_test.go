@@ -59,6 +59,7 @@ func setupSnapshotTestDB(t *testing.T) *gorm.DB {
 		&models.FixedAssetDepreciationEntry{},
 		&models.LoanAccount{},
 		&models.LoanScheduleLine{},
+		&models.RecurringTemplate{},
 	)
 	if err != nil {
 		t.Fatalf("automigrate failed: %v", err)

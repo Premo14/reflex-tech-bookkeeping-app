@@ -34,6 +34,7 @@ var (
 
 func startBackgroundSweep(stopCh <-chan struct{}, interval time.Duration) {
 	controllers.SweepOverdueInvoices()
+	_, _, _ = controllers.RunDueRecurringTemplates(db.DB, time.Now().UTC())
 	utils.RunReconciliation()
 
 	ticker := time.NewTicker(interval)
@@ -42,6 +43,7 @@ func startBackgroundSweep(stopCh <-chan struct{}, interval time.Duration) {
 		select {
 		case <-ticker.C:
 			controllers.SweepOverdueInvoices()
+			_, _, _ = controllers.RunDueRecurringTemplates(db.DB, time.Now().UTC())
 			utils.RunReconciliation()
 		case <-stopCh:
 			return

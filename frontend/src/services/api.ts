@@ -52,6 +52,7 @@ import type {
   ProfitLossReport,
   Receipt,
   ReconciliationWorkspaceResponse,
+  RecurringTemplate,
   RuleCondition,
   RulePreviewResult,
   RuleScope,
@@ -1739,4 +1740,60 @@ export async function updateDocumentMeta(
 ): Promise<Receipt> {
   const data = await patchJSON<{ receipt: Receipt }>(`/documents/${source}/${id}`, payload);
   return data.receipt;
+}
+
+// ---------------------------------------------------------
+// Recurring Templates Scheduler
+// ---------------------------------------------------------
+
+export async function getRecurringTemplates(): Promise<RecurringTemplate[]> {
+  const data = await getJSON<{ templates?: RecurringTemplate[] }>(
+    "/recurring",
+    "Failed to load recurring templates"
+  );
+  return data.templates || [];
+}
+
+export async function createRecurringTemplate(input: {
+  name: string;
+  entityType: "INVOICE" | "BILL" | "JOURNAL_ENTRY";
+  frequency: "WEEKLY" | "BIWEEKLY" | "MONTHLY" | "QUARTERLY" | "ANNUALLY";
+  intervalCount?: number;
+  startDate: string;
+  endDate?: string | null;
+  autoPost: boolean;
+  templateJson: string;
+}): Promise<RecurringTemplate> {
+  const data = await postJSON<{ template: RecurringTemplate }>("/recurring", input);
+  return data.template;
+}
+
+export async function updateRecurringTemplate(
+  id: number,
+  input: Partial<{
+    name: string;
+    frequency: string;
+    intervalCount: number;
+    endDate: string | null;
+    nextRunDate: string;
+    autoPost: boolean;
+    active: boolean;
+    templateJson: string;
+  }>
+): Promise<RecurringTemplate> {
+  const data = await patchJSON<{ template: RecurringTemplate }>(`/recurring/${id}`, input);
+  return data.template;
+}
+
+export async function deleteRecurringTemplate(id: number): Promise<void> {
+  await deleteJSON<unknown>(`/recurring/${id}`);
+}
+
+export async function runDueRecurringTemplates(asOfDate?: string): Promise<{
+  generated: number;
+  skippedClosed: number;
+}> {
+  return postJSON<{ generated: number; skippedClosed: number }>("/recurring/run-due", {
+    ...(asOfDate ? { asOfDate } : {}),
+  });
 }

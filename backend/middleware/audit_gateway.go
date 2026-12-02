@@ -137,6 +137,12 @@ var routeAuditRegistry = map[string]routeAuditSpec{
 	"POST /api/loans/lines/:lineId/pay":  {Action: "PAY_LOAN", Category: "LOANS", EntityType: "loan_line", Summary: "Recorded loan payment"},
 	"DELETE /api/loans/:id":              {Action: "DELETE", Category: "LOANS", EntityType: "loan", Summary: "Deleted loan account"},
 
+	// Recurring Templates
+	"POST /api/recurring":         {Action: "CREATE", Category: "JOURNAL", EntityType: "recurring_template", Summary: "Created recurring template"},
+	"PATCH /api/recurring/:id":    {Action: "UPDATE", Category: "JOURNAL", EntityType: "recurring_template", Summary: "Updated recurring template"},
+	"DELETE /api/recurring/:id":   {Action: "DELETE", Category: "JOURNAL", EntityType: "recurring_template", Summary: "Deleted recurring template"},
+	"POST /api/recurring/run-due": {Action: "RUN_DUE", Category: "JOURNAL", EntityType: "recurring_template", Summary: "Executed due recurring templates"},
+
 	// Global Settings
 	"POST /api/settings": {Action: "SETTINGS", Category: "SETTINGS", EntityType: "settings", Summary: "Updated application settings"},
 

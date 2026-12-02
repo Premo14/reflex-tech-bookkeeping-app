@@ -901,6 +901,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 	var deprEntries []models.FixedAssetDepreciationEntry
 	var loans []models.LoanAccount
 	var loanLines []models.LoanScheduleLine
+	var recurringTemplates []models.RecurringTemplate
 
 	if database != nil {
 		database.Find(&settings)
@@ -979,6 +980,9 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		if database.Migrator().HasTable(&models.LoanScheduleLine{}) {
 			database.Order("id ASC").Find(&loanLines)
 		}
+		if database.Migrator().HasTable(&models.RecurringTemplate{}) {
+			database.Order("id ASC").Find(&recurringTemplates)
+		}
 	}
 
 	counts := map[string]int{
@@ -1014,6 +1018,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		"fixedAssetDepreciation":       len(deprEntries),
 		"loans":                        len(loans),
 		"loanScheduleLines":            len(loanLines),
+		"recurringTemplates":           len(recurringTemplates),
 	}
 	totalRecords := 0
 	for _, n := range counts {
@@ -1070,6 +1075,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 			"fixedAssetDepreciation":       deprEntries,
 			"loans":                        loans,
 			"loanScheduleLines":            loanLines,
+			"recurringTemplates":           recurringTemplates,
 		},
 	}
 
@@ -1133,6 +1139,7 @@ type SystemBackupRestorePayload struct {
 		FixedAssetDepreciation       []models.FixedAssetDepreciationEntry `json:"fixedAssetDepreciation"`
 		Loans                        []models.LoanAccount                 `json:"loans"`
 		LoanScheduleLines            []models.LoanScheduleLine            `json:"loanScheduleLines"`
+		RecurringTemplates           []models.RecurringTemplate           `json:"recurringTemplates"`
 	} `json:"data"`
 }
 
@@ -1243,6 +1250,7 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 				&models.JournalEntry{},
 				&models.LoanScheduleLine{},
 				&models.LoanAccount{},
+				&models.RecurringTemplate{},
 				&models.FixedAssetDepreciationEntry{},
 				&models.FixedAsset{},
 				&models.AccrualPeriodLine{},
@@ -1755,6 +1763,18 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 				}
 			} else if err := tx.Create(&ll).Error; err != nil {
 				return err
+			}
+		}
+		if tx.Migrator().HasTable(&models.RecurringTemplate{}) {
+			for _, rt := range payload.Data.RecurringTemplates {
+				var existing models.RecurringTemplate
+				if rt.ID != 0 && tx.Where("id = ?", rt.ID).First(&existing).Error == nil {
+					if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&rt).Error; err != nil {
+						return err
+					}
+				} else if err := tx.Create(&rt).Error; err != nil {
+					return err
+				}
 			}
 		}
 
