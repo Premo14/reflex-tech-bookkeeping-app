@@ -44,7 +44,8 @@ import type {
   Invoice,
   InvoicesResponse,
   JournalEntry,
-  JournalLine,
+  ManualJournalEntryInput,
+  ManualJournalLineInput,
   LedgerSummary,
   LinkExpenseResponse,
   LoanAccount,
@@ -627,15 +628,34 @@ export async function getJournalEntries(params?: {
   startDate?: string;
   endDate?: string;
   sourceType?: string;
+  status?: string;
+  accountId?: number;
+  search?: string;
+  page?: number;
+  limit?: number;
 }): Promise<JournalEntry[]> {
   const query = new URLSearchParams();
   if (params?.startDate) query.append("startDate", params.startDate);
   if (params?.endDate) query.append("endDate", params.endDate);
-  if (params?.sourceType) query.append("sourceType", params.sourceType);
+  if (params?.sourceType && params.sourceType !== "ALL") query.append("sourceType", params.sourceType);
+  if (params?.status) query.append("status", params.status);
+  if (params?.accountId) query.append("accountId", String(params.accountId));
+  if (params?.search) query.append("search", params.search);
+  if (params?.page) query.append("page", String(params.page));
+  if (params?.limit) query.append("limit", String(params.limit));
   const path = query.toString() ? `/journal-entries?${query.toString()}` : "/journal-entries";
   const data = await getJSON<{ journalEntries?: JournalEntry[]; entries?: JournalEntry[] }>(path);
   return data.journalEntries || data.entries || [];
 }
+
+export async function getJournalEntry(id: number): Promise<JournalEntry> {
+  const data = await getJSON<{ journalEntry?: JournalEntry; entry?: JournalEntry }>(
+    `/journal-entries/${id}`
+  );
+  return (data.journalEntry || data.entry)!;
+}
+
+export type { ManualJournalEntryInput, ManualJournalLineInput };
 
 export async function executeYearEndClose(input: {
   fiscalYear: number;
@@ -672,22 +692,54 @@ export function getReportDrilldown(params: {
   return getJSON<DrilldownResponse>(`/reports/drilldown?${query.toString()}`);
 }
 
-export async function createManualJournalEntry(input: {
-  entryDate: string;
-  description: string;
-  basisScope?: string;
-  lines: JournalLine[];
-}): Promise<JournalEntry> {
-  const data = await postJSON<{ entry: JournalEntry }>("/journal-entries", input);
-  return data.entry;
+export async function createManualJournalEntry(input: ManualJournalEntryInput): Promise<JournalEntry> {
+  const payload = {
+    entryDate: input.entryDate,
+    memo: (input.memo ?? input.description ?? "").trim(),
+    basisScope: input.basisScope,
+    isAdjusting: Boolean(input.isAdjusting),
+    autoReverseDate: input.autoReverseDate || undefined,
+    sourceType: input.sourceType,
+    lines: input.lines,
+  };
+  const data = await postJSON<{ journalEntry?: JournalEntry; entry?: JournalEntry }>(
+    "/journal-entries",
+    payload
+  );
+  return (data.journalEntry || data.entry)!;
 }
 
-export function voidManualJournalEntry(id: number): Promise<{ status: string; entry: JournalEntry }> {
+export async function updateManualJournalEntry(
+  id: number,
+  input: ManualJournalEntryInput
+): Promise<{ journalEntry: JournalEntry }> {
+  const payload = {
+    entryDate: input.entryDate,
+    memo: (input.memo ?? input.description ?? "").trim(),
+    basisScope: input.basisScope,
+    isAdjusting: Boolean(input.isAdjusting),
+    autoReverseDate: input.autoReverseDate || undefined,
+    sourceType: input.sourceType,
+    lines: input.lines,
+  };
+  const data = await patchJSON<{ status?: string; journalEntry?: JournalEntry; entry?: JournalEntry }>(
+    `/journal-entries/${id}`,
+    payload
+  );
+  return { journalEntry: (data.journalEntry || data.entry)! };
+}
+
+export function voidManualJournalEntry(
+  id: number
+): Promise<{ status: string; journalEntry?: JournalEntry; entry?: JournalEntry }> {
   return postJSON(`/journal-entries/${id}/void`, {});
 }
 
-export function reverseManualJournalEntry(id: number, entryDate?: string): Promise<{ status: string; entry: JournalEntry }> {
-  return postJSON(`/journal-entries/${id}/reverse`, entryDate ? { entryDate } : {});
+export function reverseManualJournalEntry(
+  id: number,
+  reversalDate?: string
+): Promise<{ status: string; journalEntry?: JournalEntry; entry?: JournalEntry }> {
+  return postJSON(`/journal-entries/${id}/reverse`, reversalDate ? { reversalDate } : {});
 }
 
 export function pairInterAccountTransfer(

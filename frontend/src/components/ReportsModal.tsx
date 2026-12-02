@@ -1341,6 +1341,9 @@ export default function ReportsModal({
             onInspectAccount={handleInspectAccount}
             onInspectSource={handleInspectSource}
             onViewUncategorized={onViewUncategorized}
+            onRefresh={() => {
+              void loadActiveReport();
+            }}
             onClose={onClose}
           />
         )}

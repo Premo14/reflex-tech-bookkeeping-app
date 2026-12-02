@@ -36,6 +36,7 @@ import { DocumentVaultView } from "../components/DocumentVaultView";
 import PeriodLockTab from "../components/PeriodLockTab";
 import StatementReconcileModal from "../components/StatementReconcileModal";
 import AccrualHubModal, { type AccrualPrefillExpense } from "../components/AccrualHubModal";
+import { JournalEntriesTab } from "../components/JournalEntriesTab";
 import { RecurringTemplatesTab } from "../components/RecurringTemplatesTab";
 import { TaxRatesTab } from "../components/TaxRatesTab";
 import MigrationImportWizardModal from "../components/MigrationImportWizardModal";
@@ -1673,9 +1674,11 @@ export default function WorkspacePage() {
                   )}
 
                   {accountingTab === "journals" && (
-                    <div className="rounded-xl border border-white/10 bg-[#0a0c10] p-6 text-center text-xs text-zinc-400">
-                      Journal Entries Explorer — select &quot;New Manual Journal Entry&quot; from + Create or open General Ledger in Reports.
-                    </div>
+                    <JournalEntriesTab
+                      accounts={accounts}
+                      booksClosedDate={booksClosedDateStr}
+                      onUpdated={refreshAllData}
+                    />
                   )}
 
                   {accountingTab === "accruals" && (

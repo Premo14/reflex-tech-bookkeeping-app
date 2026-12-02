@@ -115,6 +115,26 @@ export interface JournalLine {
   memo?: string;
 }
 
+export interface ManualJournalLineInput {
+  chartAccountId: number;
+  debit: number;
+  credit: number;
+  description?: string;
+  vendorOrClient?: string;
+  departmentOrClass?: string;
+}
+
+export interface ManualJournalEntryInput {
+  entryDate: string;
+  memo?: string;
+  description?: string;
+  basisScope?: 'BOTH' | 'ACCRUAL_ONLY' | 'CASH_ONLY' | string;
+  isAdjusting?: boolean;
+  autoReverseDate?: string;
+  sourceType?: 'MANUAL' | 'OPENING_BALANCE' | string;
+  lines: ManualJournalLineInput[];
+}
+
 export interface JournalEntry {
   id: number;
   entryNumber?: string;

@@ -5,7 +5,6 @@ import type {
   CreateInvoiceInput,
   CreateTransactionInput,
   InvoiceLineItem,
-  JournalLine,
 } from "../../types/models";
 import {
   ApiError,
@@ -120,11 +119,13 @@ function EventCreateModalBody({
   const [jeDate, setJeDate] = useState(todayIso);
   const [jeDescription, setJeDescription] = useState("");
   const [jeBasisScope, setJeBasisScope] = useState<"BOTH" | "ACCRUAL_ONLY" | "CASH_ONLY">("BOTH");
+  const [jeIsAdjusting, setJeIsAdjusting] = useState(false);
+  const [jeAutoReverseDate, setJeAutoReverseDate] = useState("");
   const [jeLines, setJeLines] = useState<
-    Array<{ chartAccountId: string; debit: string; credit: string; description: string }>
+    Array<{ chartAccountId: string; debit: string; credit: string; description: string; vendorOrClient: string }>
   >([
-    { chartAccountId: "", debit: "", credit: "", description: "" },
-    { chartAccountId: "", debit: "", credit: "", description: "" },
+    { chartAccountId: "", debit: "", credit: "", description: "", vendorOrClient: "" },
+    { chartAccountId: "", debit: "", credit: "", description: "", vendorOrClient: "" },
   ]);
 
   const revenueGroups = useMemo(() => getGroupedAccounts(accounts, ["REVENUE"]), [accounts]);
@@ -313,14 +314,14 @@ function EventCreateModalBody({
           });
           return;
         }
-        const mappedLines: JournalLine[] = jeLines
+        const mappedLines = jeLines
           .filter((l) => l.chartAccountId && (Number(l.debit) > 0 || Number(l.credit) > 0))
-          .map((l, idx) => ({
-            lineOrder: idx + 1,
+          .map((l) => ({
             chartAccountId: Number(l.chartAccountId),
             debit: Number(l.debit) || 0,
             credit: Number(l.credit) || 0,
             description: l.description.trim() || undefined,
+            vendorOrClient: l.vendorOrClient.trim() || undefined,
           }));
         if (mappedLines.length < 2) {
           await alert({ title: "Incomplete Entry", message: "Select accounts for at least 2 balanced journal lines." });
@@ -328,8 +329,10 @@ function EventCreateModalBody({
         }
         await createManualJournalEntry({
           entryDate: jeDate,
-          description: jeDescription.trim(),
+          memo: jeDescription.trim(),
           basisScope: jeBasisScope,
+          isAdjusting: jeIsAdjusting,
+          autoReverseDate: jeAutoReverseDate || undefined,
           lines: mappedLines,
         });
         onCreated(`Manual journal entry posted (${formatCurrency(jeTotals.dr)})`);
@@ -696,15 +699,32 @@ function EventCreateModalBody({
               </div>
             </div>
 
-            <Select
-              label="Accounting Basis Scope"
-              value={jeBasisScope}
-              onChange={(e) => setJeBasisScope(e.target.value as typeof jeBasisScope)}
-            >
-              <option value="BOTH">Both Accrual &amp; Cash Basis</option>
-              <option value="ACCRUAL_ONLY">Accrual Basis Only</option>
-              <option value="CASH_ONLY">Cash Basis Only</option>
-            </Select>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <Select
+                label="Accounting Basis Scope"
+                value={jeBasisScope}
+                onChange={(e) => setJeBasisScope(e.target.value as typeof jeBasisScope)}
+              >
+                <option value="BOTH">Both Accrual &amp; Cash Basis</option>
+                <option value="ACCRUAL_ONLY">Accrual Basis Only</option>
+                <option value="CASH_ONLY">Cash Basis Only</option>
+              </Select>
+              <Input
+                label="Auto-Reverse Date (Optional)"
+                type="date"
+                value={jeAutoReverseDate}
+                onChange={(e) => setJeAutoReverseDate(e.target.value)}
+              />
+              <label className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-white/[0.03] border border-white/10 text-zinc-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={jeIsAdjusting}
+                  onChange={(e) => setJeIsAdjusting(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>Adjusting Entry</span>
+              </label>
+            </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -716,7 +736,7 @@ function EventCreateModalBody({
                   onClick={() =>
                     setJeLines((prev) => [
                       ...prev,
-                      { chartAccountId: "", debit: "", credit: "", description: "" },
+                      { chartAccountId: "", debit: "", credit: "", description: "", vendorOrClient: "" },
                     ])
                   }
                   className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
@@ -726,7 +746,7 @@ function EventCreateModalBody({
               </div>
               <div className="space-y-2">
                 {jeLines.map((line, idx) => (
-                  <div key={idx} className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center">
+                  <div key={idx} className="grid grid-cols-2 sm:grid-cols-12 gap-2 items-center p-2 rounded-lg bg-white/[0.02] border border-white/[0.06]">
                     <select
                       aria-label={`Journal account line ${idx + 1}`}
                       value={line.chartAccountId}
@@ -787,6 +807,29 @@ function EventCreateModalBody({
                     >
                       ✕
                     </button>
+                    <input
+                      type="text"
+                      placeholder="Line memo / description"
+                      value={line.description}
+                      onChange={(e) =>
+                        setJeLines((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, description: e.target.value } : row))
+                        )
+                      }
+                      className="col-span-2 sm:col-span-6 bg-black border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-zinc-200 focus:outline-none focus:border-emerald-500 min-w-0"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Payee / Vendor / Client"
+                      aria-label={`Payee / Vendor / Client line ${idx + 1}`}
+                      value={line.vendorOrClient}
+                      onChange={(e) =>
+                        setJeLines((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, vendorOrClient: e.target.value } : row))
+                        )
+                      }
+                      className="col-span-2 sm:col-span-6 bg-black border border-white/10 rounded-lg px-2 py-1.5 text-[11px] text-zinc-200 focus:outline-none focus:border-emerald-500 min-w-0"
+                    />
                   </div>
                 ))}
               </div>

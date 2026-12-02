@@ -1,11 +1,13 @@
 import { useMemo, useState } from "react";
+import { reverseManualJournalEntry, voidManualJournalEntry } from "../../services/api";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { useConfirm } from "../ui/confirmContext";
 import { Input } from "../ui/Input";
 import { LoadingSpinner } from "../ui/LoadingSpinner";
 import { Select } from "../ui/Select";
 import type { JournalEntry } from "../../types/models";
-import { formatDateMMDDYYYY } from "../../utils/dateUtils";
+import { formatDateMMDDYYYY, toLocalISODate } from "../../utils/dateUtils";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { ReportWarningBanner } from "./ReportWarningBanner";
 
@@ -16,6 +18,7 @@ interface GeneralLedgerTabProps {
   onInspectAccount?: (accountCode: string, accountId?: number) => void;
   onInspectSource?: (sourceType: string, sourceId: number) => void;
   onViewUncategorized?: () => void;
+  onRefresh?: () => void;
   onClose?: () => void;
 }
 
@@ -27,12 +30,17 @@ export function GeneralLedgerTab({
   onInspectAccount,
   onInspectSource,
   onViewUncategorized,
+  onRefresh,
   onClose,
 }: GeneralLedgerTabProps) {
+  const { confirm, alert } = useConfirm();
   const [searchQuery, setSearchQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("ALL");
   const [issuesOnly, setIssuesOnly] = useState(false);
   const [showAllEntries, setShowAllEntries] = useState(false);
+  const [reversingEntryId, setReversingEntryId] = useState<number | null>(null);
+  const [reversalDate, setReversalDate] = useState(() => toLocalISODate(new Date()));
+  const [actingId, setActingId] = useState<number | null>(null);
 
   const metrics = useMemo(() => {
     let totalDebits = 0;
@@ -327,6 +335,51 @@ export function GeneralLedgerTab({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
+                    {(je.sourceType === "MANUAL" || je.sourceType === "OPENING_BALANCE") &&
+                      je.status !== "VOIDED" && (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={actingId === je.id}
+                            onClick={() => {
+                              setReversingEntryId((prev) => (prev === je.id ? null : je.id));
+                              setReversalDate(toLocalISODate(new Date()));
+                            }}
+                          >
+                            Reverse
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            disabled={actingId === je.id}
+                            onClick={async () => {
+                              const ok = await confirm({
+                                title: "Void Journal Entry",
+                                message: `Void ${je.entryNumber || `JE-${je.id}`} (${je.memo || je.description || ""})?`,
+                                confirmText: "Void Entry",
+                                variant: "danger",
+                              });
+                              if (!ok) return;
+                              setActingId(je.id);
+                              try {
+                                await voidManualJournalEntry(je.id);
+                                onRefresh?.();
+                              } catch (err) {
+                                await alert({
+                                  title: "Void Failed",
+                                  message: err instanceof Error ? err.message : "Failed to void entry",
+                                  variant: "danger",
+                                });
+                              } finally {
+                                setActingId(null);
+                              }
+                            }}
+                          >
+                            Void
+                          </Button>
+                        </>
+                      )}
                     {canInspectSource && je.sourceId && (
                       <Button
                         variant="secondary"
@@ -338,6 +391,45 @@ export function GeneralLedgerTab({
                     )}
                   </div>
                 </div>
+
+                {reversingEntryId === je.id && (
+                  <div className="px-3 sm:px-4 py-2 border-b border-white/[0.07] bg-amber-500/[0.05] flex flex-wrap items-center justify-end gap-2 text-xs">
+                    <label className="text-zinc-300 flex items-center gap-2">
+                      <span>Reversal Date</span>
+                      <input
+                        type="date"
+                        value={reversalDate}
+                        onChange={(e) => setReversalDate(e.target.value)}
+                        className="px-2 py-1 rounded bg-black border border-white/15 text-xs text-white"
+                      />
+                    </label>
+                    <Button
+                      size="sm"
+                      disabled={actingId === je.id}
+                      onClick={async () => {
+                        setActingId(je.id);
+                        try {
+                          await reverseManualJournalEntry(je.id, reversalDate || undefined);
+                          setReversingEntryId(null);
+                          onRefresh?.();
+                        } catch (err) {
+                          await alert({
+                            title: "Reversal Failed",
+                            message: err instanceof Error ? err.message : "Failed to reverse entry",
+                            variant: "danger",
+                          });
+                        } finally {
+                          setActingId(null);
+                        }
+                      }}
+                    >
+                      Confirm Reversal
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setReversingEntryId(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                )}
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
