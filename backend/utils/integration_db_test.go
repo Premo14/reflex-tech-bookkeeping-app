@@ -737,3 +737,45 @@ func TestWatcherLoopAndProcessFileFallbacks(t *testing.T) {
 		t.Errorf("expected processFile(.ofx) to return nil after moving & calling ParseOfx, got %v", err)
 	}
 }
+
+func TestUpsertJournalEntry_RejectsImbalanceLoudly(t *testing.T) {
+	gdb := setupUtilsTestDB(t)
+	chkID := getAcctID(t, gdb, "1010")
+	expID := getAcctID(t, gdb, "5050")
+	day := time.Date(2026, 4, 1, 12, 0, 0, 0, time.UTC)
+
+	err := upsertJournalEntry(
+		gdb,
+		"EXPENSE",
+		9991,
+		"JE-IMBAL-9991",
+		day,
+		&day,
+		"Unbalanced auto-post test",
+		"POSTED",
+		"BOTH",
+		[]models.JournalLine{
+			{LineOrder: 0, ChartAccountID: expID, Debit: models.NewMoneyFromCents(10000)},
+			{LineOrder: 1, ChartAccountID: chkID, Credit: models.NewMoneyFromCents(9900)},
+		},
+	)
+	if err == nil {
+		t.Fatalf("expected non-nil error when debit != credit")
+	}
+
+	var jeCount int64
+	if qErr := gdb.Model(&models.JournalEntry{}).Where("source_type = ? AND source_id = ?", "EXPENSE", 9991).Count(&jeCount).Error; qErr != nil {
+		t.Fatalf("query journal_entries failed: %v", qErr)
+	}
+	if jeCount != 0 {
+		t.Errorf("expected 0 journal entries created for imbalanced posting, got %d", jeCount)
+	}
+
+	var logCount int64
+	if qErr := gdb.Model(&models.ItemAuditLog{}).Where("action = ? AND item_id = ?", "GL_IMBALANCE_ERROR", 9991).Count(&logCount).Error; qErr != nil {
+		t.Fatalf("query item_audit_logs failed: %v", qErr)
+	}
+	if logCount != 1 {
+		t.Errorf("expected 1 GL_IMBALANCE_ERROR audit log row, got %d", logCount)
+	}
+}

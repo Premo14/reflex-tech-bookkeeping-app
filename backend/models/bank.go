@@ -54,7 +54,7 @@ type BankTransaction struct {
 	// Denormalized from the parent BankStatement's ChartAccountID for fast per-account
 	// filtering without a JOIN to bank_statements. Set during OFX import alongside the statement.
 	// Nullable for backward compatibility and manual transactions without an assigned account.
-	ChartAccountID *uint         `json:"chartAccountId"`
+	ChartAccountID *uint         `gorm:"uniqueIndex:idx_bt_account_fitid_unique,priority:1" json:"chartAccountId"`
 	ChartAccount   *ChartAccount `gorm:"foreignKey:ChartAccountID" json:"chartAccount"`
 
 	// The CATEGORY this transaction is booked under (EXPENSE or REVENUE account).
@@ -71,9 +71,8 @@ type BankTransaction struct {
 	Amount          Money     `json:"amount"`
 	TransactionType string    `json:"transactionType"` // e.g. "DEBIT" or "DEP"
 
-	// Bank's unique ID for the transaction.
-	// Scoped per account during import and protected by uniqueIndex for ON CONFLICT (fit_id) deduplication.
-	FITID string `gorm:"column:fit_id;uniqueIndex;not null" json:"fitId"`
+	// Bank's unique ID for the transaction, scoped per ChartAccountID via composite unique index.
+	FITID string `gorm:"column:fit_id;uniqueIndex:idx_bt_account_fitid_unique,priority:2;not null" json:"fitId"`
 
 	// Optional paired transfer transaction (for 2-legged inter-account transfers & credit card bill payoffs)
 	PairedTransactionID *uint `gorm:"column:paired_transaction_id;index" json:"pairedTransactionId,omitempty"`

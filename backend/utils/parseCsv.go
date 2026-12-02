@@ -412,9 +412,14 @@ func ParseCsvStatement(filePath string) {
 		ApplyBankRulesToTransaction(&parsedTransactions[i], db.DB)
 	}
 
-	// Insert ignoring duplicates via FITID unique constraint
+	if chartAccountID == nil {
+		log.Printf("CSV Import: aborting insert for %s because chartAccountID is nil", baseName)
+		return
+	}
+
+	// Insert ignoring duplicates via per-account (chart_account_id, fit_id) unique constraint
 	res := db.DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "fit_id"}},
+		Columns:   []clause.Column{{Name: "chart_account_id"}, {Name: "fit_id"}},
 		DoNothing: true,
 	}).Create(&parsedTransactions)
 

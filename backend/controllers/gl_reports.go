@@ -767,6 +767,25 @@ func computeTieOutDiagnostics(database *gorm.DB, asOfDate, basis string) TieOutD
 		Severity:    "WARNING",
 	})
 
+	// 7. Automated GL Imbalance Rejections (last 30 days)
+	var imbalanceEvents int64
+	if database.Migrator().HasTable(&models.ItemAuditLog{}) {
+		cutoff := time.Now().UTC().AddDate(0, 0, -30)
+		database.Model(&models.ItemAuditLog{}).
+			Where("action = ? AND created_at >= ?", "GL_IMBALANCE_ERROR", cutoff).
+			Count(&imbalanceEvents)
+	}
+	addCheck(TieOutCheck{
+		Key:         "gl_imbalance_events",
+		Title:       "GL Auto-Posting Integrity (No Imbalance Rejections)",
+		Description: "Verifies no automated journal entry postings were rejected for Debit/Credit imbalance in the last 30 days.",
+		Expected:    models.Money{Cents: 0},
+		Actual:      models.Money{Cents: imbalanceEvents},
+		Variance:    models.Money{Cents: imbalanceEvents},
+		Passed:      imbalanceEvents == 0,
+		Severity:    "ERROR",
+	})
+
 	return TieOutDiagnosticsResponse{
 		AsOfDate:     asOfDate,
 		Basis:        basis,

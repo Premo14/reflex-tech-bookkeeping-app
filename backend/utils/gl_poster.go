@@ -2,8 +2,10 @@ package utils
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"reflex-tech-bookkeeping-app-api/db"
+	"reflex-tech-bookkeeping-app-api/events"
 	"reflex-tech-bookkeeping-app-api/models"
 	"strings"
 	"time"
@@ -707,24 +709,36 @@ func SyncAllJournalEntries(database *gorm.DB) error {
 	database.Exec(`DELETE FROM journal_lines WHERE journal_entry_id IN (SELECT id FROM journal_entries WHERE source_type NOT IN ('MANUAL', 'OPENING_BALANCE', 'YEAR_END_CLOSE', 'ACCRUAL_SCHEDULE', 'AUTO_REVERSE', 'DEPRECIATION', 'ASSET_DISPOSAL', 'LOAN_PAYMENT'))`)
 	database.Exec(`DELETE FROM journal_entries WHERE source_type NOT IN ('MANUAL', 'OPENING_BALANCE', 'YEAR_END_CLOSE', 'ACCRUAL_SCHEDULE', 'AUTO_REVERSE', 'DEPRECIATION', 'ASSET_DISPOSAL', 'LOAN_PAYMENT')`)
 
+	var syncErrors int
+	var invCount, expCount, txCount, bpCount, retCount int
+
 	var invoices []models.Invoice
 	if err := database.Find(&invoices).Error; err == nil {
 		for _, inv := range invoices {
-			_ = SyncInvoiceJournalEntries(database, inv.ID)
+			invCount++
+			if sErr := SyncInvoiceJournalEntries(database, inv.ID); sErr != nil {
+				syncErrors++
+			}
 		}
 	}
 
 	var expenses []models.Expense
 	if err := database.Find(&expenses).Error; err == nil {
 		for _, exp := range expenses {
-			_ = SyncExpenseJournalEntry(database, exp.ID)
+			expCount++
+			if sErr := SyncExpenseJournalEntry(database, exp.ID); sErr != nil {
+				syncErrors++
+			}
 		}
 	}
 
 	var txs []models.BankTransaction
 	if err := database.Find(&txs).Error; err == nil {
 		for _, bt := range txs {
-			_ = SyncBankTransactionJournalEntry(database, bt.ID)
+			txCount++
+			if sErr := SyncBankTransactionJournalEntry(database, bt.ID); sErr != nil {
+				syncErrors++
+			}
 		}
 	}
 
@@ -732,7 +746,10 @@ func SyncAllJournalEntries(database *gorm.DB) error {
 		var bps []models.BillPayment
 		if err := database.Find(&bps).Error; err == nil {
 			for _, bp := range bps {
-				_ = SyncBillPaymentJournalEntries(database, bp.ID)
+				bpCount++
+				if sErr := SyncBillPaymentJournalEntries(database, bp.ID); sErr != nil {
+					syncErrors++
+				}
 			}
 		}
 	}
@@ -740,9 +757,28 @@ func SyncAllJournalEntries(database *gorm.DB) error {
 		var rets []models.CustomerRetainer
 		if err := database.Find(&rets).Error; err == nil {
 			for _, r := range rets {
-				_ = SyncRetainerJournalEntries(database, r.ID)
+				retCount++
+				if sErr := SyncRetainerJournalEntries(database, r.ID); sErr != nil {
+					syncErrors++
+				}
 			}
 		}
+	}
+	if database.Migrator().HasTable(&models.ActivityAuditLog{}) {
+		_ = database.Create(&models.ActivityAuditLog{
+			Actor:      "System",
+			Action:     "GL_RESYNC",
+			Category:   "GENERAL_LEDGER",
+			EntityType: "general_ledger",
+			Summary:    fmt.Sprintf("Automated GL resync: invoices=%d expenses=%d txs=%d billPayments=%d retainers=%d errors=%d", invCount, expCount, txCount, bpCount, retCount, syncErrors),
+			Outcome:    "SUCCESS",
+			Method:     "INTERNAL",
+			Path:       "SyncAllJournalEntries",
+			StatusCode: 200,
+		}).Error
+	}
+	if syncErrors > 0 {
+		return fmt.Errorf("SyncAllJournalEntries encountered %d journal posting error(s)", syncErrors)
 	}
 	return nil
 }
@@ -827,9 +863,13 @@ func SyncExpenseJournalEntry(database *gorm.DB, expenseID uint) error {
 		if hasSuspense {
 			status = "UNCATEGORIZED"
 		}
-		upsertJournalEntry(database, "EXPENSE", exp.ID, fmt.Sprintf("JE-EXP-%d", exp.ID), exp.Timestamp, nil, fmt.Sprintf("%s — %s", exp.Vendor, exp.Description), status, "ACCRUAL_ONLY", lines)
+		if err := upsertJournalEntry(database, "EXPENSE", exp.ID, fmt.Sprintf("JE-EXP-%d", exp.ID), exp.Timestamp, nil, fmt.Sprintf("%s — %s", exp.Vendor, exp.Description), status, "ACCRUAL_ONLY", lines); err != nil {
+			return err
+		}
 		for _, l := range confirmedLinks {
-			_ = SyncBankTransactionJournalEntry(database, l.BankTransactionID)
+			if sErr := SyncBankTransactionJournalEntry(database, l.BankTransactionID); sErr != nil {
+				return sErr
+			}
 		}
 		return nil
 	}
@@ -877,8 +917,7 @@ func SyncExpenseJournalEntry(database *gorm.DB, expenseID uint) error {
 		status = "UNCATEGORIZED"
 	}
 	cashDate := exp.Timestamp
-	upsertJournalEntry(database, "EXPENSE", exp.ID, fmt.Sprintf("JE-EXP-%d", exp.ID), exp.Timestamp, &cashDate, fmt.Sprintf("%s — %s", exp.Vendor, exp.Description), status, "BOTH", lines)
-	return nil
+	return upsertJournalEntry(database, "EXPENSE", exp.ID, fmt.Sprintf("JE-EXP-%d", exp.ID), exp.Timestamp, &cashDate, fmt.Sprintf("%s — %s", exp.Vendor, exp.Description), status, "BOTH", lines)
 }
 
 func buildExpenseDebitOrCreditLines(database *gorm.DB, exp models.Expense, sys *SystemAccountIDs, isDebit bool) ([]models.JournalLine, bool) {
@@ -1108,8 +1147,7 @@ func SyncBankTransactionJournalEntry(database *gorm.DB, bankTxID uint) error {
 		entryDate = confirmedExpenses[0].Timestamp
 	}
 	cashDate := bt.Date
-	upsertJournalEntry(database, sourceType, bt.ID, fmt.Sprintf("JE-BT-%d", bt.ID), entryDate, &cashDate, bt.Description, status, "BOTH", lines)
-	return nil
+	return upsertJournalEntry(database, sourceType, bt.ID, fmt.Sprintf("JE-BT-%d", bt.ID), entryDate, &cashDate, bt.Description, status, "BOTH", lines)
 }
 
 // SyncInvoiceJournalEntries synchronizes the Accrual Invoice JournalEntry and any InvoicePayment JournalEntries.
@@ -1227,7 +1265,9 @@ func SyncInvoiceJournalEntries(database *gorm.DB, invoiceID uint) error {
 	if inv.PaidDate != nil {
 		cashDatePtr = inv.PaidDate
 	}
-	upsertJournalEntry(database, "INVOICE", inv.ID, fmt.Sprintf("JE-INV-%d", inv.ID), inv.IssueDate, cashDatePtr, fmt.Sprintf("Invoice %s — %s", inv.InvoiceNumber, inv.ClientName), status, "ACCRUAL_ONLY", accrualLines)
+	if err := upsertJournalEntry(database, "INVOICE", inv.ID, fmt.Sprintf("JE-INV-%d", inv.ID), inv.IssueDate, cashDatePtr, fmt.Sprintf("Invoice %s — %s", inv.InvoiceNumber, inv.ClientName), status, "ACCRUAL_ONLY", accrualLines); err != nil {
+		return err
+	}
 
 	// 2. Payment Entries (INVOICE_PAYMENT for ACCRUAL_ONLY + INVOICE_PAYMENT_CASH for CASH_ONLY)
 	for _, p := range inv.Payments {
@@ -1271,7 +1311,9 @@ func SyncInvoiceJournalEntries(database *gorm.DB, invoiceID uint) error {
 			VendorOrClient: inv.ClientName,
 		})
 		pDate := p.PaidDate
-		upsertJournalEntry(database, "INVOICE_PAYMENT", p.ID, fmt.Sprintf("JE-INVPAY-%d", p.ID), pDate, &pDate, fmt.Sprintf("Payment Received — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "ACCRUAL_ONLY", payLines)
+		if err := upsertJournalEntry(database, "INVOICE_PAYMENT", p.ID, fmt.Sprintf("JE-INVPAY-%d", p.ID), pDate, &pDate, fmt.Sprintf("Payment Received — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "ACCRUAL_ONLY", payLines); err != nil {
+			return err
+		}
 
 		// Cash-Basis equivalent entry: DR Bank/Cash (Net) + DR 5810 Fees / CR 4xxx Revenue + CR 2150 Sales Tax
 		var cashPayLines []models.JournalLine
@@ -1353,7 +1395,9 @@ func SyncInvoiceJournalEntries(database *gorm.DB, invoiceID uint) error {
 				VendorOrClient: inv.ClientName,
 			})
 		}
-		upsertJournalEntry(database, "INVOICE_PAYMENT_CASH", p.ID, fmt.Sprintf("JE-INVPAYC-%d", p.ID), pDate, &pDate, fmt.Sprintf("Cash Basis Receipt — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "CASH_ONLY", cashPayLines)
+		if err := upsertJournalEntry(database, "INVOICE_PAYMENT_CASH", p.ID, fmt.Sprintf("JE-INVPAYC-%d", p.ID), pDate, &pDate, fmt.Sprintf("Cash Basis Receipt — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "CASH_ONLY", cashPayLines); err != nil {
+			return err
+		}
 	}
 
 	// 3. Credit Memo Entry (INVOICE_CREDIT_MEMO): DR 4090 Returns & Allowances (+ 2150 Sales Tax) / CR 1100 A/R
@@ -1394,7 +1438,9 @@ func SyncInvoiceJournalEntries(database *gorm.DB, invoiceID uint) error {
 			Description:    fmt.Sprintf("A/R Credit Memo Reduction — Invoice %s", inv.InvoiceNumber),
 			VendorOrClient: inv.ClientName,
 		})
-		upsertJournalEntry(database, "INVOICE_CREDIT_MEMO", inv.ID, fmt.Sprintf("JE-INVCM-%d", inv.ID), inv.IssueDate, nil, fmt.Sprintf("Credit Memo — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "ACCRUAL_ONLY", cmLines)
+		if err := upsertJournalEntry(database, "INVOICE_CREDIT_MEMO", inv.ID, fmt.Sprintf("JE-INVCM-%d", inv.ID), inv.IssueDate, nil, fmt.Sprintf("Credit Memo — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "ACCRUAL_ONLY", cmLines); err != nil {
+			return err
+		}
 	} else {
 		deleteJournalEntriesBySource(database, "INVOICE_CREDIT_MEMO", inv.ID)
 	}
@@ -1430,7 +1476,9 @@ func SyncInvoiceJournalEntries(database *gorm.DB, invoiceID uint) error {
 					VendorOrClient: inv.ClientName,
 				},
 			}
-			upsertJournalEntry(database, "INVOICE_WRITEOFF", inv.ID, fmt.Sprintf("JE-INVWO-%d", inv.ID), woDate, nil, fmt.Sprintf("Bad Debt Write-Off — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "ACCRUAL_ONLY", woLines)
+			if err := upsertJournalEntry(database, "INVOICE_WRITEOFF", inv.ID, fmt.Sprintf("JE-INVWO-%d", inv.ID), woDate, nil, fmt.Sprintf("Bad Debt Write-Off — Invoice %s (%s)", inv.InvoiceNumber, inv.ClientName), "POSTED", "ACCRUAL_ONLY", woLines); err != nil {
+				return err
+			}
 		}
 	} else {
 		deleteJournalEntriesBySource(database, "INVOICE_WRITEOFF", inv.ID)
@@ -1501,7 +1549,9 @@ func SyncBillPaymentJournalEntries(database *gorm.DB, billPaymentID uint) error 
 		})
 	}
 	pDate := bp.PaidDate
-	upsertJournalEntry(database, "BILL_PAYMENT", bp.ID, fmt.Sprintf("JE-BP-%d", bp.ID), pDate, &pDate, fmt.Sprintf("Bill Payment %s — %s", bp.PaymentNumber, bp.VendorName), "POSTED", "ACCRUAL_ONLY", accrualLines)
+	if err := upsertJournalEntry(database, "BILL_PAYMENT", bp.ID, fmt.Sprintf("JE-BP-%d", bp.ID), pDate, &pDate, fmt.Sprintf("Bill Payment %s — %s", bp.PaymentNumber, bp.VendorName), "POSTED", "ACCRUAL_ONLY", accrualLines); err != nil {
+		return err
+	}
 
 	// 2. Cash-Basis expense recognition: DR Expense LineItems proportionally / CR PaymentAccount
 	var cashLines []models.JournalLine
@@ -1571,7 +1621,7 @@ func SyncBillPaymentJournalEntries(database *gorm.DB, billPaymentID uint) error 
 		}
 	}
 	if len(cashLines) >= 2 {
-		upsertJournalEntry(database, "BILL_PAYMENT_CASH", bp.ID, fmt.Sprintf("JE-BPC-%d", bp.ID), pDate, &pDate, fmt.Sprintf("Cash Basis Bill Payment %s — %s", bp.PaymentNumber, bp.VendorName), "POSTED", "CASH_ONLY", cashLines)
+		return upsertJournalEntry(database, "BILL_PAYMENT_CASH", bp.ID, fmt.Sprintf("JE-BPC-%d", bp.ID), pDate, &pDate, fmt.Sprintf("Cash Basis Bill Payment %s — %s", bp.PaymentNumber, bp.VendorName), "POSTED", "CASH_ONLY", cashLines)
 	}
 	return nil
 }
@@ -1626,7 +1676,9 @@ func SyncRetainerJournalEntries(database *gorm.DB, retainerID uint) error {
 			VendorOrClient: custName,
 		},
 	}
-	upsertJournalEntry(database, "RETAINER", ret.ID, fmt.Sprintf("JE-RET-%d", ret.ID), recDate, &recDate, fmt.Sprintf("Customer Retainer %s — %s", ret.RetainerNumber, custName), "POSTED", "BOTH", retLines)
+	if err := upsertJournalEntry(database, "RETAINER", ret.ID, fmt.Sprintf("JE-RET-%d", ret.ID), recDate, &recDate, fmt.Sprintf("Customer Retainer %s — %s", ret.RetainerNumber, custName), "POSTED", "BOTH", retLines); err != nil {
+		return err
+	}
 
 	for _, app := range ret.Applications {
 		if app.Amount.Cents <= 0 {
@@ -1655,7 +1707,9 @@ func SyncRetainerJournalEntries(database *gorm.DB, retainerID uint) error {
 					VendorOrClient: custName,
 				},
 			}
-			upsertJournalEntry(database, "RETAINER_APPLY", app.ID, fmt.Sprintf("JE-RETA-%d", app.ID), appDate, &appDate, fmt.Sprintf("Apply Retainer %s → Invoice %s", ret.RetainerNumber, inv.InvoiceNumber), "POSTED", "ACCRUAL_ONLY", accApply)
+			if err := upsertJournalEntry(database, "RETAINER_APPLY", app.ID, fmt.Sprintf("JE-RETA-%d", app.ID), appDate, &appDate, fmt.Sprintf("Apply Retainer %s → Invoice %s", ret.RetainerNumber, inv.InvoiceNumber), "POSTED", "ACCRUAL_ONLY", accApply); err != nil {
+				return err
+			}
 		}
 		// Cash: DR 2200 Deferred Revenue / CR 4xxx Revenue
 		revID := sys.SalesRevenueID
@@ -1681,7 +1735,9 @@ func SyncRetainerJournalEntries(database *gorm.DB, retainerID uint) error {
 					VendorOrClient: custName,
 				},
 			}
-			upsertJournalEntry(database, "RETAINER_APPLY_CASH", app.ID, fmt.Sprintf("JE-RETAC-%d", app.ID), appDate, &appDate, fmt.Sprintf("Cash Revenue from Retainer %s → Invoice %s", ret.RetainerNumber, inv.InvoiceNumber), "POSTED", "CASH_ONLY", cashApply)
+			if err := upsertJournalEntry(database, "RETAINER_APPLY_CASH", app.ID, fmt.Sprintf("JE-RETAC-%d", app.ID), appDate, &appDate, fmt.Sprintf("Cash Revenue from Retainer %s → Invoice %s", ret.RetainerNumber, inv.InvoiceNumber), "POSTED", "CASH_ONLY", cashApply); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1781,9 +1837,9 @@ func upsertJournalEntry(
 	status string,
 	basisScope string,
 	lines []models.JournalLine,
-) {
+) error {
 	if database == nil || len(lines) < 2 {
-		return
+		return nil
 	}
 	if basisScope == "" {
 		basisScope = "BOTH"
@@ -1795,8 +1851,31 @@ func upsertJournalEntry(
 		sumDR += l.Debit.Cents
 		sumCR += l.Credit.Cents
 	}
-	if sumDR != sumCR || sumDR == 0 {
-		return
+	if sumDR == 0 && sumCR == 0 {
+		deleteJournalEntriesBySource(database, sourceType, sourceID)
+		return nil
+	}
+	if sumDR != sumCR {
+		errMsg := fmt.Sprintf("GL IMBALANCE REJECTED [%s #%d %s]: DR=%d cents != CR=%d cents (diff=%d)",
+			sourceType, sourceID, entryNumber, sumDR, sumCR, sumDR-sumCR)
+		log.Printf("ERROR: %s", errMsg)
+		if database.Migrator().HasTable(&models.ItemAuditLog{}) {
+			_ = database.Create(&models.ItemAuditLog{
+				ItemType: strings.ToLower(sourceType),
+				ItemID:   sourceID,
+				Action:   "GL_IMBALANCE_ERROR",
+				Reason:   "UNBALANCED_AUTO_POSTING",
+				Note:     errMsg,
+			}).Error
+		}
+		events.Broadcast("GL_POSTING_ERROR", map[string]interface{}{
+			"sourceType":  sourceType,
+			"sourceId":    sourceID,
+			"entryNumber": entryNumber,
+			"debitCents":  sumDR,
+			"creditCents": sumCR,
+		})
+		return fmt.Errorf("%s", errMsg)
 	}
 
 	var existing models.JournalEntry
@@ -1807,14 +1886,20 @@ func upsertJournalEntry(
 		existing.Memo = memo
 		existing.Status = status
 		existing.BasisScope = basisScope
-		database.Save(&existing)
-		database.Where("journal_entry_id = ?", existing.ID).Delete(&models.JournalLine{})
+		if err := database.Save(&existing).Error; err != nil {
+			return err
+		}
+		if err := database.Where("journal_entry_id = ?", existing.ID).Delete(&models.JournalLine{}).Error; err != nil {
+			return err
+		}
 		for i := range lines {
 			lines[i].ID = 0
 			lines[i].JournalEntryID = existing.ID
-			database.Create(&lines[i])
+			if err := database.Create(&lines[i]).Error; err != nil {
+				return err
+			}
 		}
-		return
+		return nil
 	}
 
 	srcIDCopy := sourceID
@@ -1828,11 +1913,15 @@ func upsertJournalEntry(
 		Status:      status,
 		BasisScope:  basisScope,
 	}
-	if err := database.Create(&je).Error; err == nil {
-		for i := range lines {
-			lines[i].ID = 0
-			lines[i].JournalEntryID = je.ID
-			database.Create(&lines[i])
+	if err := database.Create(&je).Error; err != nil {
+		return err
+	}
+	for i := range lines {
+		lines[i].ID = 0
+		lines[i].JournalEntryID = je.ID
+		if err := database.Create(&lines[i]).Error; err != nil {
+			return err
 		}
 	}
+	return nil
 }

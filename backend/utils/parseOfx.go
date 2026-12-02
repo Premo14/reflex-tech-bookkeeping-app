@@ -226,10 +226,14 @@ func ParseOfx(filePath string) {
 	}
 
 	if len(dbTransactions) > 0 {
+		if chartAccountID == nil {
+			log.Println("OFX Import: aborting insert because chartAccountID is nil")
+			return
+		}
 		// Bulk insert transactions.
-		// OnConflict ignores duplicates based on fit_id — safe for overlapping statement ranges.
+		// OnConflict ignores duplicates scoped per (chart_account_id, fit_id) — safe for overlapping statement ranges.
 		err = db.DB.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "fit_id"}},
+			Columns:   []clause.Column{{Name: "chart_account_id"}, {Name: "fit_id"}},
 			DoNothing: true,
 		}).Create(&dbTransactions).Error
 

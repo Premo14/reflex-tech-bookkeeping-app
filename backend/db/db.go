@@ -112,8 +112,15 @@ func InitSchemaAndSeed(database *gorm.DB) {
 		&models.LoanScheduleLine{},
 	)
 
-	// Ensure composite index on (chart_account_id, fit_id) exists alongside the fit_id unique index.
-	DB.Exec(`CREATE INDEX IF NOT EXISTS idx_bt_account_fitid ON bank_transactions(chart_account_id, fit_id)`)
+	// Replace legacy global fit_id uniqueness with per-account composite uniqueness (chart_account_id, fit_id).
+	if isPostgres {
+		DB.Exec(`ALTER TABLE bank_transactions DROP CONSTRAINT IF EXISTS uni_bank_transactions_fit_id`)
+		DB.Exec(`ALTER TABLE bank_transactions DROP CONSTRAINT IF EXISTS bank_transactions_fit_id_key`)
+	}
+	DB.Exec(`DROP INDEX IF EXISTS uni_bank_transactions_fit_id`)
+	DB.Exec(`DROP INDEX IF EXISTS idx_bank_transactions_fit_id`)
+	DB.Exec(`DROP INDEX IF EXISTS idx_bt_account_fitid`)
+	DB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_bt_account_fitid_unique ON bank_transactions(chart_account_id, fit_id)`)
 
 	// Drop legacy unique constraint on receipts.file_hash so shared receipts (allowDuplicate=true)
 	// and re-uploads of receipts from soft-deleted expenses do not fail with SQLSTATE 23505.
