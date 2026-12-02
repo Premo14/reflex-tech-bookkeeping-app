@@ -1513,6 +1513,7 @@ export default function WorkspacePage() {
                     warningsIgnoredCount={warningsIgnoredCount}
                     deletedCount={deletedCount}
                     refreshTrigger={refreshTrigger}
+                    accounts={accounts}
                     onInspectRow={openReviewRowInDrawer}
                     onOpenPeriodLock={() => {
                       setActiveNav("accounting");

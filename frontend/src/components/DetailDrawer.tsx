@@ -28,6 +28,7 @@ import {
   pairInterAccountTransfer,
   uploadReceiptToExpense,
   deleteReceipt,
+  markExpenseAsCash,
   getSettings,
   getChartAccounts,
   resolveReviewItems,
@@ -960,6 +961,28 @@ export default function DetailDrawer({
       const isValid = await validateEditForm(txForm, true);
       if (!isValid) return;
 
+      const splits = txForm.directSplits;
+      if (splits && splits.length > 0) {
+        if (splits.length < 2) {
+          await alert({
+            title: "Incomplete Split",
+            message: "Direct bank splits require at least 2 split lines.",
+            variant: "danger",
+          });
+          return;
+        }
+        const sumCents = splits.reduce((s, r) => s + Math.round((Number(r.amount) || 0) * 100), 0);
+        const targetCents = Math.round(Math.abs(Number(txForm.amount ?? activeTx.amount) || 0) * 100);
+        if (sumCents !== targetCents) {
+          await alert({
+            title: "Split Total Mismatch",
+            message: `Split lines sum (${formatCurrency(sumCents / 100)}) must equal the transaction amount (${formatCurrency(targetCents / 100)}).`,
+            variant: "danger",
+          });
+          return;
+        }
+      }
+
       const categoryChanged = String(activeTx.categoryAccountId || "") !== String(txForm.categoryAccountId || "");
       await updateTransaction(activeTx.id, {
         date: txForm.date ? new Date(txForm.date).toISOString() : undefined,
@@ -968,6 +991,7 @@ export default function DetailDrawer({
         notes: txForm.notes,
         chartAccountId: txForm.chartAccountId ? Number(txForm.chartAccountId) : undefined,
         categoryAccountId: txForm.categoryAccountId ? Number(txForm.categoryAccountId) : null,
+        directSplits: splits && splits.length >= 2 ? splits.map((r, i) => ({ ...r, lineOrder: i })) : undefined,
       });
 
       if (categoryChanged && expensesList.length === 1) {
@@ -1912,6 +1936,19 @@ export default function DetailDrawer({
                     onCardAction={handleCardAction}
                     onCreateRule={onCreateRule}
                     onOpenAccrualPrefill={onOpenAccrualPrefill}
+                    onMarkAsCashPaid={async (expenseId) => {
+                      if (typeof markExpenseAsCash !== "function") return;
+                      try {
+                        await markExpenseAsCash(expenseId);
+                        await loadData(false);
+                      } catch (err) {
+                        await alert({
+                          title: "Update Failed",
+                          message: getErrorDisplayMessage(err, "Failed to mark expense as cash paid."),
+                          variant: "danger",
+                        });
+                      }
+                    }}
                     onQuickCreateVendor={handleQuickCreateVendor}
                     onQuickCreateCategory={handleQuickCreateCategory}
                     journalEntries={expenseJournalEntries}
@@ -1968,6 +2005,7 @@ export default function DetailDrawer({
                           notes: activeTx.notes || "",
                           chartAccountId: activeTx.chartAccountId || "",
                           categoryAccountId: activeTx.categoryAccountId || "",
+                          directSplits: activeTx.directSplits?.length ? activeTx.directSplits : undefined,
                         });
                       }
                       setIsEditingTx(true);
@@ -1999,6 +2037,7 @@ export default function DetailDrawer({
                     linkPickerNode={type === "receipt" ? linkPickerNode : null}
                     onAllowTxClosed={setAllowConfirmTarget}
                     onCardAction={handleCardAction}
+                    onPairTransfer={() => void openPairTransferModal()}
                     onQuickCreateCategory={handleQuickCreateCategory}
                   />
                 </div>

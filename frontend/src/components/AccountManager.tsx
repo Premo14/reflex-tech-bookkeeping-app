@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Modal } from "./ui/Modal";
 import { Button } from "./ui/Button";
 import { Select } from "./ui/Select";
+import { AccountRegisterModal } from "./AccountRegisterModal";
 import { Badge } from "./ui/Badge";
 import type { ChartAccount, CreateChartAccountInput, UpdateChartAccountInput } from "../types/models";
 import { createChartAccount, updateChartAccount, deleteChartAccount } from "../services/api";
@@ -141,6 +142,7 @@ export default function AccountManager({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("ALL");
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
+  const [registerAccount, setRegisterAccount] = useState<ChartAccount | null>(null);
 
   const handleCreateNew = useCallback(() => {
     setIsCreating(true);
@@ -549,6 +551,7 @@ export default function AccountManager({
   if (editingId) invalidParentIds.add(editingId);
 
   return (
+    <>
     <Modal
       isOpen={isOpen}
       inline={inline}
@@ -878,6 +881,15 @@ export default function AccountManager({
                                 )}
                               </div>
                             )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`View register for ${acc.code}`}
+                              onClick={() => setRegisterAccount(acc)}
+                            >
+                              Register
+                            </Button>
                             {onReconcileAccount &&
                               acc.active &&
                               (["BANK", "SAVINGS", "CASH", "CREDIT_CARD", "LINE_OF_CREDIT", "CLEARING"].includes(acc.subType || "") ||
@@ -1368,5 +1380,11 @@ export default function AccountManager({
         </div>
       </div>
     </Modal>
+    <AccountRegisterModal
+      isOpen={Boolean(registerAccount)}
+      onClose={() => setRegisterAccount(null)}
+      account={registerAccount}
+    />
+  </>
   );
 }

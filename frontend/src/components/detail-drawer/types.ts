@@ -1,4 +1,4 @@
-import type { ChartAccount, ExpenseLineItem } from "../../types/models";
+import type { BankTransactionSplit, ChartAccount, ExpenseLineItem } from "../../types/models";
 import type { CreateAndLinkInput } from "../../services/api";
 import type { ManualExpenseFormState } from "../CreateExpenseForm";
 import type { ManualTransactionFormState } from "../CreateTransactionForm";
@@ -104,4 +104,5 @@ export interface TxEditFormState {
   notes: string;
   chartAccountId: number | string;
   categoryAccountId: number | string;
+  directSplits?: BankTransactionSplit[];
 }

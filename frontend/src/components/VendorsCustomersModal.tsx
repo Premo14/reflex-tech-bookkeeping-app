@@ -9,6 +9,7 @@ import Pagination from "./ui/Pagination";
 import { LoadingSpinner } from "./ui/LoadingSpinner";
 import { useConfirm } from "./ui/confirmContext";
 import type {
+  BankTransaction,
   ChartAccount,
   Customer,
   CustomerRetainer,
@@ -25,6 +26,7 @@ import {
   getCustomerRetainers,
   getCustomers,
   getInvoices,
+  getTransactions,
   getVendors,
   syncCounterpartiesFromHistory,
   updateCustomer,
@@ -112,6 +114,8 @@ export default function VendorsCustomersModal({
   const [retDate, setRetDate] = useState(toLocalISODate(new Date()));
   const [retAmount, setRetAmount] = useState("");
   const [retMethod, setRetMethod] = useState("WIRE");
+  const [retBankTxId, setRetBankTxId] = useState<string>("");
+  const [depositTxs, setDepositTxs] = useState<BankTransaction[]>([]);
   const [retNotes, setRetNotes] = useState("");
   const [applyRetId, setApplyRetId] = useState<number | null>(null);
   const [applyInvId, setApplyInvId] = useState<string>("");
@@ -145,16 +149,22 @@ export default function VendorsCustomersModal({
     setLoading(true);
     setError(null);
     try {
-      const [vRes, cRes, rRes, iRes] = await Promise.all([
+      const [vRes, cRes, rRes, iRes, txRes] = await Promise.all([
         getVendors(),
         getCustomers(),
         getCustomerRetainers(),
         getInvoices({ status: "SENT" }).catch(() => ({ invoices: [] })),
+        typeof getTransactions === "function"
+          ? Promise.resolve(getTransactions({ status: "UNLINKED", limit: 50 }))
+              .then((r) => r ?? { transactions: [] })
+              .catch(() => ({ transactions: [] }))
+          : Promise.resolve({ transactions: [] }),
       ]);
       setVendors(vRes.vendors || []);
       setCustomers(cRes.customers || []);
       setRetainers(rRes.retainers || []);
       setOpenInvoices((iRes.invoices || []).filter((inv) => inv.status !== "PAID" && inv.status !== "VOID"));
+      setDepositTxs((txRes.transactions || []).filter((tx) => tx.amount > 0));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load directory");
     } finally {
@@ -371,12 +381,14 @@ export default function VendorsCustomersModal({
       await createCustomerRetainer({
         customerId: Number(retCustomerId),
         depositAccountId: Number(retDepositId),
+        bankTransactionId: retBankTxId ? Number(retBankTxId) : undefined,
         receivedDate: retDate,
         amount: amt,
         paymentMethod: retMethod,
         notes: retNotes.trim(),
       });
       setRetAmount("");
+      setRetBankTxId("");
       setRetNotes("");
       setShowForm(false);
       setBanner("Customer retainer deposit recorded.");
@@ -1488,7 +1500,22 @@ export default function VendorsCustomersModal({
                         </div>
                       </div>
                     </div>
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-3">
+                      <div className="sm:w-72">
+                        <label className={labelCls}>Linked Bank Deposit (Optional)</label>
+                        <Select
+                          aria-label="Linked Bank Deposit"
+                          value={retBankTxId}
+                          onChange={(e) => setRetBankTxId(e.target.value)}
+                        >
+                          <option value="">None (Unmatched Retainer)</option>
+                          {depositTxs.map((tx) => (
+                            <option key={tx.id} value={tx.id}>
+                              {formatDate(tx.date)} · {tx.description} ({formatCurrency(tx.amount)})
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
                       <input
                         type="text"
                         placeholder="Notes (optional)"

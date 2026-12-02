@@ -57,6 +57,7 @@ export interface DetailTransactionColumnProps {
   linkPickerNode: React.ReactNode;
   onAllowTxClosed: (target: AllowConfirmState) => void;
   onCardAction: (action: "EXCLUDE" | "IGNORE", targetType: ActionTarget["type"], targetId: number) => void;
+  onPairTransfer?: () => void;
   onQuickCreateCategory?: (input: {
     code: string;
     name: string;
@@ -103,6 +104,7 @@ export function DetailTransactionColumn({
   linkPickerNode,
   onAllowTxClosed,
   onCardAction,
+  onPairTransfer,
   onQuickCreateCategory,
   inheritedLineItems,
   journalEntries,
@@ -366,7 +368,7 @@ export function DetailTransactionColumn({
               </div>
             </div>
           )}
-          {expensesList.length > 0 ? (
+          {!isEditingTx && expensesList.length > 0 ? (
             (() => {
               const attachedCategoryRows = expensesList.flatMap((exp, expIdx) => {
                 const items = exp.lineItems ?? [];
@@ -495,29 +497,174 @@ export function DetailTransactionColumn({
               );
             })()
           ) : isEditingTx ? (
-            <Select
-              id="detail-tx-category"
-              searchable
-              value={txForm.categoryAccountId || ""}
-              onChange={(e) => onChangeTxForm({ ...txForm, categoryAccountId: e.target.value })}
-            >
-              <option value="">None</option>
-              {getGroupedAccounts(
-                accounts,
-                t.transactionType === "DEP"
-                  ? ["REVENUE", "EQUITY", "ASSET", "LIABILITY"]
-                  : ["EXPENSE", "EQUITY", "ASSET", "LIABILITY", "REVENUE"],
-                { currentSelectedId: txForm.categoryAccountId }
-              ).map((g) => (
-                <optgroup key={g.subClassId} label={g.label}>
-                  {g.options.map((opt) => (
-                    <option key={opt.account.id} value={opt.account.id}>
-                      {opt.displayName}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </Select>
+            <div className="space-y-3">
+              <Select
+                id="detail-tx-category"
+                searchable
+                value={txForm.categoryAccountId || ""}
+                onChange={(e) => onChangeTxForm({ ...txForm, categoryAccountId: e.target.value })}
+              >
+                <option value="">None</option>
+                {getGroupedAccounts(
+                  accounts,
+                  t.transactionType === "DEP"
+                    ? ["REVENUE", "EQUITY", "ASSET", "LIABILITY"]
+                    : ["EXPENSE", "EQUITY", "ASSET", "LIABILITY", "REVENUE"],
+                  { currentSelectedId: txForm.categoryAccountId }
+                ).map((g) => (
+                  <optgroup key={g.subClassId} label={g.label}>
+                    {g.options.map((opt) => (
+                      <option key={opt.account.id} value={opt.account.id}>
+                        {opt.displayName}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </Select>
+
+              {expensesList.length === 0 && (
+                <div className="p-2.5 rounded-xl bg-white/[0.02] border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      Split Categories ({(txForm.directSplits ?? []).length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const existing = txForm.directSplits ?? [];
+                        const nextRows =
+                          existing.length === 0
+                            ? [
+                                {
+                                  lineOrder: 0,
+                                  description: t.description || "Split 1",
+                                  amount: Math.abs(Number(txForm.amount ?? t.amount)) || 0,
+                                  chartAccountId: txForm.categoryAccountId ? Number(txForm.categoryAccountId) : null,
+                                  isPersonal: false,
+                                },
+                                {
+                                  lineOrder: 1,
+                                  description: "Split 2",
+                                  amount: 0,
+                                  chartAccountId: null,
+                                  isPersonal: false,
+                                },
+                              ]
+                            : [
+                                ...existing,
+                                {
+                                  lineOrder: existing.length,
+                                  description: `Split ${existing.length + 1}`,
+                                  amount: 0,
+                                  chartAccountId: null,
+                                  isPersonal: false,
+                                },
+                              ];
+                        onChangeTxForm({ ...txForm, directSplits: nextRows });
+                      }}
+                      className="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
+                    >
+                      + Split Categories
+                    </button>
+                  </div>
+
+                  {(txForm.directSplits ?? []).length > 0 && (
+                    <div className="space-y-2">
+                      {(txForm.directSplits ?? []).map((sp, spIdx) => (
+                        <div key={spIdx} className="grid grid-cols-12 gap-1.5 items-center">
+                          <select
+                            aria-label={`Split category ${spIdx + 1}`}
+                            value={sp.chartAccountId ? String(sp.chartAccountId) : ""}
+                            onChange={(ev) => {
+                              const next = (txForm.directSplits ?? []).map((row, idx) =>
+                                idx === spIdx
+                                  ? { ...row, chartAccountId: ev.target.value ? Number(ev.target.value) : null }
+                                  : row
+                              );
+                              onChangeTxForm({ ...txForm, directSplits: next });
+                            }}
+                            className="col-span-5 bg-black border border-white/12 rounded-lg px-2 py-1 text-[11px] text-white"
+                          >
+                            <option value="">Category…</option>
+                            {getGroupedAccounts(accounts, ["EXPENSE", "ASSET", "LIABILITY", "EQUITY", "REVENUE"]).map((g) => (
+                              <optgroup key={g.subClassId} label={g.label}>
+                                {g.options.map((opt) => (
+                                  <option key={opt.account.id} value={opt.account.id}>
+                                    {opt.displayName}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                          <input
+                            type="text"
+                            placeholder="Description"
+                            aria-label={`Split description ${spIdx + 1}`}
+                            value={sp.description}
+                            onChange={(ev) => {
+                              const next = (txForm.directSplits ?? []).map((row, idx) =>
+                                idx === spIdx ? { ...row, description: ev.target.value } : row
+                              );
+                              onChangeTxForm({ ...txForm, directSplits: next });
+                            }}
+                            className="col-span-3 bg-black border border-white/12 rounded-lg px-2 py-1 text-[11px] text-white"
+                          />
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            aria-label={`Split amount ${spIdx + 1}`}
+                            value={sp.amount}
+                            onChange={(ev) => {
+                              const next = (txForm.directSplits ?? []).map((row, idx) =>
+                                idx === spIdx ? { ...row, amount: parseFloat(ev.target.value) || 0 } : row
+                              );
+                              onChangeTxForm({ ...txForm, directSplits: next });
+                            }}
+                            className="col-span-2 bg-black border border-white/12 rounded-lg px-2 py-1 text-[11px] font-mono text-white"
+                          />
+                          <label className="col-span-1 flex items-center justify-center text-[10px] text-zinc-400" title="Personal">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(sp.isPersonal)}
+                              onChange={(ev) => {
+                                const next = (txForm.directSplits ?? []).map((row, idx) =>
+                                  idx === spIdx ? { ...row, isPersonal: ev.target.checked } : row
+                                );
+                                onChangeTxForm({ ...txForm, directSplits: next });
+                              }}
+                              aria-label={`Split personal ${spIdx + 1}`}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (txForm.directSplits ?? []).filter((_, idx) => idx !== spIdx);
+                              onChangeTxForm({ ...txForm, directSplits: next.length ? next : undefined });
+                            }}
+                            aria-label={`Remove split ${spIdx + 1}`}
+                            className="col-span-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                      <div className="flex items-center justify-between text-[11px] font-mono pt-1 text-zinc-400">
+                        <span>
+                          Split Total:{" "}
+                          {formatCurrency(
+                            (txForm.directSplits ?? []).reduce((s, r) => s + (Number(r.amount) || 0), 0)
+                          )}
+                        </span>
+                        <span>
+                          Target: {formatCurrency(Math.abs(Number(txForm.amount ?? t.amount) || 0))}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           ) : t.category && t.category.id > 0 ? (
             <p className="text-zinc-300 text-xs flex items-center gap-2 flex-wrap">
               <span>
@@ -631,6 +778,16 @@ export function DetailTransactionColumn({
 
     return (
       <div className="mt-6 pt-4 border-t border-white/5 flex flex-wrap gap-3 justify-end items-center">
+        {expensesList.length === 0 && onPairTransfer && !isClosed && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onPairTransfer}
+            className="text-xs"
+          >
+            Pair Transfer
+          </Button>
+        )}
         {isPendingClosed ? (
           <Button
             variant="primary"

@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  batchCategorizeItems,
   deleteItemsBulk,
   deleteItemsPermanent,
   getFlaggedItems,
   getReviewQueue,
+  mergeExpenses,
   moveDeletedToExcluded,
   resolveReviewItems,
   restoreDeletedItems,
   restoreItems,
   type ReviewStatusType,
 } from "../../services/api";
-import type { BankTransaction, ExclusionReason, Expense, Invoice } from "../../types/models";
+import type { BankTransaction, ChartAccount, ExclusionReason, Expense, Invoice } from "../../types/models";
+import { useConfirm } from "../ui/confirmContext";
 import {
   PAGE_SIZE,
   QUEUE_TABS,
@@ -56,6 +59,7 @@ interface EventReviewQueueSectionProps {
   warningsIgnoredCount: number;
   deletedCount: number;
   refreshTrigger: number;
+  accounts?: ChartAccount[];
   onInspectRow: (row: ReviewRow, visibleList: ReviewRow[]) => void;
   onOpenPeriodLock: () => void;
   onPendingRowsLoaded?: (rows: ReviewRow[]) => void;
@@ -68,11 +72,13 @@ export function EventReviewQueueSection({
   warningsIgnoredCount,
   deletedCount,
   refreshTrigger,
+  accounts = [],
   onInspectRow,
   onOpenPeriodLock,
   onPendingRowsLoaded,
   onUpdateSuccess,
 }: EventReviewQueueSectionProps) {
+  const { confirm } = useConfirm();
   const [activeTab, setActiveTab] = useState<ReviewStatusType>("PENDING");
   const [rows, setRows] = useState<ReviewRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -469,6 +475,53 @@ export function EventReviewQueueSection({
     }
   };
 
+  const handleBatchCategorize = async (categoryId: number) => {
+    if (totalSelected === 0 || typeof batchCategorizeItems !== "function") return;
+    setIsResolving(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const res = await batchCategorizeItems(
+        selectedRows.filter((r) => r.type === "transaction").map((r) => r.id),
+        selectedRows.filter((r) => r.type === "expense").map((r) => r.id),
+        categoryId,
+        selectedRows.filter((r) => r.type === "invoice").map((r) => r.id)
+      );
+      setInfoMessage(res.message || `Categorized ${res.count || totalSelected} item(s).`);
+      setSelected(new Set());
+      await afterBulkAction();
+    } catch (err) {
+      setError(getErrorMessage(err, "Failed to batch categorize items"));
+    } finally {
+      setIsResolving(false);
+    }
+  };
+
+  const handleMergeExpenses = async () => {
+    const expenseIds = selectedRows.filter((r) => r.type === "expense").map((r) => r.id);
+    if (expenseIds.length < 2 || typeof mergeExpenses !== "function") return;
+    const ok = await confirm({
+      title: "Merge Selected Expenses",
+      message: `Merge ${expenseIds.length} expenses into a single combined expense with all receipts and line items attached?`,
+      confirmText: "Merge Expenses",
+      variant: "primary",
+    });
+    if (!ok) return;
+    setIsResolving(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      await mergeExpenses(expenseIds);
+      setInfoMessage(`Merged ${expenseIds.length} expenses into one record.`);
+      setSelected(new Set());
+      await afterBulkAction();
+    } catch (err) {
+      setError(getErrorMessage(err, "Failed to merge expenses"));
+    } finally {
+      setIsResolving(false);
+    }
+  };
+
   const executeBulkDelete = async () => {
     if (totalSelected === 0) return;
     setIsResolving(true);
@@ -741,6 +794,7 @@ export function EventReviewQueueSection({
         <div className="rounded-xl border border-white/10 bg-[#0d1017] px-4 py-3">
           <ReviewBulkToolbar
             activeTab={activeTab}
+            accounts={accounts}
             selectAllRef={selectAllRef}
             allPageSelected={allPageSelected}
             onToggleAllPage={toggleAllPage}
@@ -760,6 +814,8 @@ export function EventReviewQueueSection({
             onShowPermanentDeleteConfirm={() => setShowPermanentDeleteConfirm(true)}
             onShowMoveToExcludedModal={() => setShowMoveToExcludedModal(true)}
             onIgnoreWarnings={() => void handleBulkResolve("ignore_warnings")}
+            onBatchCategorize={(catId) => void handleBatchCategorize(catId)}
+            onMergeExpenses={() => void handleMergeExpenses()}
             onSendToQueue={() => void handleBulkResolve("pending")}
             onRestoreIgnored={() => void handleRestoreIgnored()}
             onRestoreWarnings={() => void handleBulkResolve("restore_warnings")}

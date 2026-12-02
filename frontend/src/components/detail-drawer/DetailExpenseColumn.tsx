@@ -73,6 +73,7 @@ export interface DetailExpenseColumnProps {
     ofxAccountId?: string;
   }) => void;
   onOpenAccrualPrefill?: (expense: Expense, targetTab: "accruals" | "assets") => void;
+  onMarkAsCashPaid?: (expenseId: number) => Promise<void>;
   onQuickCreateVendor?: (name: string) => Promise<void>;
   onQuickCreateCategory?: (input: {
     code: string;
@@ -134,6 +135,7 @@ export function DetailExpenseColumn({
   onCardAction,
   onCreateRule,
   onOpenAccrualPrefill,
+  onMarkAsCashPaid,
   onQuickCreateVendor,
   onQuickCreateCategory,
   journalEntries,
@@ -802,6 +804,19 @@ export function DetailExpenseColumn({
 
     return (
       <div className="mt-6 pt-4 border-t border-white/5 flex flex-wrap gap-3 justify-end items-center">
+        {transactionsList.length === 0 &&
+          (e.tender || "").toUpperCase() !== "CASH" &&
+          onMarkAsCashPaid &&
+          !isClosed && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="text-xs"
+              onClick={() => void onMarkAsCashPaid(e.id)}
+            >
+              Mark as Cash Paid
+            </Button>
+          )}
         {isPendingClosed ? (
           <Button
             variant="primary"

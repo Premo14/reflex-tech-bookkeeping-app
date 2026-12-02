@@ -134,6 +134,8 @@ vi.mock('@/services/api', async (importOriginal) => {
     createInvoice: vi.fn(),
     createManualJournalEntry: vi.fn(),
     uploadReceiptToExpense: vi.fn(),
+    batchCategorizeItems: vi.fn(),
+    mergeExpenses: vi.fn(),
   }
 })
 

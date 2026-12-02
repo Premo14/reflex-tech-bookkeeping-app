@@ -1,10 +1,13 @@
-import React from "react";
+import React, { useState } from "react";
 import { Button } from "../ui/Button";
 import type { ReviewStatusType } from "../../services/api";
+import type { ChartAccount } from "../../types/models";
+import { getGroupedAccounts } from "../../utils/accountHierarchy";
 import { PAGE_SIZE, type ReviewRow } from "./reviewHelpers";
 
 interface ReviewBulkToolbarProps {
   activeTab: ReviewStatusType;
+  accounts?: ChartAccount[];
   selectAllRef: React.RefObject<HTMLInputElement | null>;
   allPageSelected: boolean;
   onToggleAllPage: () => void;
@@ -24,6 +27,8 @@ interface ReviewBulkToolbarProps {
   onShowPermanentDeleteConfirm: () => void;
   onShowMoveToExcludedModal: () => void;
   onIgnoreWarnings: () => void;
+  onBatchCategorize?: (categoryId: number) => void;
+  onMergeExpenses?: () => void;
   onSendToQueue: () => void;
   onRestoreIgnored: () => void;
   onRestoreWarnings: () => void;
@@ -33,6 +38,7 @@ interface ReviewBulkToolbarProps {
 
 export function ReviewBulkToolbar({
   activeTab,
+  accounts = [],
   selectAllRef,
   allPageSelected,
   onToggleAllPage,
@@ -52,17 +58,22 @@ export function ReviewBulkToolbar({
   onShowPermanentDeleteConfirm,
   onShowMoveToExcludedModal,
   onIgnoreWarnings,
+  onBatchCategorize,
+  onMergeExpenses,
   onSendToQueue,
   onRestoreIgnored,
   onRestoreWarnings,
   onRestoreDeleted,
   onOpenSingleDrawer,
 }: ReviewBulkToolbarProps) {
+  const [batchCategoryId, setBatchCategoryId] = useState("");
   const isPending = activeTab === "PENDING";
   const isIgnored = activeTab === "IGNORED";
   const isWarningsIgnored = activeTab === "WARNINGS_IGNORED";
   const isDeleted = activeTab === "DELETED";
   const totalSelected = selectedRows.length;
+  const selectedExpenseCount = selectedRows.filter((r) => r.type === "expense").length;
+  const groupedAccounts = getGroupedAccounts(accounts, ["EXPENSE", "REVENUE", "ASSET", "LIABILITY", "EQUITY"]);
 
   return (
     <>
@@ -140,6 +151,50 @@ export function ReviewBulkToolbar({
               >
                 Allow Selected {totalSelected > 0 ? `(${totalSelected})` : ""}
               </Button>
+              {totalSelected > 0 && onBatchCategorize && groupedAccounts.length > 0 && (
+                <div className="inline-flex items-center gap-1.5 pl-1 border-l border-white/10">
+                  <select
+                    aria-label="Batch category"
+                    value={batchCategoryId}
+                    onChange={(e) => setBatchCategoryId(e.target.value)}
+                    className="h-8 bg-black border border-white/15 rounded-lg px-2 text-xs text-white max-w-[180px]"
+                  >
+                    <option value="">Categorize…</option>
+                    {groupedAccounts.map((g) => (
+                      <optgroup key={g.subClassId} label={g.label}>
+                        {g.options.map((opt) => (
+                          <option key={opt.account.id} value={opt.account.id}>
+                            {opt.displayName}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!batchCategoryId || isResolving}
+                    onClick={() => {
+                      if (batchCategoryId) {
+                        onBatchCategorize(Number(batchCategoryId));
+                        setBatchCategoryId("");
+                      }
+                    }}
+                  >
+                    Apply Category
+                  </Button>
+                </div>
+              )}
+              {selectedExpenseCount >= 2 && onMergeExpenses && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={isResolving}
+                  onClick={onMergeExpenses}
+                >
+                  Merge Expenses ({selectedExpenseCount})
+                </Button>
+              )}
             </>
           )}
 

@@ -112,6 +112,14 @@ export default function InvoicingModal({
   const [sortField, setSortField] = useState<InvoiceSortField>("date");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [asOfNow] = useState(() => Date.now());
+  const [adjustmentModal, setAdjustmentModal] = useState<{
+    mode: "credit_memo" | "write_off";
+    invoice: Invoice;
+  } | null>(null);
+  const [adjAmount, setAdjAmount] = useState("");
+  const [adjDate, setAdjDate] = useState(() => toLocalISODate(new Date()));
+  const [adjReason, setAdjReason] = useState("");
+  const [unmatchMultiInvoice, setUnmatchMultiInvoice] = useState<Invoice | null>(null);
 
   const handleSort = (field: InvoiceSortField) => {
     if (sortField === field) {
@@ -569,48 +577,59 @@ export default function InvoicingModal({
     }
   };
 
-  const handleWriteOff = async (inv: Invoice) => {
+  const handleWriteOff = (inv: Invoice) => {
     const bal = inv.balanceDue ?? inv.totalAmount;
-    const ok = await confirm({
-      title: "Write Off Bad Debt",
-      message: `Write off uncollectible balance of ${formatCurrency(bal)} on invoice ${inv.invoiceNumber} (${inv.clientName}) to 1150 Allowance for Doubtful Accounts?`,
-      confirmText: "Write Off Bad Debt",
-      variant: "danger",
-    });
-    if (!ok) return;
-    setIsMatching(true);
-    try {
-      await writeOffInvoiceBadDebt(inv.id, { amount: bal, reason: "Uncollectible bad debt write-off" });
-      await loadInvoices();
-      if (onInvoicesUpdated) onInvoicesUpdated();
-    } catch (err: unknown) {
-      await alert({
-        title: "Write-Off Failed",
-        message: getErrMessage(err, "Failed to write off invoice."),
-        variant: "danger",
-      });
-    } finally {
-      setIsMatching(false);
-    }
+    setAdjustmentModal({ mode: "write_off", invoice: inv });
+    setAdjAmount(bal.toFixed(2));
+    setAdjDate(toLocalISODate(new Date()));
+    setAdjReason("Uncollectible bad debt write-off");
   };
 
-  const handleIssueFullCreditMemo = async (inv: Invoice) => {
+  const handleIssueFullCreditMemo = (inv: Invoice) => {
     const bal = inv.balanceDue ?? inv.totalAmount;
-    const ok = await confirm({
-      title: "Issue Credit Memo",
-      message: `Issue a credit memo of ${formatCurrency(bal)} to reduce open A/R for invoice ${inv.invoiceNumber} (DR 4090 Returns & Allowances / CR 1100 A/R)?`,
-      confirmText: "Issue Credit Memo",
-    });
-    if (!ok) return;
+    setAdjustmentModal({ mode: "credit_memo", invoice: inv });
+    setAdjAmount(bal.toFixed(2));
+    setAdjDate(toLocalISODate(new Date()));
+    setAdjReason("Customer credit memo adjustment");
+  };
+
+  const handleSubmitAdjustment = async () => {
+    if (!adjustmentModal) return;
+    const { mode, invoice: inv } = adjustmentModal;
+    const parsedAmt = parseFloat(adjAmount);
+    if (!parsedAmt || Number.isNaN(parsedAmt) || parsedAmt <= 0) {
+      await alert({
+        title: "Invalid Amount",
+        message: "Please enter a positive adjustment amount.",
+        variant: "danger",
+      });
+      return;
+    }
     setIsMatching(true);
     try {
-      await createInvoiceCreditMemo(inv.id, { amount: bal, reason: "Customer credit memo adjustment" });
+      if (mode === "write_off") {
+        await writeOffInvoiceBadDebt(inv.id, {
+          amount: parsedAmt,
+          writeOffDate: adjDate || undefined,
+          reason: adjReason.trim() || "Uncollectible bad debt write-off",
+        });
+      } else {
+        await createInvoiceCreditMemo(inv.id, {
+          amount: parsedAmt,
+          creditDate: adjDate || undefined,
+          reason: adjReason.trim() || "Customer credit memo adjustment",
+        });
+      }
+      setAdjustmentModal(null);
       await loadInvoices();
       if (onInvoicesUpdated) onInvoicesUpdated();
     } catch (err: unknown) {
       await alert({
-        title: "Credit Memo Failed",
-        message: getErrMessage(err, "Failed to issue credit memo."),
+        title: mode === "write_off" ? "Write-Off Failed" : "Credit Memo Failed",
+        message: getErrMessage(
+          err,
+          mode === "write_off" ? "Failed to write off invoice." : "Failed to issue credit memo."
+        ),
         variant: "danger",
       });
     } finally {
@@ -619,6 +638,10 @@ export default function InvoicingModal({
   };
 
   const handleUnmatch = async (inv: Invoice) => {
+    if ((inv.payments?.length ?? 0) > 1) {
+      setUnmatchMultiInvoice(inv);
+      return;
+    }
     const linked = inv.bankTransaction;
     const targetDesc = linked
       ? `"${linked.description}" (${formatCurrency(linked.amount)} on ${formatDate(linked.date)})`
@@ -1301,6 +1324,159 @@ export default function InvoicingModal({
           setPreviewInvoice(inv);
         }}
       />
+
+      {/* Credit Memo / Bad Debt Write-Off Modal */}
+      <Modal
+        isOpen={Boolean(adjustmentModal)}
+        onClose={() => {
+          if (!isMatching) setAdjustmentModal(null);
+        }}
+        title={
+          adjustmentModal?.mode === "write_off"
+            ? `Write Off Bad Debt — ${adjustmentModal.invoice.invoiceNumber}`
+            : `Issue Credit Memo — ${adjustmentModal?.invoice.invoiceNumber || ""}`
+        }
+        maxWidth="md"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" onClick={() => setAdjustmentModal(null)} disabled={isMatching}>
+              Cancel
+            </Button>
+            <Button
+              variant={adjustmentModal?.mode === "write_off" ? "danger" : "primary"}
+              isLoading={isMatching}
+              onClick={() => void handleSubmitAdjustment()}
+            >
+              {adjustmentModal?.mode === "write_off" ? "Write Off Bad Debt" : "Issue Credit Memo"}
+            </Button>
+          </div>
+        }
+      >
+        {adjustmentModal && (
+          <div className="space-y-3 text-xs text-zinc-300">
+            <p>
+              {adjustmentModal.mode === "write_off"
+                ? `Write off up to ${formatCurrency(adjustmentModal.invoice.balanceDue ?? adjustmentModal.invoice.totalAmount)} from A/R to Allowance for Doubtful Accounts (1150).`
+                : `Apply a partial or full credit memo (DR 4090 Returns & Allowances / CR 1100 A/R) for ${adjustmentModal.invoice.clientName}.`}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Amount ($)"
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={adjAmount}
+                onChange={(e) => setAdjAmount(e.target.value)}
+              />
+              <Input
+                label={adjustmentModal.mode === "write_off" ? "Write-Off Date" : "Credit Date"}
+                type="date"
+                value={adjDate}
+                onChange={(e) => setAdjDate(e.target.value)}
+              />
+            </div>
+            <Input
+              label="Reason"
+              type="text"
+              value={adjReason}
+              onChange={(e) => setAdjReason(e.target.value)}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* Multi-Payment Unmatch Modal */}
+      <Modal
+        isOpen={Boolean(unmatchMultiInvoice)}
+        onClose={() => {
+          if (!isMatching) setUnmatchMultiInvoice(null);
+        }}
+        title={`Unmatch Payments — ${unmatchMultiInvoice?.invoiceNumber || ""}`}
+        maxWidth="lg"
+        footer={
+          <div className="flex items-center justify-between gap-2 w-full">
+            <Button
+              variant="danger"
+              size="sm"
+              isLoading={isMatching}
+              onClick={async () => {
+                if (!unmatchMultiInvoice) return;
+                setIsMatching(true);
+                try {
+                  await unmatchInvoicePayment(unmatchMultiInvoice.id, { unmatchAll: true });
+                  setUnmatchMultiInvoice(null);
+                  await loadInvoices();
+                  if (onInvoicesUpdated) onInvoicesUpdated();
+                } catch (err: unknown) {
+                  await alert({
+                    title: "Error",
+                    message: getErrMessage(err, "Failed to unmatch all payments."),
+                    variant: "danger",
+                  });
+                } finally {
+                  setIsMatching(false);
+                }
+              }}
+            >
+              Unmatch All
+            </Button>
+            <Button variant="ghost" onClick={() => setUnmatchMultiInvoice(null)} disabled={isMatching}>
+              Close
+            </Button>
+          </div>
+        }
+      >
+        {unmatchMultiInvoice && (
+          <div className="space-y-2 text-xs">
+            {(unmatchMultiInvoice.payments || []).map((pmt) => (
+              <div
+                key={pmt.id}
+                className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-white/[0.03] border border-white/10"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono text-zinc-300">{formatDate(pmt.paidDate)}</span>
+                  <Badge variant="neutral" size="sm">
+                    {pmt.paymentMethod}
+                  </Badge>
+                  <span className="font-mono font-semibold text-white">
+                    {formatCurrency(pmt.grossAmount)}
+                  </span>
+                </div>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  isLoading={isMatching}
+                  onClick={async () => {
+                    setIsMatching(true);
+                    try {
+                      const res = await unmatchInvoicePayment(unmatchMultiInvoice.id, {
+                        paymentId: pmt.id,
+                      });
+                      await loadInvoices();
+                      if (onInvoicesUpdated) onInvoicesUpdated();
+                      if ((res.invoice?.payments?.length ?? 0) === 0) {
+                        setUnmatchMultiInvoice(null);
+                      } else {
+                        setUnmatchMultiInvoice(res.invoice);
+                      }
+                    } catch (err: unknown) {
+                      await alert({
+                        title: "Error",
+                        message: getErrMessage(err, "Failed to unmatch payment."),
+                        variant: "danger",
+                      });
+                    } finally {
+                      setIsMatching(false);
+                    }
+                  }}
+                >
+                  Unmatch
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
     </>
   );
 }

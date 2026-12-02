@@ -221,6 +221,8 @@ export interface BankTransactionSplit {
   lineOrder: number;
   description: string;
   amount: number;
+  isPersonal?: boolean;
+  notes?: string;
   chartAccountId?: number | null;
   chartAccount?: ChartAccount;
 }
