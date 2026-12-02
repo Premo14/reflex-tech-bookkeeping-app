@@ -22,6 +22,7 @@ import type {
   CreateTransactionInput,
   CsvMappingProfile,
   Customer,
+  CustomerIncomeReport,
   CustomerRetainer,
   DatabaseSnapshot,
   DatabaseSnapshotsResponse,
@@ -570,10 +571,12 @@ export function getProfitLoss(
 export async function getBalanceSheet(params?: {
   asOfDate?: string;
   basis?: "ACCRUAL" | "CASH";
+  compareAsOf?: string;
 }): Promise<BalanceSheetReport> {
   const query = new URLSearchParams();
   if (params?.asOfDate) query.append("asOfDate", params.asOfDate);
   if (params?.basis) query.append("basis", params.basis);
+  if (params?.compareAsOf) query.append("compareAsOf", params.compareAsOf);
   const path = query.toString() ? `/reports/balance-sheet?${query.toString()}` : "/reports/balance-sheet";
   const data = await getJSON<{ report: BalanceSheetReport }>(path);
   return data.report;
@@ -727,14 +730,35 @@ export async function getCashFlowReport(params?: {
   startDate?: string;
   endDate?: string;
   basis?: "ACCRUAL" | "CASH";
+  compareStartDate?: string;
+  compareEndDate?: string;
 }): Promise<CashFlowReport> {
   const query = new URLSearchParams();
   if (params?.startDate) query.append("startDate", params.startDate);
   if (params?.endDate) query.append("endDate", params.endDate);
   if (params?.basis) query.append("basis", params.basis);
+  if (params?.compareStartDate) query.append("compareStartDate", params.compareStartDate);
+  if (params?.compareEndDate) query.append("compareEndDate", params.compareEndDate);
 
   const path = query.toString() ? `/reports/cash-flow?${query.toString()}` : "/reports/cash-flow";
   const data = await getJSON<{ report: CashFlowReport }>(path);
+  return data.report;
+}
+
+export async function getCustomerIncomeReport(params?: {
+  startDate?: string;
+  endDate?: string;
+  basis?: "ACCRUAL" | "CASH";
+}): Promise<CustomerIncomeReport> {
+  const query = new URLSearchParams();
+  if (params?.startDate) query.append("startDate", params.startDate);
+  if (params?.endDate) query.append("endDate", params.endDate);
+  if (params?.basis) query.append("basis", params.basis);
+
+  const path = query.toString()
+    ? `/reports/customer-income?${query.toString()}`
+    : "/reports/customer-income";
+  const data = await getJSON<{ report: CustomerIncomeReport }>(path);
   return data.report;
 }
 

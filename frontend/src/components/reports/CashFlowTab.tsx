@@ -194,6 +194,77 @@ export function CashFlowTab({
         )}
       </div>
 
+      {report.comparison && (
+        <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/10 p-3.5 overflow-x-auto">
+          <div className="flex items-center justify-between mb-2 text-xs text-cyan-200 font-semibold">
+            <span>Prior-Period Cash Flow Comparison</span>
+            <span className="font-mono text-[11px] text-zinc-300">
+              {report.comparison.startDate || "Start"} → {report.comparison.endDate || "End"}
+            </span>
+          </div>
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-[10px] uppercase tracking-wider text-zinc-400 border-b border-white/10">
+                <th className="py-1.5 text-left">Metric</th>
+                <th className="py-1.5 text-right">Current</th>
+                <th className="py-1.5 text-right">Prior Period</th>
+                <th className="py-1.5 text-right">$ Change</th>
+                <th className="py-1.5 text-right">% Change</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.06] font-mono tabular-nums">
+              {[
+                {
+                  label: "Operating Cash Flow",
+                  curr: indirect?.operatingCashFlow ?? report.operatingCashFlow ?? 0,
+                  prior: report.comparison.operatingCashFlow,
+                },
+                {
+                  label: "Investing Cash Flow",
+                  curr: indirect?.investingCashFlow ?? report.investingCashFlow ?? 0,
+                  prior: report.comparison.investingCashFlow,
+                },
+                {
+                  label: "Financing Cash Flow",
+                  curr: indirect?.financingCashFlow ?? report.financingCashFlow ?? 0,
+                  prior: report.comparison.financingCashFlow,
+                },
+                {
+                  label: "Net Cash Change",
+                  curr: indirect?.netChangeInCash ?? report.netCashFlow,
+                  prior: report.comparison.netCashChange,
+                },
+                {
+                  label: "Ending Cash",
+                  curr: indirect?.endingCash ?? report.endingCash ?? 0,
+                  prior: report.comparison.endingCash,
+                },
+              ].map((row) => {
+                const diff = row.curr - row.prior;
+                const pctStr =
+                  Math.abs(row.prior) < 0.005
+                    ? Math.abs(row.curr) < 0.005
+                      ? "0.0%"
+                      : "N/A"
+                    : `${diff >= 0 ? "+" : ""}${((diff / Math.abs(row.prior)) * 100).toFixed(1)}%`;
+                return (
+                  <tr key={row.label}>
+                    <td className="py-1.5 font-sans text-zinc-200">{row.label}</td>
+                    <td className="py-1.5 text-right text-white">{formatCurrency(row.curr)}</td>
+                    <td className="py-1.5 text-right text-zinc-400">{formatCurrency(row.prior)}</td>
+                    <td className={`py-1.5 text-right ${diff >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+                      {diff >= 0 ? "+" : ""}
+                      {formatCurrency(diff)}
+                    </td>
+                    <td className="py-1.5 text-right text-zinc-400">{pctStr}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {/* Actionable Cash Warnings */}
       {indirect && !indirect.isReconciled && (
         <ReportWarningBanner

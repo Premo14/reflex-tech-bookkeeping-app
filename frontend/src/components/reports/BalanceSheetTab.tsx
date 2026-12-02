@@ -47,6 +47,29 @@ export function BalanceSheetTab({
   const openingBalEquity = (report.equity || []).find(
     (e) => e.accountCode === "3090" && Math.abs(e.balance) > 0.009
   );
+  const comp = report.comparison;
+  const formatDeltaPct = (curr: number, prior: number): string => {
+    if (Math.abs(prior) < 0.005) {
+      return Math.abs(curr) < 0.005 ? "0.0%" : "N/A";
+    }
+    const pct = ((curr - prior) / Math.abs(prior)) * 100;
+    return `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+  };
+  const renderDeltaCells = (curr: number, prior: number | undefined) => {
+    if (!comp) return null;
+    const p = prior ?? 0;
+    const diff = curr - p;
+    return (
+      <span className="flex items-center gap-3 text-[11px] font-mono tabular-nums shrink-0">
+        <span className="text-zinc-400 w-24 text-right">{formatCurrency(p)}</span>
+        <span className={`w-24 text-right ${diff >= 0 ? "text-emerald-300" : "text-rose-300"}`}>
+          {diff >= 0 ? "+" : ""}
+          {formatCurrency(diff)}
+        </span>
+        <span className="text-zinc-400 w-16 text-right">{formatDeltaPct(curr, p)}</span>
+      </span>
+    );
+  };
 
   return (
     <div className={`space-y-4 transition-opacity duration-200 ${isLoading ? "opacity-50 pointer-events-none" : ""}`}>
@@ -199,11 +222,31 @@ export function BalanceSheetTab({
       )}
 
       {/* Assets vs Liabilities & Equity Grid */}
+      {comp && (
+        <div className="px-3.5 py-2 rounded-xl border border-sky-500/25 bg-sky-500/10 text-xs flex flex-wrap items-center justify-between gap-2 text-sky-200">
+          <span>
+            Comparing Current ({formatDateMMDDYYYY(report.asOfDate)}) vs Prior (
+            {formatDateMMDDYYYY(comp.asOfDate)})
+          </span>
+          <span className="font-mono text-[11px] text-zinc-300">
+            Columns: Current | Prior Period | $ Change | % Change
+          </span>
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="border border-white/10 rounded-xl bg-[#0a0c10] overflow-hidden">
           <div className="px-4 py-2.5 bg-zinc-900/90 border-b border-white/10 flex items-center justify-between">
             <span className="font-semibold text-sm text-emerald-300">Assets</span>
-            <span className="text-[11px] text-zinc-500">Click row to inspect GL</span>
+            {comp ? (
+              <span className="flex items-center gap-3 text-[10px] font-mono uppercase text-zinc-400">
+                <span className="w-24 text-right">Current</span>
+                <span className="w-24 text-right">Prior Period</span>
+                <span className="w-24 text-right">$ Change</span>
+                <span className="w-16 text-right">% Change</span>
+              </span>
+            ) : (
+              <span className="text-[11px] text-zinc-500">Click row to inspect GL</span>
+            )}
           </div>
           <div className="divide-y divide-white/[0.06]">
             {(report.assets || []).map((a) => (
@@ -211,7 +254,7 @@ export function BalanceSheetTab({
                 type="button"
                 key={a.accountId || a.accountCode}
                 onClick={() => onInspectAccount?.(a.accountCode, a.accountId)}
-                className={`w-full text-left px-4 py-2.5 flex items-center justify-between text-xs ${
+                className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-2 text-xs ${
                   onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer transition-colors" : ""
                 }`}
               >
@@ -222,22 +265,38 @@ export function BalanceSheetTab({
                     <Badge variant="danger" size="sm">Negative</Badge>
                   )}
                 </span>
-                <span className={`font-mono tabular-nums font-medium shrink-0 ${a.balance < 0 ? "text-rose-300" : "text-white"}`}>
-                  {formatCurrency(a.balance)}
+                <span className="flex items-center gap-3 shrink-0">
+                  <span className={`font-mono tabular-nums font-medium ${comp ? "w-24 text-right" : ""} ${a.balance < 0 ? "text-rose-300" : "text-white"}`}>
+                    {formatCurrency(a.balance)}
+                  </span>
+                  {renderDeltaCells(a.balance, comp?.accountsByCode?.[a.accountCode])}
                 </span>
               </button>
             ))}
-            <div className="px-4 py-2.5 bg-zinc-950/80 flex items-center justify-between text-xs font-bold text-emerald-300 border-t border-white/10">
+            <div className="px-4 py-2.5 bg-zinc-950/80 flex items-center justify-between gap-2 text-xs font-bold text-emerald-300 border-t border-white/10">
               <span>Total Assets</span>
-              <span className="font-mono tabular-nums">{formatCurrency(report.totalAssets)}</span>
+              <span className="flex items-center gap-3 shrink-0">
+                <span className={`font-mono tabular-nums ${comp ? "w-24 text-right" : ""}`}>
+                  {formatCurrency(report.totalAssets)}
+                </span>
+                {renderDeltaCells(report.totalAssets, comp?.totalAssets)}
+              </span>
             </div>
           </div>
         </div>
 
         <div className="space-y-4">
           <div className="border border-white/10 rounded-xl bg-[#0a0c10] overflow-hidden">
-            <div className="px-4 py-2.5 bg-zinc-900/90 border-b border-white/10 font-semibold text-sm text-amber-300">
-              Liabilities
+            <div className="px-4 py-2.5 bg-zinc-900/90 border-b border-white/10 flex items-center justify-between font-semibold text-sm text-amber-300">
+              <span>Liabilities</span>
+              {comp && (
+                <span className="flex items-center gap-3 text-[10px] font-mono uppercase text-zinc-400 font-normal">
+                  <span className="w-24 text-right">Current</span>
+                  <span className="w-24 text-right">Prior Period</span>
+                  <span className="w-24 text-right">$ Change</span>
+                  <span className="w-16 text-right">% Change</span>
+                </span>
+              )}
             </div>
             <div className="divide-y divide-white/[0.06]">
               {(report.liabilities || []).map((l) => (
@@ -245,27 +304,45 @@ export function BalanceSheetTab({
                   type="button"
                   key={l.accountId || l.accountCode}
                   onClick={() => onInspectAccount?.(l.accountCode, l.accountId)}
-                  className={`w-full text-left px-4 py-2.5 flex items-center justify-between text-xs ${
+                  className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-2 text-xs ${
                     onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer transition-colors" : ""
                   }`}
                 >
-                  <span className="text-zinc-200">
+                  <span className="text-zinc-200 truncate">
                     <span className="font-mono text-zinc-400 mr-2">{l.accountCode}</span>
                     {l.accountName}
                   </span>
-                  <span className="font-mono tabular-nums text-white">{formatCurrency(l.balance)}</span>
+                  <span className="flex items-center gap-3 shrink-0">
+                    <span className={`font-mono tabular-nums text-white ${comp ? "w-24 text-right" : ""}`}>
+                      {formatCurrency(l.balance)}
+                    </span>
+                    {renderDeltaCells(l.balance, comp?.accountsByCode?.[l.accountCode])}
+                  </span>
                 </button>
               ))}
-              <div className="px-4 py-2.5 bg-zinc-950/80 flex items-center justify-between text-xs font-bold text-amber-300 border-t border-white/10">
+              <div className="px-4 py-2.5 bg-zinc-950/80 flex items-center justify-between gap-2 text-xs font-bold text-amber-300 border-t border-white/10">
                 <span>Total Liabilities</span>
-                <span className="font-mono tabular-nums">{formatCurrency(report.totalLiabilities)}</span>
+                <span className="flex items-center gap-3 shrink-0">
+                  <span className={`font-mono tabular-nums ${comp ? "w-24 text-right" : ""}`}>
+                    {formatCurrency(report.totalLiabilities)}
+                  </span>
+                  {renderDeltaCells(report.totalLiabilities, comp?.totalLiabilities)}
+                </span>
               </div>
             </div>
           </div>
 
           <div className="border border-white/10 rounded-xl bg-[#0a0c10] overflow-hidden">
-            <div className="px-4 py-2.5 bg-zinc-900/90 border-b border-white/10 font-semibold text-sm text-sky-300">
-              Equity
+            <div className="px-4 py-2.5 bg-zinc-900/90 border-b border-white/10 flex items-center justify-between font-semibold text-sm text-sky-300">
+              <span>Equity</span>
+              {comp && (
+                <span className="flex items-center gap-3 text-[10px] font-mono uppercase text-zinc-400 font-normal">
+                  <span className="w-24 text-right">Current</span>
+                  <span className="w-24 text-right">Prior Period</span>
+                  <span className="w-24 text-right">$ Change</span>
+                  <span className="w-16 text-right">% Change</span>
+                </span>
+              )}
             </div>
             <div className="divide-y divide-white/[0.06]">
               {(report.equity || []).map((eq) => (
@@ -273,27 +350,45 @@ export function BalanceSheetTab({
                   type="button"
                   key={eq.accountId || eq.accountCode}
                   onClick={() => onInspectAccount?.(eq.accountCode, eq.accountId)}
-                  className={`w-full text-left px-4 py-2.5 flex items-center justify-between text-xs ${
+                  className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-2 text-xs ${
                     onInspectAccount ? "hover:bg-white/[0.04] cursor-pointer transition-colors" : ""
                   }`}
                 >
-                  <span className="text-zinc-200 flex items-center gap-2">
-                    <span className="font-mono text-zinc-400">{eq.accountCode}</span>
-                    <span>{eq.accountName}</span>
+                  <span className="text-zinc-200 flex items-center gap-2 min-w-0">
+                    <span className="font-mono text-zinc-400 shrink-0">{eq.accountCode}</span>
+                    <span className="truncate">{eq.accountName}</span>
                     {eq.accountCode === "3090" && Math.abs(eq.balance) > 0.009 && (
                       <Badge variant="warning" size="sm">Needs Reclass</Badge>
                     )}
                   </span>
-                  <span className="font-mono tabular-nums text-white">{formatCurrency(eq.balance)}</span>
+                  <span className="flex items-center gap-3 shrink-0">
+                    <span className={`font-mono tabular-nums text-white ${comp ? "w-24 text-right" : ""}`}>
+                      {formatCurrency(eq.balance)}
+                    </span>
+                    {renderDeltaCells(eq.balance, comp?.accountsByCode?.[eq.accountCode])}
+                  </span>
                 </button>
               ))}
-              <div className="px-4 py-2.5 flex items-center justify-between text-xs">
+              <div className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
                 <span className="text-zinc-300 italic">Current Period Net Income</span>
-                <span className="font-mono tabular-nums text-white">{formatCurrency(report.netIncome)}</span>
+                <span className="flex items-center gap-3 shrink-0">
+                  <span className={`font-mono tabular-nums text-white ${comp ? "w-24 text-right" : ""}`}>
+                    {formatCurrency(report.netIncome)}
+                  </span>
+                  {renderDeltaCells(report.netIncome, comp?.netIncome)}
+                </span>
               </div>
-              <div className="px-4 py-2.5 bg-zinc-950/80 flex items-center justify-between text-xs font-bold text-sky-300 border-t border-white/10">
+              <div className="px-4 py-2.5 bg-zinc-950/80 flex items-center justify-between gap-2 text-xs font-bold text-sky-300 border-t border-white/10">
                 <span>Total Liabilities + Equity</span>
-                <span className="font-mono tabular-nums">{formatCurrency(report.liabilitiesPlusEquity)}</span>
+                <span className="flex items-center gap-3 shrink-0">
+                  <span className={`font-mono tabular-nums ${comp ? "w-24 text-right" : ""}`}>
+                    {formatCurrency(report.liabilitiesPlusEquity)}
+                  </span>
+                  {renderDeltaCells(
+                    report.liabilitiesPlusEquity,
+                    comp ? comp.totalLiabilities + comp.totalEquity : undefined
+                  )}
+                </span>
               </div>
             </div>
           </div>

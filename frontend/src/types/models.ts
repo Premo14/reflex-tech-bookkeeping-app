@@ -942,6 +942,15 @@ export interface CashFlowReport {
   savingsRatePercent: number;
   periods: CashFlowPeriod[];
   indirectCashFlow?: IndirectCashFlowStatement;
+  comparison?: {
+    startDate: string;
+    endDate: string;
+    operatingCashFlow: number;
+    investingCashFlow: number;
+    financingCashFlow: number;
+    netCashChange: number;
+    endingCash: number;
+  };
 }
 
 export interface TieOutCheck {
@@ -1095,6 +1104,34 @@ export interface TrialBalanceReport {
   totalCredit: number;
   isBalanced: boolean;
   varianceCents: number;
+  comparison?: {
+    asOfDate: string;
+    totalAssets: number;
+    totalLiabilities: number;
+    totalEquity: number;
+    netIncome: number;
+    accountsByCode: Record<string, number>;
+  };
+}
+
+export interface CustomerIncomeItem {
+  customerId?: number;
+  customerName: string;
+  invoiceCount: number;
+  grossInvoiced: number;
+  creditMemos: number;
+  netIncome: number;
+  percentOfTotal: number;
+  openBalance: number;
+}
+
+export interface CustomerIncomeReport {
+  startDate: string;
+  endDate: string;
+  basis: string;
+  totalRevenue: number;
+  customerCount: number;
+  customers: CustomerIncomeItem[];
 }
 
 export interface BalanceSheetLine {
@@ -1119,6 +1156,34 @@ export interface BalanceSheetReport {
   liabilitiesPlusEquity: number;
   isBalanced: boolean;
   varianceCents: number;
+  comparison?: {
+    asOfDate: string;
+    totalAssets: number;
+    totalLiabilities: number;
+    totalEquity: number;
+    netIncome: number;
+    accountsByCode: Record<string, number>;
+  };
+}
+
+export interface CustomerIncomeItem {
+  customerId?: number;
+  customerName: string;
+  invoiceCount: number;
+  grossInvoiced: number;
+  creditMemos: number;
+  netIncome: number;
+  percentOfTotal: number;
+  openBalance: number;
+}
+
+export interface CustomerIncomeReport {
+  startDate: string;
+  endDate: string;
+  basis: string;
+  totalRevenue: number;
+  customerCount: number;
+  customers: CustomerIncomeItem[];
 }
 
 export interface APAgingExpenseItem {

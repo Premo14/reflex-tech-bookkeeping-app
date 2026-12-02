@@ -162,6 +162,12 @@ export function ReportPrintDocument({
           subtitle: "Taxable vs. exempt revenue & sales tax collected by jurisdiction",
           period: `Reporting Period: ${periodLabel}`,
         };
+      case "customer_income":
+        return {
+          title: "Income by Customer Summary",
+          subtitle: "Customer-attributed revenue, credit memos & open A/R balances",
+          period: `Reporting Period: ${periodLabel}`,
+        };
     }
   };
 

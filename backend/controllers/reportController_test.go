@@ -1689,3 +1689,153 @@ func TestTaxSummaryVoidExclusionAndScheduleLContraSigns(t *testing.T) {
 	require.Equal(t, bsRep["totalEquity"], schedL["totalEquity"])
 	require.Equal(t, true, schedL["isBalanced"])
 }
+
+func TestCustomerIncomeReport_CashVsAccrual(t *testing.T) {
+	database := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	db.InitSchemaAndSeed(database)
+
+	var revAcc models.ChartAccount
+	require.NoError(t, database.Where("code = ?", "4010").First(&revAcc).Error)
+	var chkAcc models.ChartAccount
+	require.NoError(t, database.Where("code = ?", "1010").First(&chkAcc).Error)
+
+	cust := models.Customer{Name: "Acme Holdings LLC", Active: true}
+	require.NoError(t, database.Create(&cust).Error)
+
+	invDate := time.Date(2026, 5, 10, 0, 0, 0, 0, time.UTC)
+	dueDate := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
+	payDate := time.Date(2026, 7, 2, 0, 0, 0, 0, time.UTC)
+
+	// Invoice: $1,000 subtotal + $80 tax = $1,080 total, $100 credit memo, $540 partial cash payment in July
+	inv := models.Invoice{
+		InvoiceNumber:    "INV-CI-1",
+		CustomerID:       &cust.ID,
+		ClientName:       cust.Name,
+		IssueDate:        invDate,
+		DueDate:          dueDate,
+		Subtotal:         models.NewMoney(1000.00),
+		TaxAmount:        models.NewMoney(80.00),
+		CreditMemoAmount: models.NewMoney(100.00),
+		TotalAmount:      models.NewMoney(1080.00),
+		AmountPaid:       models.NewMoney(540.00),
+		BalanceDue:       models.NewMoney(440.00),
+		Status:           "PARTIALLY_PAID",
+		CategoryAccountID: &revAcc.ID,
+	}
+	require.NoError(t, database.Create(&inv).Error)
+	require.NoError(t, database.Create(&models.InvoicePayment{
+		InvoiceID:        inv.ID,
+		GrossAmount:      models.NewMoney(540.00),
+		NetDepositAmount: models.NewMoney(540.00),
+		PaidDate:         payDate,
+	}).Error)
+
+	// Direct unlinked revenue deposit in May ($250)
+	require.NoError(t, database.Create(&models.BankTransaction{
+		Date:              invDate,
+		Description:       "Direct Royalty Deposit",
+		RawDescription:    "Direct Royalty Deposit",
+		Amount:            models.NewMoney(250.00),
+		TransactionType:   "DEP",
+		FITID:             "FIT-CI-DIRECT-1",
+		ChartAccountID:    &chkAcc.ID,
+		CategoryAccountID: &revAcc.ID,
+		AllocationStatus:  "BALANCED",
+		ReviewStatus:      "APPROVED",
+	}).Error)
+
+	app := fiber.New()
+	app.Get("/api/reports/customer-income", GetCustomerIncomeReport)
+
+	// Accrual basis in May: Acme = $1,000 gross - $100 CM = $900; Direct Deposit = $250; Total = $1,150
+	status, accResp := doSubledgerJSONReq(t, app, http.MethodGet, "/api/reports/customer-income?startDate=2026-05-01&endDate=2026-05-31&basis=ACCRUAL", nil)
+	require.Equal(t, http.StatusOK, status)
+	accRep := accResp["report"].(map[string]interface{})
+	require.Equal(t, "ACCRUAL", accRep["basis"])
+	require.InDelta(t, 1150.0, accRep["totalRevenue"], 0.01)
+	custs := accRep["customers"].([]interface{})
+	require.Len(t, custs, 2)
+	top := custs[0].(map[string]interface{})
+	require.Equal(t, "Acme Holdings LLC", top["customerName"])
+	require.InDelta(t, 900.0, top["netIncome"], 0.01)
+	require.InDelta(t, 440.0, top["openBalance"], 0.01)
+
+	// Cash basis in July: half of invoice collected ($540 gross * (1000/1080) = $500 revenue excl tax)
+	status, cashResp := doSubledgerJSONReq(t, app, http.MethodGet, "/api/reports/customer-income?startDate=2026-07-01&endDate=2026-07-31&basis=CASH", nil)
+	require.Equal(t, http.StatusOK, status)
+	cashRep := cashResp["report"].(map[string]interface{})
+	require.Equal(t, "CASH", cashRep["basis"])
+	require.InDelta(t, 500.0, cashRep["totalRevenue"], 0.01)
+}
+
+func TestBalanceSheetAndCashFlow_ComparisonPeriod(t *testing.T) {
+	database := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	db.InitSchemaAndSeed(database)
+
+	var chkAcc, eqAcc, revAcc models.ChartAccount
+	require.NoError(t, database.Where("code = ?", "1010").First(&chkAcc).Error)
+	require.NoError(t, database.Where("code = ?", "3010").First(&eqAcc).Error)
+	require.NoError(t, database.Where("code = ?", "4010").First(&revAcc).Error)
+
+	priorDate := time.Date(2025, 6, 15, 0, 0, 0, 0, time.UTC)
+	currDate := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+	_ = eqAcc
+
+	require.NoError(t, database.Create(&models.BankTransaction{
+		Date:              priorDate,
+		Description:       "Prior Deposit",
+		RawDescription:    "Prior Deposit",
+		Amount:            models.NewMoney(1000),
+		TransactionType:   "DEP",
+		FITID:             "FIT-COMP-2025",
+		ChartAccountID:    &chkAcc.ID,
+		CategoryAccountID: &revAcc.ID,
+		AllocationStatus:  "BALANCED",
+		ReviewStatus:      "APPROVED",
+	}).Error)
+	require.NoError(t, database.Create(&models.BankTransaction{
+		Date:              currDate,
+		Description:       "Current Deposit",
+		RawDescription:    "Current Deposit",
+		Amount:            models.NewMoney(1500),
+		TransactionType:   "DEP",
+		FITID:             "FIT-COMP-2026",
+		ChartAccountID:    &chkAcc.ID,
+		CategoryAccountID: &revAcc.ID,
+		AllocationStatus:  "BALANCED",
+		ReviewStatus:      "APPROVED",
+	}).Error)
+
+	app := fiber.New()
+	app.Get("/api/reports/balance-sheet", GetBalanceSheet)
+	app.Get("/api/reports/cash-flow", GetCashFlowSummary)
+
+	// Without compareAsOf: comparison key is omitted
+	status, bsNoComp := doSubledgerJSONReq(t, app, http.MethodGet, "/api/reports/balance-sheet?asOfDate=2026-12-31&basis=ACCRUAL", nil)
+	require.Equal(t, http.StatusOK, status)
+	bsNoCompRep := bsNoComp["report"].(map[string]interface{})
+	_, hasComp := bsNoCompRep["comparison"]
+	require.False(t, hasComp)
+
+	// With compareAsOf=2025-12-31
+	status, bsCompResp := doSubledgerJSONReq(t, app, http.MethodGet, "/api/reports/balance-sheet?asOfDate=2026-12-31&compareAsOf=2025-12-31&basis=ACCRUAL", nil)
+	require.Equal(t, http.StatusOK, status)
+	bsCompRep := bsCompResp["report"].(map[string]interface{})
+	require.InDelta(t, 2500.0, bsCompRep["totalAssets"], 0.01)
+	compObj := bsCompRep["comparison"].(map[string]interface{})
+	require.Equal(t, "2025-12-31", compObj["asOfDate"])
+	require.InDelta(t, 1000.0, compObj["totalAssets"], 0.01)
+	byCode := compObj["accountsByCode"].(map[string]interface{})
+	require.InDelta(t, 1000.0, byCode["1010"], 0.01)
+
+	// Cash Flow comparison
+	status, cfResp := doSubledgerJSONReq(t, app, http.MethodGet, "/api/reports/cash-flow?startDate=2026-01-01&endDate=2026-12-31&compareStartDate=2025-01-01&compareEndDate=2025-12-31&basis=ACCRUAL", nil)
+	require.Equal(t, http.StatusOK, status)
+	cfRep := cfResp["report"].(map[string]interface{})
+	cfComp := cfRep["comparison"].(map[string]interface{})
+	require.Equal(t, "2025-01-01", cfComp["startDate"])
+	require.Equal(t, "2025-12-31", cfComp["endDate"])
+	require.InDelta(t, 1000.0, cfComp["endingCash"], 0.01)
+}

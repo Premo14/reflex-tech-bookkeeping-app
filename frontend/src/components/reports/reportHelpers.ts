@@ -54,7 +54,8 @@ export function getReportBasisMeta(
     case "trial_balance":
     case "general_ledger":
     case "cash_flow":
-    case "sales_tax": {
+    case "sales_tax":
+    case "customer_income": {
       const label = isCash ? "Cash Basis" : "Accrual Basis";
       return {
         effectiveBasis: workspaceBasis,

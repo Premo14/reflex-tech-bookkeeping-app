@@ -12,6 +12,7 @@ import {
   getARAgingReport,
   getBalanceSheet,
   getCashFlowReport,
+  getCustomerIncomeReport,
   getEntityTaxSummary,
   getGeneralLedgerReport,
   getProfitLoss,
@@ -31,6 +32,7 @@ import type {
   ARAgingReport,
   BalanceSheetReport,
   CashFlowReport,
+  CustomerIncomeReport,
   DrilldownLineItem,
   DrilldownResponse,
   EntityTaxSummaryReport,
@@ -53,6 +55,7 @@ import { APAgingTab } from "./reports/APAgingTab";
 import { ARAgingTab } from "./reports/ARAgingTab";
 import { BalanceSheetTab } from "./reports/BalanceSheetTab";
 import { CashFlowTab } from "./reports/CashFlowTab";
+import { CustomerIncomeTab } from "./reports/CustomerIncomeTab";
 import { GeneralLedgerTab } from "./reports/GeneralLedgerTab";
 import { ProfitLossTab } from "./reports/ProfitLossTab";
 import { ReportPrintDocument } from "./reports/ReportPrintDocument";
@@ -82,6 +85,7 @@ export type ReportTab =
   | "balance_sheet"
   | "cash_flow"
   | "vendor_spend"
+  | "customer_income"
   | "ar_aging"
   | "ap_aging"
   | "schedule_c"
@@ -123,6 +127,7 @@ const REPORT_TABS: Array<{ id: ReportTab; label: string }> = [
   { id: "balance_sheet", label: "Balance Sheet" },
   { id: "cash_flow", label: "Cash Flow" },
   { id: "vendor_spend", label: "Vendor Spend" },
+  { id: "customer_income", label: "Income by Customer" },
   { id: "ar_aging", label: "A/R Aging" },
   { id: "ap_aging", label: "A/P Aging" },
   { id: "schedule_c", label: "Schedule C" },
@@ -136,6 +141,7 @@ const RANGE_TABS = new Set<ReportTab>([
   "pl",
   "cash_flow",
   "vendor_spend",
+  "customer_income",
   "sales_tax",
   "trial_balance",
   "general_ledger",
@@ -198,12 +204,18 @@ export default function ReportsModal({
   const [compareEnabled, setCompareEnabled] = useState<boolean>(false);
   const [compareStart, setCompareStart] = useState<string>("");
   const [compareEnd, setCompareEnd] = useState<string>("");
+  const [compareAsOf, setCompareAsOf] = useState<string>(() => {
+    const d = new Date();
+    d.setFullYear(d.getFullYear() - 1);
+    return toLocalISODate(d);
+  });
 
   // Loaded reports
   const [plReport, setPlReport] = useState<ProfitLossReport | null>(null);
   const [balanceSheetReport, setBalanceSheetReport] = useState<BalanceSheetReport | null>(null);
   const [cashFlowReport, setCashFlowReport] = useState<CashFlowReport | null>(null);
   const [vendorSpendReport, setVendorSpendReport] = useState<VendorSpendReport | null>(null);
+  const [customerIncomeReport, setCustomerIncomeReport] = useState<CustomerIncomeReport | null>(null);
   const [arAgingReport, setArAgingReport] = useState<ARAgingReport | null>(null);
   const [apAgingReport, setApAgingReport] = useState<APAgingReport | null>(null);
   const [scheduleCReport, setScheduleCReport] = useState<ScheduleCReport | null>(null);
@@ -326,18 +338,35 @@ export default function ReportsModal({
           break;
         }
         case "balance_sheet": {
-          const data = await getBalanceSheet({ asOfDate, basis });
+          const data = await getBalanceSheet({
+            asOfDate,
+            basis,
+            compareAsOf: compareEnabled ? compareAsOf : undefined,
+          });
           setBalanceSheetReport(data);
           break;
         }
         case "cash_flow": {
-          const data = await getCashFlowReport({ startDate, endDate, basis });
+          const data = await getCashFlowReport({
+            startDate,
+            endDate,
+            basis,
+            compareStartDate: compareEnabled ? compareStart : undefined,
+            compareEndDate: compareEnabled ? compareEnd : undefined,
+          });
           setCashFlowReport(data);
           break;
         }
         case "vendor_spend": {
           const data = await getVendorSpendReport({ startDate, endDate });
           setVendorSpendReport(data);
+          break;
+        }
+        case "customer_income": {
+          if (typeof getCustomerIncomeReport === "function") {
+            const data = await getCustomerIncomeReport({ startDate, endDate, basis });
+            setCustomerIncomeReport(data);
+          }
           break;
         }
         case "ar_aging": {
@@ -395,6 +424,7 @@ export default function ReportsModal({
     compareEnabled,
     compareStart,
     compareEnd,
+    compareAsOf,
     asOfDate,
     dsoWindow,
     taxYear,
@@ -976,7 +1006,7 @@ export default function ReportsModal({
                 />
               </div>
 
-              {activeTab === "pl" && (
+              {(activeTab === "pl" || activeTab === "cash_flow") && (
                 <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-zinc-300 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1002,7 +1032,7 @@ export default function ReportsModal({
           </div>
         )}
 
-        {RANGE_TABS.has(activeTab) && activeTab === "pl" && compareEnabled && (
+        {RANGE_TABS.has(activeTab) && (activeTab === "pl" || activeTab === "cash_flow") && compareEnabled && (
           <div className="pt-2 border-t border-white/10 flex flex-wrap items-end gap-3">
             <span className="text-[11px] text-zinc-400">Prior Comparison Period:</span>
             <div className="w-full min-[380px]:w-36">
@@ -1040,6 +1070,32 @@ export default function ReportsModal({
                   className="text-xs py-1 font-mono"
                 />
               </div>
+
+              {activeTab === "balance_sheet" && (
+                <>
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={compareEnabled}
+                      onChange={(e) => setCompareEnabled(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span>Compare Prior Date</span>
+                  </label>
+                  {compareEnabled && (
+                    <div className="w-full min-[380px]:w-36">
+                      <Input
+                        label="Compare As Of"
+                        type="date"
+                        aria-label="Compare As Of Date"
+                        value={compareAsOf}
+                        onChange={(e) => setCompareAsOf(e.target.value)}
+                        className="text-xs py-1 font-mono"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
 
               {activeTab === "ar_aging" && (
                 <div className="w-full min-[380px]:w-40">
@@ -1153,6 +1209,14 @@ export default function ReportsModal({
             onRefresh={loadActiveReport}
             onViewUncategorized={onViewUncategorized}
             onClose={onClose}
+          />
+        )}
+
+        {activeTab === "customer_income" && (
+          <CustomerIncomeTab
+            report={customerIncomeReport}
+            isLoading={isLoading}
+            basis={basis}
           />
         )}
 

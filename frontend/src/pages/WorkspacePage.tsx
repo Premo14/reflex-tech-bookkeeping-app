@@ -1458,6 +1458,13 @@ export default function WorkspacePage() {
                       setActiveNav("ledger");
                       setViewUncategorizedTrigger((v) => v + 1);
                     }}
+                    settings={settings}
+                    onOpenSettings={() => navigateToSection("settings")}
+                    onOpenUpload={() => setUploadOpen(true)}
+                    onSeedDemo={handleSeedDemo}
+                    onSettingsUpdated={() => {
+                      void refreshAllData();
+                    }}
                   />
 
                   <EventReviewQueueSection

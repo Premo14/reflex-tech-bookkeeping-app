@@ -226,6 +226,7 @@ func SetupRoutes(app *fiber.App) {
 	api.Get("/reports/tax-pack", controllers.ExportTaxPackZip)
 	api.Get("/reports/cash-flow", controllers.GetCashFlowSummary)
 	api.Get("/reports/vendor-spend", controllers.GetVendorSpendReport)
+	api.Get("/reports/customer-income", controllers.GetCustomerIncomeReport)
 	api.Get("/reports/ar-aging", controllers.GetARAgingReport)
 	api.Get("/reports/ap-aging", controllers.GetAPAgingReport)
 	api.Get("/reports/trial-balance", controllers.GetTrialBalance)

@@ -26,6 +26,7 @@ import { Badge } from "../ui/Badge";
 import { LoadingSpinner } from "../ui/LoadingSpinner";
 import { useLiveEvent } from "../../utils/useLiveSync";
 import { RealAccountPickerPopover, RealDatePresetPopover } from "./EventDateAndAccountFilters";
+import { OnboardingChecklistCard } from "./OnboardingChecklistCard";
 
 export type OverviewChartMode = "cashflow" | "net" | "categories" | "aging";
 
@@ -67,6 +68,11 @@ interface EventOverviewSectionProps {
   onOpenBills?: () => void;
   onOpenReportTab?: (tab: ReportTab) => void;
   onOpenLedgerUncategorized?: () => void;
+  settings?: Record<string, string>;
+  onOpenSettings?: () => void;
+  onOpenUpload?: () => void;
+  onSeedDemo?: () => Promise<void> | void;
+  onSettingsUpdated?: () => void;
 }
 
 export function EventOverviewSection({
@@ -89,6 +95,11 @@ export function EventOverviewSection({
   onOpenBills,
   onOpenReportTab,
   onOpenLedgerUncategorized,
+  settings,
+  onOpenSettings,
+  onOpenUpload,
+  onSeedDemo,
+  onSettingsUpdated,
 }: EventOverviewSectionProps) {
   const [summary, setSummary] = useState<LedgerSummary | null>(null);
   const [cashFlow, setCashFlow] = useState<CashFlowReport | null>(null);
@@ -348,8 +359,29 @@ export function EventOverviewSection({
     ((arAging?.totalOverdue ?? 0) > 0 || (apAging?.totalOverdue ?? 0) > 0 ? 1 : 0) +
     (missingW9Count > 0 ? 1 : 0);
 
+  const hasLedgerActivity = Boolean(
+    summary &&
+      (summary.expenseCount > 0 ||
+        Math.abs(summary.totalIncome) > 0 ||
+        Math.abs(summary.totalExpenses) > 0 ||
+        (cashFlow?.periods?.length ?? 0) > 0)
+  );
+  const showOnboarding =
+    Boolean(settings && Object.keys(settings).length > 0) &&
+    settings?.["OnboardingDismissed"] !== "true";
+
   return (
     <section aria-label="Financial Overview" className="space-y-4">
+      {showOnboarding && settings && (
+        <OnboardingChecklistCard
+          settings={settings}
+          hasLedgerActivity={hasLedgerActivity}
+          onOpenSettings={onOpenSettings}
+          onOpenUpload={onOpenUpload}
+          onSeedDemo={onSeedDemo}
+          onDismissed={onSettingsUpdated}
+        />
+      )}
       {/* Header + Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
         <div className="flex items-center gap-3 flex-wrap">

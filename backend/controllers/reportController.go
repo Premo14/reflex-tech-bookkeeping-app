@@ -1153,6 +1153,16 @@ type CashFlowPeriod struct {
 	OutflowCount     int64  `json:"outflowCount"`
 }
 
+type CashFlowComparison struct {
+	StartDate         string       `json:"startDate"`
+	EndDate           string       `json:"endDate"`
+	OperatingCashFlow models.Money `json:"operatingCashFlow"`
+	InvestingCashFlow models.Money `json:"investingCashFlow"`
+	FinancingCashFlow models.Money `json:"financingCashFlow"`
+	NetCashChange     models.Money `json:"netCashChange"`
+	EndingCash        models.Money `json:"endingCash"`
+}
+
 type CashFlowReportData struct {
 	StartDate          string                     `json:"startDate"`
 	EndDate            string                     `json:"endDate"`
@@ -1170,6 +1180,7 @@ type CashFlowReportData struct {
 	SavingsRatePercent float64                    `json:"savingsRatePercent"`
 	Periods            []CashFlowPeriod           `json:"periods"`
 	IndirectCashFlow   *IndirectCashFlowStatement `json:"indirectCashFlow,omitempty"`
+	Comparison         *CashFlowComparison        `json:"comparison,omitempty"`
 }
 
 type CashFlowRawTx struct {
@@ -1260,13 +1271,7 @@ func BuildCashFlowData(input CashFlowBuilderInput) CashFlowReportData {
 // Tracks liquid Cash & Cash Equivalent accounts (10xx: Checking 1010, Savings 1020, Cash on Hand 1030),
 // includes physical cash-tender expense outflows (1030), excludes LIABILITY source accounts (e.g. credit cards),
 // and excludes internal cash-to-cash transfers between 10xx accounts while preserving CapEx (1300) / Inventory (1200) cash purchases.
-func GetCashFlowSummary(c fiber.Ctx) error {
-	if db.DB == nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
-	}
-	startDate := c.Query("startDate")
-	endDate := c.Query("endDate")
-
+func computeCashFlowData(startDate, endDate, basis string) (CashFlowReportData, error) {
 	query := db.DB.Table("bank_transactions bt").
 		Select("bt.date, bt.amount").
 		Joins("LEFT JOIN chart_accounts bank_ca ON bank_ca.id = bt.chart_account_id").
@@ -1280,7 +1285,7 @@ func GetCashFlowSummary(c fiber.Ctx) error {
 
 	var txs []CashFlowRawTx
 	if err := query.Order("bt.date ASC").Scan(&txs).Error; err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch cash flow data"})
+		return CashFlowReportData{}, fmt.Errorf("failed to fetch cash flow data: %w", err)
 	}
 
 	// Include standalone physical cash-tender expenses (which reduce 1030 Cash on Hand without a bank debit row)
@@ -1388,10 +1393,53 @@ func GetCashFlowSummary(c fiber.Ctx) error {
 	report.FinancingCashFlow = models.Money{Cents: finCents}
 
 	utils.EnsureMissingJournalEntriesSynced(db.DB)
-	basis := resolveAccountingBasis(c)
 	report.Basis = basis
 	indirect := buildIndirectCashFlow(db.DB, startDate, endDate, basis)
 	report.IndirectCashFlow = &indirect
+
+	return report, nil
+}
+
+func GetCashFlowSummary(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	startDate := c.Query("startDate")
+	endDate := c.Query("endDate")
+	basis := resolveAccountingBasis(c)
+
+	report, err := computeCashFlowData(startDate, endDate, basis)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch cash flow data"})
+	}
+
+	compareStart := strings.TrimSpace(c.Query("compareStartDate"))
+	compareEnd := strings.TrimSpace(c.Query("compareEndDate"))
+	if compareStart != "" || compareEnd != "" {
+		if comp, cErr := computeCashFlowData(compareStart, compareEnd, basis); cErr == nil {
+			opFlow := comp.OperatingCashFlow
+			invFlow := comp.InvestingCashFlow
+			finFlow := comp.FinancingCashFlow
+			netChange := comp.NetCashFlow
+			endingCash := comp.EndingCash
+			if comp.IndirectCashFlow != nil {
+				opFlow = comp.IndirectCashFlow.OperatingCashFlow
+				invFlow = comp.IndirectCashFlow.InvestingCashFlow
+				finFlow = comp.IndirectCashFlow.FinancingCashFlow
+				netChange = comp.IndirectCashFlow.NetChangeInCash
+				endingCash = comp.IndirectCashFlow.EndingCash
+			}
+			report.Comparison = &CashFlowComparison{
+				StartDate:         compareStart,
+				EndDate:           compareEnd,
+				OperatingCashFlow: opFlow,
+				InvestingCashFlow: invFlow,
+				FinancingCashFlow: finFlow,
+				NetCashChange:     netChange,
+				EndingCash:        endingCash,
+			}
+		}
+	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status": "success",
@@ -2097,38 +2145,39 @@ type BalanceSheetLine struct {
 	Balance     models.Money `json:"balance"`
 }
 
-// BalanceSheetReportData holds the full Balance Sheet as of a given date.
-type BalanceSheetReportData struct {
-	AsOfDate              string             `json:"asOfDate"`
-	Basis                 string             `json:"basis"`
-	Assets                []BalanceSheetLine `json:"assets"`
-	TotalAssets           models.Money       `json:"totalAssets"`
-	Liabilities           []BalanceSheetLine `json:"liabilities"`
-	TotalLiabilities      models.Money       `json:"totalLiabilities"`
-	Equity                []BalanceSheetLine `json:"equity"`
-	NetIncome             models.Money       `json:"netIncome"`
-	TotalEquity           models.Money       `json:"totalEquity"`
-	LiabilitiesPlusEquity models.Money       `json:"liabilitiesPlusEquity"`
-	IsBalanced            bool               `json:"isBalanced"`
-	VarianceCents         int64              `json:"varianceCents"`
+// BalanceSheetComparison holds prior-period Balance Sheet totals and account balances.
+type BalanceSheetComparison struct {
+	AsOfDate         string                  `json:"asOfDate"`
+	TotalAssets      models.Money            `json:"totalAssets"`
+	TotalLiabilities models.Money            `json:"totalLiabilities"`
+	TotalEquity      models.Money            `json:"totalEquity"`
+	NetIncome        models.Money            `json:"netIncome"`
+	AccountsByCode   map[string]models.Money `json:"accountsByCode"`
 }
 
-// GetBalanceSheet computes Assets, Liabilities, Equity, and Current Net Income as of ?asOfDate=YYYY-MM-DD.
-func GetBalanceSheet(c fiber.Ctx) error {
-	if db.DB == nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
-	}
-	asOfStr := c.Query("asOfDate")
-	if asOfStr == "" {
-		asOfStr = time.Now().Format("2006-01-02")
-	}
-	basis := resolveAccountingBasis(c)
+// BalanceSheetReportData holds the full Balance Sheet as of a given date.
+type BalanceSheetReportData struct {
+	AsOfDate              string                  `json:"asOfDate"`
+	Basis                 string                  `json:"basis"`
+	Assets                []BalanceSheetLine      `json:"assets"`
+	TotalAssets           models.Money            `json:"totalAssets"`
+	Liabilities           []BalanceSheetLine      `json:"liabilities"`
+	TotalLiabilities      models.Money            `json:"totalLiabilities"`
+	Equity                []BalanceSheetLine      `json:"equity"`
+	NetIncome             models.Money            `json:"netIncome"`
+	TotalEquity           models.Money            `json:"totalEquity"`
+	LiabilitiesPlusEquity models.Money            `json:"liabilitiesPlusEquity"`
+	IsBalanced            bool                    `json:"isBalanced"`
+	VarianceCents         int64                   `json:"varianceCents"`
+	Comparison            *BalanceSheetComparison `json:"comparison,omitempty"`
+}
 
+func computeBalanceSheetData(asOfStr, basis string) (BalanceSheetReportData, error) {
 	utils.EnsureMissingJournalEntriesSynced(db.DB)
 
 	var accounts []models.ChartAccount
 	if err := db.DB.Order("code ASC").Find(&accounts).Error; err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch accounts"})
+		return BalanceSheetReportData{}, fmt.Errorf("failed to fetch accounts: %w", err)
 	}
 
 	debitSum := make(map[uint]int64)
@@ -2226,22 +2275,348 @@ func GetBalanceSheet(c fiber.Ctx) error {
 	liabPlusEqCents := totalLiabilitiesCents + totalEquityWithNetCents
 	variance := totalAssetsCents - liabPlusEqCents
 
+	return BalanceSheetReportData{
+		AsOfDate:              asOfStr,
+		Basis:                 basis,
+		Assets:                assets,
+		TotalAssets:           models.Money{Cents: totalAssetsCents},
+		Liabilities:           liabilities,
+		TotalLiabilities:      models.Money{Cents: totalLiabilitiesCents},
+		Equity:                equity,
+		NetIncome:             models.Money{Cents: netIncomeCents},
+		TotalEquity:           models.Money{Cents: totalEquityWithNetCents},
+		LiabilitiesPlusEquity: models.Money{Cents: liabPlusEqCents},
+		IsBalanced:            variance == 0,
+		VarianceCents:         variance,
+	}, nil
+}
+
+// GetBalanceSheet computes Assets, Liabilities, Equity, and Current Net Income as of ?asOfDate=YYYY-MM-DD.
+func GetBalanceSheet(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	asOfStr := c.Query("asOfDate")
+	if asOfStr == "" {
+		asOfStr = time.Now().Format("2006-01-02")
+	}
+	basis := resolveAccountingBasis(c)
+
+	report, err := computeBalanceSheetData(asOfStr, basis)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch accounts"})
+	}
+
+	if compareAsOf := strings.TrimSpace(c.Query("compareAsOf")); compareAsOf != "" {
+		if comp, cErr := computeBalanceSheetData(compareAsOf, basis); cErr == nil {
+			byCode := make(map[string]models.Money, len(comp.Assets)+len(comp.Liabilities)+len(comp.Equity))
+			for _, a := range comp.Assets {
+				byCode[a.AccountCode] = a.Balance
+			}
+			for _, l := range comp.Liabilities {
+				byCode[l.AccountCode] = l.Balance
+			}
+			for _, eq := range comp.Equity {
+				byCode[eq.AccountCode] = eq.Balance
+			}
+			report.Comparison = &BalanceSheetComparison{
+				AsOfDate:         compareAsOf,
+				TotalAssets:      comp.TotalAssets,
+				TotalLiabilities: comp.TotalLiabilities,
+				TotalEquity:      comp.TotalEquity,
+				NetIncome:        comp.NetIncome,
+				AccountsByCode:   byCode,
+			}
+		}
+	}
+
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
 		"status": "success",
-		"report": BalanceSheetReportData{
-			AsOfDate:              asOfStr,
-			Basis:                 basis,
-			Assets:                assets,
-			TotalAssets:           models.Money{Cents: totalAssetsCents},
-			Liabilities:           liabilities,
-			TotalLiabilities:      models.Money{Cents: totalLiabilitiesCents},
-			Equity:                equity,
-			NetIncome:             models.Money{Cents: netIncomeCents},
-			TotalEquity:           models.Money{Cents: totalEquityWithNetCents},
-			LiabilitiesPlusEquity: models.Money{Cents: liabPlusEqCents},
-			IsBalanced:            variance == 0,
-			VarianceCents:         variance,
-		},
+		"report": report,
+	})
+}
+
+// CustomerIncomeItem represents revenue attributed to a customer (or unassigned direct revenue deposits).
+type CustomerIncomeItem struct {
+	CustomerID     *uint        `json:"customerId,omitempty"`
+	CustomerName   string       `json:"customerName"`
+	InvoiceCount   int          `json:"invoiceCount"`
+	GrossInvoiced  models.Money `json:"grossInvoiced"`
+	CreditMemos    models.Money `json:"creditMemos"`
+	NetIncome      models.Money `json:"netIncome"`
+	PercentOfTotal float64      `json:"percentOfTotal"`
+	OpenBalance    models.Money `json:"openBalance"`
+}
+
+// CustomerIncomeReportData holds aggregated customer income metrics for a date range and accounting basis.
+type CustomerIncomeReportData struct {
+	StartDate     string               `json:"startDate"`
+	EndDate       string               `json:"endDate"`
+	Basis         string               `json:"basis"`
+	TotalRevenue  models.Money         `json:"totalRevenue"`
+	CustomerCount int                  `json:"customerCount"`
+	Customers     []CustomerIncomeItem `json:"customers"`
+}
+
+func buildCustomerIncomeForRange(startDate, endDate, basis string) (*CustomerIncomeReportData, error) {
+	if db.DB == nil {
+		return nil, fmt.Errorf("database not initialized")
+	}
+	normBasis := "ACCRUAL"
+	if strings.EqualFold(strings.TrimSpace(basis), "CASH") {
+		normBasis = "CASH"
+	}
+
+	type custBucket struct {
+		customerID   *uint
+		customerName string
+		invIDs       map[uint]bool
+		grossCents   int64
+		cmCents      int64
+		netCents     int64
+		openCents    int64
+	}
+	buckets := make(map[string]*custBucket)
+
+	custByID := make(map[uint]models.Customer)
+	custByName := make(map[string]models.Customer)
+	if db.DB.Migrator().HasTable(&models.Customer{}) {
+		var customers []models.Customer
+		_ = db.DB.Find(&customers).Error
+		for _, cu := range customers {
+			custByID[cu.ID] = cu
+			custByName[strings.ToLower(strings.TrimSpace(cu.Name))] = cu
+		}
+	}
+
+	getBucket := func(custID *uint, rawName string) *custBucket {
+		resolvedName := strings.TrimSpace(rawName)
+		var resolvedID *uint
+		if custID != nil {
+			if cu, ok := custByID[*custID]; ok {
+				idCopy := cu.ID
+				resolvedID = &idCopy
+				resolvedName = cu.Name
+			} else {
+				idCopy := *custID
+				resolvedID = &idCopy
+			}
+		} else if resolvedName != "" {
+			if cu, ok := custByName[strings.ToLower(resolvedName)]; ok {
+				idCopy := cu.ID
+				resolvedID = &idCopy
+				resolvedName = cu.Name
+			}
+		}
+		if resolvedName == "" {
+			resolvedName = "Unassigned / Direct Deposits"
+		}
+
+		var key string
+		if resolvedID != nil {
+			key = fmt.Sprintf("id:%d", *resolvedID)
+		} else {
+			key = "name:" + strings.ToLower(resolvedName)
+		}
+		if b, exists := buckets[key]; exists {
+			return b
+		}
+		b := &custBucket{
+			customerID:   resolvedID,
+			customerName: resolvedName,
+			invIDs:       make(map[uint]bool),
+		}
+		buckets[key] = b
+		return b
+	}
+
+	if normBasis == "ACCRUAL" {
+		var invoices []models.Invoice
+		iq := db.DB.Where("deleted_at IS NULL AND COALESCE(status, '') NOT IN ('DRAFT', 'VOID', 'VOIDED')")
+		iq = ApplyDateRange(iq, "issue_date", startDate, endDate)
+		if err := iq.Find(&invoices).Error; err != nil {
+			return nil, fmt.Errorf("failed to load invoices for customer income: %w", err)
+		}
+		for _, inv := range invoices {
+			subCents := inv.Subtotal.Cents
+			if subCents == 0 && inv.TotalAmount.Cents > 0 {
+				subCents = inv.TotalAmount.Cents - inv.TaxAmount.Cents
+			}
+			cmCents := inv.CreditMemoAmount.Cents
+			netCents := subCents - cmCents
+			b := getBucket(inv.CustomerID, inv.ClientName)
+			b.invIDs[inv.ID] = true
+			b.grossCents += subCents
+			b.cmCents += cmCents
+			b.netCents += netCents
+		}
+	} else {
+		// CASH basis: InvoicePayment records within paid_date range (excluding sales tax proportion)
+		invsWithPayments := make(map[uint]bool)
+		if db.DB.Migrator().HasTable(&models.InvoicePayment{}) {
+			var allPmtInvIDs []uint
+			_ = db.DB.Model(&models.InvoicePayment{}).Distinct("invoice_id").Pluck("invoice_id", &allPmtInvIDs).Error
+			for _, id := range allPmtInvIDs {
+				invsWithPayments[id] = true
+			}
+
+			type payJoinRow struct {
+				InvoiceID        uint         `gorm:"column:invoice_id"`
+				CustomerID       *uint        `gorm:"column:customer_id"`
+				ClientName       string       `gorm:"column:client_name"`
+				GrossAmount      models.Money `gorm:"column:gross_amount"`
+				InvTotal         models.Money `gorm:"column:inv_total"`
+				InvTax           models.Money `gorm:"column:inv_tax"`
+				CreditMemoAmount models.Money `gorm:"column:credit_memo_amount"`
+			}
+			var pRows []payJoinRow
+			pq := db.DB.Table("invoice_payments ip").
+				Select("ip.invoice_id, i.customer_id, i.client_name, ip.gross_amount, i.total_amount as inv_total, i.tax_amount as inv_tax, i.credit_memo_amount").
+				Joins("JOIN invoices i ON i.id = ip.invoice_id").
+				Where("i.deleted_at IS NULL AND COALESCE(i.status, '') NOT IN ('DRAFT', 'VOID', 'VOIDED')")
+			pq = ApplyDateRange(pq, "ip.paid_date", startDate, endDate)
+			if err := pq.Scan(&pRows).Error; err != nil {
+				return nil, fmt.Errorf("failed to load invoice payments for customer income: %w", err)
+			}
+			for _, p := range pRows {
+				gross := p.GrossAmount.Abs().Cents
+				revCents := gross
+				invTot := p.InvTotal.Abs().Cents
+				invTax := p.InvTax.Abs().Cents
+				if invTax > 0 && invTot > 0 {
+					taxPart := (gross*invTax + invTot/2) / invTot
+					revCents = gross - taxPart
+				}
+				b := getBucket(p.CustomerID, p.ClientName)
+				b.invIDs[p.InvoiceID] = true
+				b.grossCents += revCents
+				b.netCents += revCents
+			}
+		}
+
+		// Legacy PAID invoices without InvoicePayment rows
+		var legacyPaid []models.Invoice
+		lq := db.DB.Where("deleted_at IS NULL AND status = 'PAID' AND paid_date IS NOT NULL AND amount_paid > 0")
+		lq = ApplyDateRange(lq, "paid_date", startDate, endDate)
+		_ = lq.Find(&legacyPaid).Error
+		for _, inv := range legacyPaid {
+			if invsWithPayments[inv.ID] {
+				continue
+			}
+			paid := inv.AmountPaid.Abs().Cents
+			revCents := paid
+			invTot := inv.TotalAmount.Abs().Cents
+			invTax := inv.TaxAmount.Abs().Cents
+			if invTax > 0 && invTot > 0 {
+				taxPart := (paid*invTax + invTot/2) / invTot
+				revCents = paid - taxPart
+			}
+			b := getBucket(inv.CustomerID, inv.ClientName)
+			b.invIDs[inv.ID] = true
+			b.grossCents += revCents
+			b.netCents += revCents
+		}
+	}
+
+	// Categorized REVENUE bank deposits not matched to an invoice
+	type directDepositRow struct {
+		Amount models.Money `gorm:"column:amount"`
+	}
+	var deposits []directDepositRow
+	dq := db.DB.Table("bank_transactions bt").
+		Select("bt.amount").
+		Joins("JOIN chart_accounts ca ON ca.id = bt.category_account_id").
+		Where(inBooksClauseBT).
+		Where("ca.type = 'REVENUE'").
+		Where("bt.amount > 0").
+		Where("COALESCE(bt.allocation_status, '') != 'INVOICE_MATCHED'")
+	if db.DB.Migrator().HasTable(&models.InvoicePayment{}) {
+		dq = dq.Where("bt.id NOT IN (SELECT bank_transaction_id FROM invoice_payments WHERE bank_transaction_id IS NOT NULL)")
+	}
+	if db.DB.Migrator().HasTable(&models.Invoice{}) {
+		dq = dq.Where("bt.id NOT IN (SELECT bank_transaction_id FROM invoices WHERE bank_transaction_id IS NOT NULL AND deleted_at IS NULL)")
+	}
+	dq = ApplyDateRange(dq, "bt.date", startDate, endDate)
+	if err := dq.Scan(&deposits).Error; err != nil {
+		return nil, fmt.Errorf("failed to load direct deposits for customer income: %w", err)
+	}
+	if len(deposits) > 0 {
+		unassigned := getBucket(nil, "Unassigned / Direct Deposits")
+		for _, d := range deposits {
+			unassigned.grossCents += d.Amount.Cents
+			unassigned.netCents += d.Amount.Cents
+		}
+	}
+
+	// Open A/R balances per customer across all active open invoices
+	var openInvs []models.Invoice
+	_ = db.DB.Where("deleted_at IS NULL AND balance_due > 0 AND COALESCE(status, '') NOT IN ('DRAFT', 'PAID', 'VOID', 'VOIDED')").Find(&openInvs).Error
+	for _, inv := range openInvs {
+		b := getBucket(inv.CustomerID, inv.ClientName)
+		b.openCents += inv.BalanceDue.Cents
+	}
+
+	var totalRevenueCents int64
+	items := make([]CustomerIncomeItem, 0, len(buckets))
+	for _, b := range buckets {
+		if b.grossCents == 0 && b.cmCents == 0 && b.netCents == 0 && b.openCents == 0 && len(b.invIDs) == 0 {
+			continue
+		}
+		totalRevenueCents += b.netCents
+		items = append(items, CustomerIncomeItem{
+			CustomerID:    b.customerID,
+			CustomerName:  b.customerName,
+			InvoiceCount:  len(b.invIDs),
+			GrossInvoiced: models.Money{Cents: b.grossCents},
+			CreditMemos:   models.Money{Cents: b.cmCents},
+			NetIncome:     models.Money{Cents: b.netCents},
+			OpenBalance:   models.Money{Cents: b.openCents},
+		})
+	}
+
+	// Sort descending by NetIncome, then CustomerName ascending for determinism
+	for i := 0; i < len(items); i++ {
+		for j := i + 1; j < len(items); j++ {
+			if items[j].NetIncome.Cents > items[i].NetIncome.Cents ||
+				(items[j].NetIncome.Cents == items[i].NetIncome.Cents && items[j].CustomerName < items[i].CustomerName) {
+				items[i], items[j] = items[j], items[i]
+			}
+		}
+	}
+
+	if totalRevenueCents != 0 {
+		for i := range items {
+			items[i].PercentOfTotal = float64(items[i].NetIncome.Cents*10000/totalRevenueCents) / 100.0
+		}
+	}
+
+	return &CustomerIncomeReportData{
+		StartDate:     startDate,
+		EndDate:       endDate,
+		Basis:         normBasis,
+		TotalRevenue:  models.Money{Cents: totalRevenueCents},
+		CustomerCount: len(items),
+		Customers:     items,
+	}, nil
+}
+
+// GetCustomerIncomeReport serves GET /api/reports/customer-income.
+func GetCustomerIncomeReport(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Database not initialized"})
+	}
+	startDate := c.Query("startDate")
+	endDate := c.Query("endDate")
+	basis := resolveAccountingBasis(c)
+
+	report, err := buildCustomerIncomeForRange(startDate, endDate, basis)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		"status": "success",
+		"report": report,
 	})
 }
 
