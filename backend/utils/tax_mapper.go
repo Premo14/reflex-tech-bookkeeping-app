@@ -88,6 +88,8 @@ type EntityTaxSummaryReport struct {
 
 func resolveFormMeta(entityType string) (string, string) {
 	switch strings.ToUpper(strings.TrimSpace(entityType)) {
+	case "LLC":
+		return "Schedule C", "IRS Form 1040 Schedule C — Limited Liability Company"
 	case "PARTNERSHIP":
 		return "Form 1065", "IRS Form 1065 — U.S. Return of Partnership Income"
 	case "S_CORP":

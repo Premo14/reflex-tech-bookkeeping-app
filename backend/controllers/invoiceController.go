@@ -642,11 +642,15 @@ func UpdateInvoice(c fiber.Ctx) error {
 // deposit for hard deletion after the invoice FK is cleared/deleted). Returns a non-nil error response
 // code/message via error when the transaction is in a closed accounting period.
 func detachInvoiceBankTransaction(invoice *models.Invoice, recordDecline bool) (*uint, error) {
-	if invoice.BankTransactionID == nil {
+	return detachBankTxForInvoice(invoice, invoice.BankTransactionID, recordDecline)
+}
+
+func detachBankTxForInvoice(invoice *models.Invoice, txID *uint, recordDecline bool) (*uint, error) {
+	if txID == nil {
 		return nil, nil
 	}
 	var tx models.BankTransaction
-	if err := db.DB.First(&tx, "id = ?", *invoice.BankTransactionID).Error; err != nil {
+	if err := db.DB.First(&tx, "id = ?", *txID).Error; err != nil {
 		return nil, nil
 	}
 	if utils.IsDateInClosedPeriod(tx.Date) {
@@ -1108,11 +1112,125 @@ func UnmatchInvoicePayment(c fiber.Ctx) error {
 		})
 	}
 
-	syntheticCashTxID, err := detachInvoiceBankTransaction(&invoice, true)
-	if err != nil {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-			"error": "Cannot unmatch payment for a transaction in a closed accounting period.",
+	var req struct {
+		PaymentID  *uint `json:"paymentId"`
+		UnmatchAll bool  `json:"unmatchAll"`
+	}
+	_ = c.Bind().JSON(&req)
+
+	var payments []models.InvoicePayment
+	db.DB.Where("invoice_id = ?", invoice.ID).Order("paid_date ASC, id ASC").Find(&payments)
+
+	if len(payments) > 1 && req.PaymentID == nil && !req.UnmatchAll {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+			"code":         "MULTI_PAYMENT_REQUIRES_SELECTION",
+			"error":        "Invoice has multiple payments. Specify paymentId to unmatch one payment or pass unmatchAll: true.",
+			"paymentCount": len(payments),
 		})
+	}
+
+	if req.PaymentID != nil {
+		var target *models.InvoicePayment
+		for i := range payments {
+			if payments[i].ID == *req.PaymentID {
+				target = &payments[i]
+				break
+			}
+		}
+		if target == nil {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Invoice payment not found"})
+		}
+		if utils.IsDateInClosedPeriod(target.PaidDate) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Cannot unmatch a payment recorded in a closed accounting period.",
+			})
+		}
+
+		syntheticCashTxID, err := detachBankTxForInvoice(&invoice, target.BankTransactionID, true)
+		if err != nil {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Cannot unmatch payment for a transaction in a closed accounting period.",
+			})
+		}
+
+		db.DB.Delete(&models.InvoicePayment{}, target.ID)
+		if syntheticCashTxID != nil {
+			db.DB.Unscoped().Delete(&models.BankTransaction{}, *syntheticCashTxID)
+			events.Broadcast("TRANSACTIONS_UPDATED", nil)
+		}
+
+		var remaining []models.InvoicePayment
+		db.DB.Where("invoice_id = ?", invoice.ID).Order("paid_date ASC, id ASC").Find(&remaining)
+		var paidCents int64
+		var latestPaid *time.Time
+		var latestTxID *uint
+		for i := range remaining {
+			paidCents += remaining[i].GrossAmount.Cents
+			pDate := remaining[i].PaidDate
+			latestPaid = &pDate
+			if remaining[i].BankTransactionID != nil {
+				txCopy := *remaining[i].BankTransactionID
+				latestTxID = &txCopy
+			}
+		}
+		balCents := invoice.TotalAmount.Cents - paidCents - invoice.CreditMemoAmount.Cents - invoice.WrittenOffAmount.Cents
+		if balCents < 0 {
+			balCents = 0
+		}
+		invoice.AmountPaid = models.Money{Cents: paidCents}
+		invoice.BalanceDue = models.Money{Cents: balCents}
+		invoice.PaidDate = latestPaid
+		invoice.BankTransactionID = latestTxID
+		if paidCents > 0 && balCents > 0 {
+			invoice.Status = "PARTIALLY_PAID"
+		} else if paidCents > 0 && balCents == 0 {
+			invoice.Status = "PAID"
+		} else {
+			invoice.Status = "SENT"
+		}
+		if err := db.DB.Save(&invoice).Error; err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to unmatch payment"})
+		}
+		_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)
+		events.Broadcast("INVOICES_UPDATED", nil)
+		events.Broadcast("SUMMARY_UPDATED", nil)
+		return c.Status(fiber.StatusOK).JSON(fiber.Map{
+			"status":  "success",
+			"invoice": invoice,
+		})
+	}
+
+	var syntheticCashTxIDs []uint
+	seenTx := make(map[uint]bool)
+	for i := range payments {
+		if utils.IsDateInClosedPeriod(payments[i].PaidDate) {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Cannot unmatch a payment recorded in a closed accounting period.",
+			})
+		}
+		if payments[i].BankTransactionID != nil && !seenTx[*payments[i].BankTransactionID] {
+			seenTx[*payments[i].BankTransactionID] = true
+			synID, err := detachBankTxForInvoice(&invoice, payments[i].BankTransactionID, true)
+			if err != nil {
+				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+					"error": "Cannot unmatch payment for a transaction in a closed accounting period.",
+				})
+			}
+			if synID != nil {
+				syntheticCashTxIDs = append(syntheticCashTxIDs, *synID)
+			}
+		}
+	}
+	if invoice.BankTransactionID != nil && !seenTx[*invoice.BankTransactionID] {
+		syntheticCashTxID, err := detachInvoiceBankTransaction(&invoice, true)
+		if err != nil {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+				"error": "Cannot unmatch payment for a transaction in a closed accounting period.",
+			})
+		}
+		if syntheticCashTxID != nil {
+			syntheticCashTxIDs = append(syntheticCashTxIDs, *syntheticCashTxID)
+		}
 	}
 
 	invoice.BankTransactionID = nil
@@ -1127,8 +1245,10 @@ func UnmatchInvoicePayment(c fiber.Ctx) error {
 
 	// Clean up synthetic cash payment transaction and InvoicePayment rows after FK on invoice is cleared
 	db.DB.Where("invoice_id = ?", invoice.ID).Delete(&models.InvoicePayment{})
-	if syntheticCashTxID != nil {
-		db.DB.Unscoped().Delete(&models.BankTransaction{}, *syntheticCashTxID)
+	if len(syntheticCashTxIDs) > 0 {
+		for _, synID := range syntheticCashTxIDs {
+			db.DB.Unscoped().Delete(&models.BankTransaction{}, synID)
+		}
 		events.Broadcast("TRANSACTIONS_UPDATED", nil)
 	}
 	_ = utils.SyncInvoiceJournalEntries(db.DB, invoice.ID)

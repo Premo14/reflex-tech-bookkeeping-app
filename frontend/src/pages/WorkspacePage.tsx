@@ -72,6 +72,7 @@ export default function WorkspacePage() {
   const [viewUncategorizedTrigger, setViewUncategorizedTrigger] = useState(0);
 
   const hasInitializedOpenBooksRef = useRef(false);
+  const hasInitializedBasisRef = useRef(false);
   const prevClosedDateRef = useRef<string>("");
 
   /* ── Shell & Section Navigation ───────────────────────────────────────── */
@@ -233,6 +234,11 @@ export default function WorkspacePage() {
     try {
       const data = await getSettings();
       setSettings(data || {});
+      const defaultBasis = data?.["DefaultAccountingBasis"];
+      if (!hasInitializedBasisRef.current && (defaultBasis === "CASH" || defaultBasis === "ACCRUAL")) {
+        hasInitializedBasisRef.current = true;
+        setBasis(defaultBasis);
+      }
       const closedDate = data?.["BooksClosedDate"] || "";
       const prevClosedDate = prevClosedDateRef.current;
       prevClosedDateRef.current = closedDate;
@@ -294,10 +300,13 @@ export default function WorkspacePage() {
   useLiveEvent(["QUEUE_UPDATED", "RECONCILIATION_UPDATED"], () => {
     void fetchQueueCounts();
   });
-  useLiveEvent(["ACCOUNTS_UPDATED", "TRANSACTIONS_UPDATED", "EXPENSES_UPDATED", "INVOICES_UPDATED", "RULES_UPDATED"], () => {
+  useLiveEvent(["ACCOUNTS_UPDATED", "TRANSACTIONS_UPDATED", "EXPENSES_UPDATED", "INVOICES_UPDATED", "RULES_UPDATED", "SNAPSHOT_RESTORED"], () => {
     void fetchAccounts(false);
     void fetchQueueCounts();
     void fetchDemoStatus();
+    if (typeof window !== "undefined") {
+      setRefreshTrigger((n) => n + 1);
+    }
   });
   useLiveEvent("SETTINGS_UPDATED", () => {
     void fetchSettings();
@@ -1330,6 +1339,7 @@ export default function WorkspacePage() {
               endDate={endDate}
               accounts={accounts}
               activeAccountId={activeAccountId}
+              basis={basis}
               viewUnlinkedTrigger={viewUnlinkedTrigger}
               viewUncategorizedTrigger={viewUncategorizedTrigger}
               scopeControls={

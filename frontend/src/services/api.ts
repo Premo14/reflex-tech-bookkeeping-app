@@ -1288,9 +1288,10 @@ export function unlinkExpenseFromInvoice(
 }
 
 export function unmatchInvoicePayment(
-  invoiceId: number
+  invoiceId: number,
+  opts?: { paymentId?: number; unmatchAll?: boolean }
 ): Promise<{ status: string; invoice: Invoice }> {
-  return postJSON(`/invoices/${invoiceId}/unmatch-payment`, {});
+  return postJSON(`/invoices/${invoiceId}/unmatch-payment`, opts ?? {});
 }
 
 export function getInvoiceCandidates(

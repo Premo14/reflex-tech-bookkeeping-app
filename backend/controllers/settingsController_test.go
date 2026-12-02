@@ -276,3 +276,34 @@ func TestBrowseDirectories_NilDB(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 500, resp.StatusCode)
 }
+
+func TestSettings_EntityTypeLLCAndBusinessProfileKeys(t *testing.T) {
+	testDB := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	db.InitSchemaAndSeed(testDB)
+
+	app := newTestApp()
+	app.Get("/api/settings", GetSettings)
+	app.Post("/api/settings", UpdateSettings)
+
+	for _, kv := range []map[string]string{
+		{"key": "EntityType", "value": "LLC"},
+		{"key": "CompanyEIN", "value": "12-3456789"},
+		{"key": "CompanyDBA", "value": "Reflex Studio"},
+		{"key": "CompanyWebsite", "value": "https://reflex.example"},
+	} {
+		code, resp := doJSONMap(t, app, http.MethodPost, "/api/settings", kv)
+		require.Equal(t, 200, code, "failed setting %v: %v", kv, resp)
+	}
+
+	code, allSettings := doJSONMap(t, app, http.MethodGet, "/api/settings", nil)
+	require.Equal(t, 200, code)
+	require.Equal(t, "LLC", allSettings["EntityType"])
+	require.Equal(t, "12-3456789", allSettings["CompanyEIN"])
+	require.Equal(t, "Reflex Studio", allSettings["CompanyDBA"])
+	require.Equal(t, "https://reflex.example", allSettings["CompanyWebsite"])
+
+	var capAcc models.ChartAccount
+	require.NoError(t, testDB.Where("code = ?", "3010").First(&capAcc).Error)
+	require.Equal(t, "Member's Capital / Contributions", capAcc.Name)
+}

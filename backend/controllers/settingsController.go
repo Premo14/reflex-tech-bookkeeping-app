@@ -31,6 +31,9 @@ var allowedSettingsKeys = map[string]bool{
 	"BooksClosedDate":        true,
 	"HostHomePath":           true,
 	"CompanyName":            true,
+	"CompanyDBA":             true,
+	"CompanyEIN":             true,
+	"CompanyWebsite":         true,
 	"CompanyEmail":           true,
 	"CompanyPhone":           true,
 	"CompanyAddress":         true,
@@ -43,6 +46,7 @@ var allowedSettingsKeys = map[string]bool{
 	"DefaultAccountingBasis": true,
 	"EntityType":             true,
 	"TaxAccountingMethod":    true,
+	"OnboardingDismissed":    true,
 }
 
 // GetSettings retrieves all global settings.
@@ -167,7 +171,7 @@ func UpdateSettings(c fiber.Ctx) error {
 		}
 		if !pf.CanClose {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-				"error": fmt.Sprintf("Cannot close books: %d unlinked bank transaction(s), %d unlinked expense(s) and %d item(s) pending review fall on or before this date. Every item in a closed period must be linked or excluded.", pf.UnlinkedTxCount, pf.UnlinkedExpCount, pf.PendingCount),
+				"error": fmt.Sprintf("Cannot close books: %d unlinked bank transaction(s), %d unlinked expense(s), %d item(s) pending review, and %d GL tie-out error(s) fall on or before this date. Every item in a closed period must be linked or excluded.", pf.UnlinkedTxCount, pf.UnlinkedExpCount, pf.PendingCount, pf.TieOutErrorCount),
 			})
 		}
 	}
@@ -176,11 +180,11 @@ func UpdateSettings(c fiber.Ctx) error {
 	if input.Key == "EntityType" {
 		et := strings.ToUpper(strings.TrimSpace(input.Value))
 		switch et {
-		case "SOLE_PROP", "PARTNERSHIP", "S_CORP", "C_CORP":
+		case "SOLE_PROP", "LLC", "PARTNERSHIP", "S_CORP", "C_CORP":
 			input.Value = et
 		default:
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-				"error": "EntityType must be one of SOLE_PROP, PARTNERSHIP, S_CORP, or C_CORP",
+				"error": "EntityType must be one of SOLE_PROP, LLC, PARTNERSHIP, S_CORP, or C_CORP",
 			})
 		}
 	}
@@ -291,6 +295,9 @@ func UpdateSettings(c fiber.Ctx) error {
 		capName := "Owner's Capital"
 		drawName := "Owner's Draw"
 		switch input.Value {
+		case "LLC":
+			capName = "Member's Capital / Contributions"
+			drawName = "Member's Draw / Distributions"
 		case "PARTNERSHIP":
 			capName = "Partner Capital"
 			drawName = "Partner Distributions"

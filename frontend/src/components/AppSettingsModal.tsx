@@ -64,6 +64,9 @@ export default function AppSettingsModal({
 
   // Company & Tax profile state
   const [companyNameInput, setCompanyNameInput] = useState(settings["CompanyName"] || "Unnamed Company");
+  const [companyDBAInput, setCompanyDBAInput] = useState(settings["CompanyDBA"] || "");
+  const [companyEINInput, setCompanyEINInput] = useState(settings["CompanyEIN"] || "");
+  const [companyWebsiteInput, setCompanyWebsiteInput] = useState(settings["CompanyWebsite"] || "");
   const [companyEmailInput, setCompanyEmailInput] = useState(settings["CompanyEmail"] || "");
   const [companyPhoneInput, setCompanyPhoneInput] = useState(settings["CompanyPhone"] || "");
   const [companyAddressInput, setCompanyAddressInput] = useState(settings["CompanyAddress"] || "");
@@ -427,6 +430,48 @@ export default function AppSettingsModal({
             className="text-xs"
           />
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              id="settings-company-dba"
+              label="DBA / Trade Name"
+              type="text"
+              value={companyDBAInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCompanyDBAInput(val);
+                scheduleSaveField("CompanyDBA", val.trim());
+              }}
+              placeholder="Optional DBA"
+              className="text-xs"
+            />
+            <Input
+              id="settings-company-ein"
+              label="Tax ID / EIN"
+              type="text"
+              value={companyEINInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCompanyEINInput(val);
+                scheduleSaveField("CompanyEIN", val.trim());
+              }}
+              placeholder="XX-XXXXXXX"
+              className="text-xs font-mono"
+            />
+            <Input
+              id="settings-company-website"
+              label="Website"
+              type="url"
+              value={companyWebsiteInput}
+              onChange={(e) => {
+                const val = e.target.value;
+                setCompanyWebsiteInput(val);
+                scheduleSaveField("CompanyWebsite", val.trim());
+              }}
+              placeholder="https://example.com"
+              className="text-xs"
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               id="settings-company-email"
@@ -483,6 +528,7 @@ export default function AppSettingsModal({
               className="text-xs"
             >
               <option value="SOLE_PROP">Sole Prop / Single-Member LLC (Schedule C)</option>
+              <option value="LLC">LLC (Limited Liability Company)</option>
               <option value="PARTNERSHIP">Partnership / Multi-Member LLC (Form 1065)</option>
               <option value="S_CORP">S-Corporation (Form 1120-S)</option>
               <option value="C_CORP">C-Corporation (Form 1120)</option>

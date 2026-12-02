@@ -569,8 +569,11 @@ func TestInvoicePaymentMatchCashUnmatchAndCandidates(t *testing.T) {
 	openPaid := time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC)
 	testDB.Model(&models.Invoice{}).Where("id = ?", inv.ID).Update("paid_date", &openPaid)
 
-	// Valid unmatch appends DeclinedTxIDs & clears notes
-	code, unmatched := doJSONMap(t, app, "POST", "/api/invoices/"+itoa(inv.ID)+"/unmatch-payment", nil)
+	// Multi-payment unmatch without explicit selection must return 409, then unmatchAll: true unmatches to SENT
+	if code, _ = doJSONMap(t, app, "POST", "/api/invoices/"+itoa(inv.ID)+"/unmatch-payment", nil); code != 409 {
+		t.Fatalf("expected 409 multi-payment guard without selection, got %d", code)
+	}
+	code, unmatched := doJSONMap(t, app, "POST", "/api/invoices/"+itoa(inv.ID)+"/unmatch-payment", map[string]interface{}{"unmatchAll": true})
 	if code != 200 || unmatched["invoice"].(map[string]interface{})["status"] != "SENT" {
 		t.Fatalf("expected 200 unmatch to SENT, got %d %v", code, unmatched)
 	}
@@ -644,5 +647,73 @@ func TestInvoicePaymentMatchCashUnmatchAndCandidates(t *testing.T) {
 	// Unmatch 404 check
 	if code, _ = doJSONMap(t, app, "POST", "/api/invoices/999999/unmatch-payment", nil); code != 404 {
 		t.Fatalf("expected 404 unmatch missing invoice, got %d", code)
+	}
+}
+
+func TestUnmatchInvoicePayment_MultiPaymentGuardAndSingleUnmatch(t *testing.T) {
+	testDB := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	byCode := seedPhase1Accounts(t, testDB)
+	chkID := byCode["1010"].ID
+	revID := byCode["4010"].ID
+
+	app := newTestApp()
+	app.Post("/api/invoices", CreateInvoice)
+	app.Post("/api/invoices/:id/match-payment", MatchInvoicePayment)
+	app.Post("/api/invoices/:id/unmatch-payment", UnmatchInvoicePayment)
+
+	code, createResp := doJSONMap(t, app, "POST", "/api/invoices", map[string]interface{}{
+		"clientName":    "MultiPay Client",
+		"issueDate":     "2026-04-01",
+		"dueDate":       "2026-05-01",
+		"status":        "SENT",
+		"invoiceNumber": "INV-MP-01",
+		"lineItems": []map[string]interface{}{
+			{"description": "Consulting", "quantity": 1, "unitPrice": 1000.00, "chartAccountId": revID},
+		},
+	})
+	if code != 201 {
+		t.Fatalf("expected 201 create invoice, got %d", code)
+	}
+	invID := uint(createResp["invoice"].(map[string]interface{})["id"].(float64))
+
+	tx1 := models.BankTransaction{Date: time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC), Description: "Installment 1", Amount: models.NewMoney(400), TransactionType: "DEP", FITID: "MP-1", ChartAccountID: &chkID, ReviewStatus: "APPROVED", AllocationStatus: "BALANCED"}
+	tx2 := models.BankTransaction{Date: time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC), Description: "Installment 2", Amount: models.NewMoney(600), TransactionType: "DEP", FITID: "MP-2", ChartAccountID: &chkID, ReviewStatus: "APPROVED", AllocationStatus: "BALANCED"}
+	testDB.Create(&tx1)
+	testDB.Create(&tx2)
+
+	if code, _ = doJSONMap(t, app, "POST", "/api/invoices/"+itoa(invID)+"/match-payment", map[string]interface{}{"bankTransactionId": tx1.ID, "amount": 400.00, "paidDate": "2026-04-05"}); code != 200 {
+		t.Fatalf("expected 200 match tx1, got %d", code)
+	}
+	if code, _ = doJSONMap(t, app, "POST", "/api/invoices/"+itoa(invID)+"/match-payment", map[string]interface{}{"bankTransactionId": tx2.ID, "amount": 600.00, "paidDate": "2026-04-15"}); code != 200 {
+		t.Fatalf("expected 200 match tx2, got %d", code)
+	}
+
+	// Empty unmatch must return 409 Conflict requiring paymentId or unmatchAll
+	code, guardResp := doJSONMap(t, app, "POST", "/api/invoices/"+itoa(invID)+"/unmatch-payment", nil)
+	if code != 409 || guardResp["code"] != "MULTI_PAYMENT_REQUIRES_SELECTION" {
+		t.Fatalf("expected 409 MULTI_PAYMENT_REQUIRES_SELECTION, got code=%d resp=%v", code, guardResp)
+	}
+
+	var payments []models.InvoicePayment
+	testDB.Where("invoice_id = ?", invID).Order("id ASC").Find(&payments)
+	if len(payments) != 2 {
+		t.Fatalf("expected 2 InvoicePayment rows, got %d", len(payments))
+	}
+
+	// Unmatch only payment #1
+	code, singleResp := doJSONMap(t, app, "POST", "/api/invoices/"+itoa(invID)+"/unmatch-payment", map[string]interface{}{"paymentId": payments[0].ID})
+	if code != 200 {
+		t.Fatalf("expected 200 single unmatch, got %d: %v", code, singleResp)
+	}
+	invMap := singleResp["invoice"].(map[string]interface{})
+	if invMap["status"] != "PARTIALLY_PAID" {
+		t.Fatalf("expected status PARTIALLY_PAID, got %v", invMap["status"])
+	}
+
+	var rem []models.InvoicePayment
+	testDB.Where("invoice_id = ?", invID).Find(&rem)
+	if len(rem) != 1 || rem[0].ID != payments[1].ID {
+		t.Fatalf("expected only payment #2 (%d) to remain, got %+v", payments[1].ID, rem)
 	}
 }

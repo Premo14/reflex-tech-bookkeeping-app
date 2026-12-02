@@ -39,6 +39,7 @@ interface LedgerGridProps {
   endDate: string;
   accounts: ChartAccount[];
   activeAccountId: number | null;
+  basis?: "ACCRUAL" | "CASH";
   viewUnlinkedTrigger?: number;
   viewUncategorizedTrigger?: number;
   scopeControls?: React.ReactNode;
@@ -75,6 +76,7 @@ export default function LedgerGrid({
   endDate,
   accounts,
   activeAccountId,
+  basis = "ACCRUAL",
   viewUnlinkedTrigger,
   viewUncategorizedTrigger,
   scopeControls,
@@ -228,6 +230,7 @@ export default function LedgerGrid({
           startDate,
           endDate,
           accountId: activeAccountId === null ? undefined : activeAccountId,
+          basis,
         });
         if (reqId !== summaryReqIdRef.current) return;
         setSummary(summaryData);
@@ -237,7 +240,7 @@ export default function LedgerGrid({
         if (reqId === summaryReqIdRef.current) setIsSummaryLoading(false);
       }
     },
-    [startDate, endDate, activeAccountId]
+    [startDate, endDate, activeAccountId, basis]
   );
 
   const loadGridData = useCallback(
