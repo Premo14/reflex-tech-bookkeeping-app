@@ -4,6 +4,7 @@ import { Badge } from "./ui/Badge";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
 import { useConfirm } from "./ui/confirmContext";
+import MigrationImportWizardModal from "./MigrationImportWizardModal";
 import {
   updateSettings,
   browseHostDirectories,
@@ -92,6 +93,7 @@ export default function AppSettingsModal({
 
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreStatus, setRestoreStatus] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [showImportWizard, setShowImportWizard] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -874,7 +876,23 @@ export default function AppSettingsModal({
             >
               Restore from Backup
             </Button>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowImportWizard(true)}
+              className="h-8.5"
+            >
+              Import / Migrate Data (CSV / XLSX)
+            </Button>
           </div>
+
+          <MigrationImportWizardModal
+            isOpen={showImportWizard}
+            onClose={() => setShowImportWizard(false)}
+            onImported={refreshSettings}
+          />
 
           {restoreStatus && (
             <div

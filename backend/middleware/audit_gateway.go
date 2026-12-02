@@ -55,9 +55,13 @@ type routeAuditSpec struct {
 }
 
 var skipPreviewRoutes = map[string]bool{
-	"POST /api/rules/preview":             true,
-	"POST /api/items/exclude-preview":     true,
-	"POST /api/items/exclude-bulk-preview": true,
+	"POST /api/rules/preview":                    true,
+	"POST /api/items/exclude-preview":            true,
+	"POST /api/items/exclude-bulk-preview":       true,
+	"POST /api/imports/bank-statement/preview":   true,
+	"POST /api/imports/coa/preview":              true,
+	"POST /api/imports/trial-balance/preview":    true,
+	"POST /api/imports/counterparties/preview":   true,
 }
 
 var routeAuditRegistry = map[string]routeAuditSpec{
@@ -67,6 +71,14 @@ var routeAuditRegistry = map[string]routeAuditSpec{
 	// Uploads & Document Vault
 	"POST /api/upload":                  {Action: "UPLOAD", Category: "UPLOADS", EntityType: "file", Summary: "Uploaded document"},
 	"PATCH /api/documents/:source/:id":  {Action: "UPDATE", Category: "UPLOADS", EntityType: "document", Summary: "Updated document metadata"},
+
+	// Guided Migration & Spreadsheet Mapping Profiles
+	"POST /api/imports/mapping-profiles":       {Action: "SAVE", Category: "IMPORTS", EntityType: "csv_mapping_profile", Summary: "Saved CSV/XLSX mapping profile"},
+	"DELETE /api/imports/mapping-profiles/:id": {Action: "DELETE", Category: "IMPORTS", EntityType: "csv_mapping_profile", Summary: "Deleted CSV/XLSX mapping profile"},
+	"POST /api/imports/bank-statement/commit":  {Action: "IMPORT", Category: "IMPORTS", EntityType: "bank_statement", Summary: "Committed mapped bank statement import"},
+	"POST /api/imports/coa/commit":             {Action: "IMPORT", Category: "IMPORTS", EntityType: "account", Summary: "Committed Chart of Accounts import"},
+	"POST /api/imports/trial-balance/commit":   {Action: "IMPORT", Category: "IMPORTS", EntityType: "journal_entry", Summary: "Committed Opening Trial Balance import"},
+	"POST /api/imports/counterparties/commit":  {Action: "IMPORT", Category: "IMPORTS", EntityType: "counterparty", Summary: "Committed contact list import"},
 
 	// Chart of Accounts
 	"POST /api/accounts":      {Action: "CREATE", Category: "ACCOUNTS", EntityType: "account", Summary: "Created chart account"},

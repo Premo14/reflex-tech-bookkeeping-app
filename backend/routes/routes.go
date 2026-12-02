@@ -238,6 +238,19 @@ func SetupRoutes(app *fiber.App) {
 	api.Get("/system/backup/export", controllers.ExportSystemBackupJSON)
 	api.Post("/system/backup/restore", controllers.RestoreSystemBackupJSON)
 
+	// Guided Migration & Saved Spreadsheet Mapping Profiles
+	api.Get("/imports/mapping-profiles", controllers.GetCsvMappingProfiles)
+	api.Post("/imports/mapping-profiles", controllers.SaveCsvMappingProfile)
+	api.Delete("/imports/mapping-profiles/:id", controllers.DeleteCsvMappingProfile)
+	api.Post("/imports/bank-statement/preview", controllers.PreviewMappedBankImport)
+	api.Post("/imports/bank-statement/commit", controllers.CommitMappedBankImport)
+	api.Post("/imports/coa/preview", controllers.PreviewCoAImport)
+	api.Post("/imports/coa/commit", controllers.CommitCoAImport)
+	api.Post("/imports/trial-balance/preview", controllers.PreviewTrialBalanceImport)
+	api.Post("/imports/trial-balance/commit", controllers.CommitTrialBalanceImport)
+	api.Post("/imports/counterparties/preview", controllers.PreviewCounterpartiesImport)
+	api.Post("/imports/counterparties/commit", controllers.CommitCounterpartiesImport)
+
 	// Client Demo Sandbox Controls
 	api.Get("/demo/status", controllers.GetDemoStatus)
 	api.Post("/demo/seed", controllers.SeedDemoData)

@@ -148,21 +148,28 @@ func processFile(filePath string) error {
 	}
 
 	// Check if hash already exists on an active (non-deleted) expense.
+	database := db.DB
+	if database == nil {
+		if tempConvertedPNG != "" {
+			_ = os.Remove(tempConvertedPNG)
+		}
+		return fmt.Errorf("database connection is nil")
+	}
 	var existing models.Receipt
-	if err := db.DB.Joins("JOIN expenses ON expenses.id = receipts.expense_id").
+	if err := database.Joins("JOIN expenses ON expenses.id = receipts.expense_id").
 		Where("receipts.file_hash = ? AND expenses.deleted_at IS NULL AND COALESCE(expenses.review_status, '') != 'DELETED'", fileHash).
 		First(&existing).Error; err == nil {
 		// If existing record was a failed AI placeholder, purge it so fresh processing can proceed.
 		isPlaceholder := false
 		if existing.ExpenseID != nil {
 			var oldExp models.Expense
-			if errOld := db.DB.First(&oldExp, *existing.ExpenseID).Error; errOld == nil {
+			if errOld := database.First(&oldExp, *existing.ExpenseID).Error; errOld == nil {
 				if oldExp.Amount.Cents == 0 && strings.Contains(oldExp.Description, "Receipt uploaded; AI extraction unavailable") {
 					isPlaceholder = true
 					log.Printf("Purging failed AI placeholder (Receipt=%d, Expense=%d) to allow fresh extraction.", existing.ID, oldExp.ID)
 					_ = os.Remove(existing.DocumentURI)
-					db.DB.Delete(&existing)
-					db.DB.Delete(&oldExp)
+					database.Delete(&existing)
+					database.Delete(&oldExp)
 				}
 			}
 		}
@@ -179,9 +186,9 @@ func processFile(filePath string) error {
 		}
 	}
 
-	database := db.DB
+	database = db.DB
 	if database == nil {
-		return nil
+		return fmt.Errorf("database connection is nil")
 	}
 
 	origName, docType, fileSize := consumeFileMeta(filePath)

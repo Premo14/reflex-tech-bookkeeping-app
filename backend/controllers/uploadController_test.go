@@ -69,6 +69,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		&models.FixedAssetDepreciationEntry{},
 		&models.LoanAccount{},
 		&models.LoanScheduleLine{},
+		&models.CsvMappingProfile{},
 	)
 	require.NoError(t, err)
 
@@ -105,6 +106,7 @@ func teardownTestDB() {
 				&models.Vendor{},
 				&models.Customer{},
 				&models.BankRule{},
+				&models.CsvMappingProfile{},
 				&models.ChartAccount{},
 				&models.AppSetting{},
 			}

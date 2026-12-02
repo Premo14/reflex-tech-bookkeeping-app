@@ -20,6 +20,7 @@ import type {
   CreateExpenseInput,
   CreateInvoiceInput,
   CreateTransactionInput,
+  CsvMappingProfile,
   Customer,
   CustomerRetainer,
   DatabaseSnapshot,
@@ -48,6 +49,9 @@ import type {
   LoanAccount,
   LoanScheduleLine,
   MarkExpenseAsCashResponse,
+  MigrationImportCommitResponse,
+  MigrationImportKind,
+  MigrationImportPreviewResponse,
   PeriodAuditLog,
   ProfitLossReport,
   Receipt,
@@ -1857,4 +1861,45 @@ export async function deleteFixedAsset(assetId: number): Promise<void> {
 
 export async function reverseAccrualLine(lineId: number): Promise<void> {
   await postJSON<unknown>(`/accruals/lines/${lineId}/reverse`, {});
+}
+
+// ---------------------------------------------------------
+// Phase C2: Migration & Saved Spreadsheet Mapping Profiles
+// ---------------------------------------------------------
+
+export async function getCsvMappingProfiles(): Promise<CsvMappingProfile[]> {
+  const data = await requestJSON<{ profiles: CsvMappingProfile[] }>("/imports/mapping-profiles");
+  return data.profiles || [];
+}
+
+export async function deleteCsvMappingProfile(id: number): Promise<void> {
+  await deleteJSON<unknown>(`/imports/mapping-profiles/${id}`);
+}
+
+export async function previewImport(
+  kind: MigrationImportKind,
+  formData: FormData
+): Promise<MigrationImportPreviewResponse> {
+  return requestJSON<MigrationImportPreviewResponse>(
+    `/imports/${kind}/preview`,
+    {
+      method: "POST",
+      body: formData,
+    },
+    { timeoutMs: UPLOAD_TIMEOUT_MS }
+  );
+}
+
+export async function commitImport(
+  kind: MigrationImportKind,
+  formData: FormData
+): Promise<MigrationImportCommitResponse> {
+  return requestJSON<MigrationImportCommitResponse>(
+    `/imports/${kind}/commit`,
+    {
+      method: "POST",
+      body: formData,
+    },
+    { timeoutMs: UPLOAD_TIMEOUT_MS }
+  );
 }

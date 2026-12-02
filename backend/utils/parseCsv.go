@@ -2,6 +2,7 @@ package utils
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"math"
@@ -15,6 +16,7 @@ import (
 	"reflex-tech-bookkeeping-app-api/events"
 	"reflex-tech-bookkeeping-app-api/models"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -35,6 +37,57 @@ var csvDateFormats = []string{
 	"01/02/06",
 }
 
+// ComputeHeaderSignature computes a deterministic SHA-256 hex digest of a
+// trimmed, lowercased, pipe-delimited header row.
+func ComputeHeaderSignature(headers []string) string {
+	norm := make([]string, len(headers))
+	for i, h := range headers {
+		norm[i] = strings.ToLower(strings.TrimSpace(h))
+	}
+	// Trim trailing empty cells so ragged CSV/XLSX rows normalize identically.
+	for len(norm) > 0 && norm[len(norm)-1] == "" {
+		norm = norm[:len(norm)-1]
+	}
+	sum := sha256.Sum256([]byte(strings.Join(norm, "|")))
+	return hex.EncodeToString(sum[:])
+}
+
+// FindColIndex returns the 0-based index of a column header (case-insensitive, trimmed) or -1.
+func FindColIndex(headers []string, target string) int {
+	want := strings.ToLower(strings.TrimSpace(target))
+	if want == "" {
+		return -1
+	}
+	for i, h := range headers {
+		if strings.ToLower(strings.TrimSpace(h)) == want {
+			return i
+		}
+	}
+	return -1
+}
+
+// LookupMatchingCsvProfile inspects up to the first 5 rows for a saved CsvMappingProfile matching header_signature.
+func LookupMatchingCsvProfile(database *gorm.DB, rows [][]string) (*models.CsvMappingProfile, int) {
+	if database == nil || len(rows) == 0 || !database.Migrator().HasTable(&models.CsvMappingProfile{}) {
+		return nil, -1
+	}
+	limit := len(rows)
+	if limit > 5 {
+		limit = 5
+	}
+	for rIdx := 0; rIdx < limit; rIdx++ {
+		if len(rows[rIdx]) == 0 {
+			continue
+		}
+		sig := ComputeHeaderSignature(rows[rIdx])
+		var profile models.CsvMappingProfile
+		if err := database.Where("header_signature = ?", sig).Order("updated_at DESC, id DESC").First(&profile).Error; err == nil {
+			return &profile, rIdx
+		}
+	}
+	return nil, -1
+}
+
 // GenerateCSVFitID computes a deterministic SHA256 unique identifier for a CSV transaction.
 // Uses integer-cent representation (abs(amount)*100) to avoid float64 precision issues.
 func GenerateCSVFitID(txDate time.Time, desc string, amount float64, occurrenceIndex int, acctRef uint) string {
@@ -43,9 +96,53 @@ func GenerateCSVFitID(txDate time.Time, desc string, amount float64, occurrenceI
 	if amount < 0 {
 		cents = -cents
 	}
+	return GenerateCSVFitIDCents(txDate, desc, cents, occurrenceIndex, acctRef)
+}
+
+// GenerateCSVFitIDCents computes a deterministic SHA256 FITID from exact integer cents.
+func GenerateCSVFitIDCents(txDate time.Time, desc string, cents int64, occurrenceIndex int, acctRef uint) string {
 	dupKey := fmt.Sprintf("%s|%s|%d", txDate.Format("2006-01-02"), strings.ToUpper(strings.TrimSpace(desc)), cents)
 	h := sha256.Sum256(fmt.Appendf(nil, "%s|%d|%d", dupKey, occurrenceIndex, acctRef))
 	return fmt.Sprintf("CSV-%x", h[:8])
+}
+
+func resolveDateLayoutToken(preferred string) string {
+	switch strings.ToUpper(strings.TrimSpace(preferred)) {
+	case "":
+		return ""
+	case "YYYY-MM-DD":
+		return "2006-01-02"
+	case "MM/DD/YYYY":
+		return "01/02/2006"
+	case "M/D/YYYY":
+		return "1/2/2006"
+	case "DD/MM/YYYY":
+		return "02/01/2006"
+	case "MM-DD-YYYY":
+		return "01-02-2006"
+	case "DD-MM-YYYY":
+		return "02-01-2006"
+	case "YYYY/MM/DD":
+		return "2006/01/02"
+	case "MM/DD/YY":
+		return "01/02/06"
+	default:
+		return strings.TrimSpace(preferred)
+	}
+}
+
+// ParseFlexibleDate parses a date cell trying preferredFormat first, then standard bank export formats.
+func ParseFlexibleDate(s string, preferredFormat string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("empty date")
+	}
+	if layout := resolveDateLayoutToken(preferredFormat); layout != "" {
+		if t, err := time.Parse(layout, s); err == nil {
+			return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC), nil
+		}
+	}
+	return parseCSVDate(s)
 }
 
 func parseCSVDate(s string) (time.Time, error) {
@@ -66,31 +163,79 @@ func parseCSVDate(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unable to parse date %q", s)
 }
 
-func cleanCSVAmount(s string) (float64, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
+// ParseDecimalCents converts a currency or decimal string directly to integer cents without float sums.
+func ParseDecimalCents(s string) (int64, error) {
+	raw := strings.TrimSpace(s)
+	if raw == "" {
 		return 0, nil
 	}
 
-	// Handle accounting negative parentheses: "(123.45)" -> "-123.45"
-	isNegative := false
-	if strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
-		isNegative = true
-		s = strings.Trim(s, "()")
+	negative := false
+	if strings.HasPrefix(raw, "(") && strings.HasSuffix(raw, ")") {
+		negative = true
+		raw = strings.TrimSpace(raw[1 : len(raw)-1])
 	}
 
-	// Remove currency symbols, commas, and whitespace
-	cleaned := csvAmountRegex.ReplaceAllString(s, "")
+	cleaned := csvAmountRegex.ReplaceAllString(raw, "")
+	if cleaned == "" || cleaned == "-" || cleaned == "." || cleaned == "-." {
+		return 0, fmt.Errorf("invalid monetary value %q", s)
+	}
+	if strings.HasPrefix(cleaned, "-") {
+		negative = !negative
+		cleaned = cleaned[1:]
+	}
+	cleaned = strings.TrimPrefix(cleaned, "+")
+	if strings.Contains(cleaned, "-") {
+		return 0, fmt.Errorf("invalid monetary value %q", s)
+	}
 
-	val, err := strconv.ParseFloat(cleaned, 64)
+	parts := strings.Split(cleaned, ".")
+	if len(parts) > 2 {
+		return 0, fmt.Errorf("invalid monetary value %q", s)
+	}
+
+	wholeStr := parts[0]
+	if wholeStr == "" {
+		wholeStr = "0"
+	}
+	whole, err := strconv.ParseInt(wholeStr, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid monetary value %q: %w", s, err)
+	}
+
+	var fracCents int64
+	roundUp := false
+	if len(parts) == 2 && parts[1] != "" {
+		fracStr := parts[1]
+		for len(fracStr) < 2 {
+			fracStr += "0"
+		}
+		c2, err := strconv.ParseInt(fracStr[:2], 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("invalid monetary value %q: %w", s, err)
+		}
+		fracCents = c2
+		if len(parts[1]) > 2 && parts[1][2] >= '5' && parts[1][2] <= '9' {
+			roundUp = true
+		}
+	}
+
+	total := whole*100 + fracCents
+	if roundUp {
+		total++
+	}
+	if negative && total != 0 {
+		total = -total
+	}
+	return total, nil
+}
+
+func cleanCSVAmount(s string) (float64, error) {
+	cents, err := ParseDecimalCents(s)
 	if err != nil {
 		return 0, err
 	}
-
-	if isNegative && val > 0 {
-		val = -val
-	}
-	return math.Round(val*100) / 100, nil
+	return float64(cents) / 100.0, nil
 }
 
 // ParseCsvStatement imports bank transactions from standard bank CSV or XLSX exports.
@@ -110,51 +255,80 @@ func ParseCsvStatement(filePath string) (*StatementImportResult, error) {
 		return nil, fmt.Errorf("spreadsheet file has fewer than 2 rows (no transaction data)")
 	}
 
-	// Identify column indexes from the header row
+	// Check saved CsvMappingProfiles by header signature before heuristic detection.
 	headerIdx := -1
 	dateCol := -1
 	descCol := -1
 	amtCol := -1
 	debitCol := -1
 	creditCol := -1
+	memoCol := -1
 	idCol := -1
+	preferredDateFormat := ""
 
-	// Scan first few rows to locate the header row
-	for rIdx := 0; rIdx < int(math.Min(5, float64(len(rows)))); rIdx++ {
-		row := rows[rIdx]
-		dCol, descC, aCol, debC, credC, iCol := -1, -1, -1, -1, -1, -1
-
-		for cIdx, cell := range row {
-			headerName := strings.ToLower(strings.TrimSpace(cell))
-			switch {
-			case strings.Contains(headerName, "date") && dCol == -1:
-				dCol = cIdx
-			case (strings.Contains(headerName, "description") || strings.Contains(headerName, "payee") ||
-				strings.Contains(headerName, "merchant") || strings.Contains(headerName, "memo") ||
-				strings.Contains(headerName, "narrative") || strings.Contains(headerName, "name") ||
-				headerName == "details") && descC == -1:
-				descC = cIdx
-			case (headerName == "amount" || strings.Contains(headerName, "total") || strings.Contains(headerName, "net")) && aCol == -1:
-				aCol = cIdx
-			case (strings.Contains(headerName, "debit") || strings.Contains(headerName, "withdrawal") || strings.Contains(headerName, "spent")) && debC == -1:
-				debC = cIdx
-			case (strings.Contains(headerName, "credit") || strings.Contains(headerName, "deposit") || strings.Contains(headerName, "received")) && credC == -1:
-				credC = cIdx
-			case (strings.Contains(headerName, "id") || strings.Contains(headerName, "fitid") || strings.Contains(headerName, "ref") || strings.Contains(headerName, "check")) && iCol == -1:
-				iCol = cIdx
-			}
-		}
-
-		// A valid header must have at least Date, Description, and either Amount or Debit/Credit
-		if dCol != -1 && (descC != -1 || aCol != -1) && (aCol != -1 || (debC != -1 || credC != -1)) {
-			headerIdx = rIdx
-			dateCol = dCol
+	matchedProfile, profileHeaderIdx := LookupMatchingCsvProfile(db.DB, rows)
+	if matchedProfile != nil && profileHeaderIdx >= 0 && profileHeaderIdx < len(rows) {
+		hRow := rows[profileHeaderIdx]
+		dC := FindColIndex(hRow, matchedProfile.DateColumn)
+		descC := FindColIndex(hRow, matchedProfile.DescriptionColumn)
+		aC := FindColIndex(hRow, matchedProfile.AmountColumn)
+		debC := FindColIndex(hRow, matchedProfile.DebitColumn)
+		credC := FindColIndex(hRow, matchedProfile.CreditColumn)
+		mC := FindColIndex(hRow, matchedProfile.MemoColumn)
+		iC := FindColIndex(hRow, matchedProfile.FitIdColumn)
+		if dC != -1 && (aC != -1 || debC != -1 || credC != -1) {
+			headerIdx = profileHeaderIdx
+			dateCol = dC
 			descCol = descC
-			amtCol = aCol
+			amtCol = aC
 			debitCol = debC
 			creditCol = credC
-			idCol = iCol
-			break
+			memoCol = mC
+			idCol = iC
+			preferredDateFormat = matchedProfile.DateFormat
+		} else {
+			matchedProfile = nil
+		}
+	}
+
+	// Heuristic header detection fallback when no saved profile matched.
+	if headerIdx == -1 {
+		for rIdx := 0; rIdx < int(math.Min(5, float64(len(rows)))); rIdx++ {
+			row := rows[rIdx]
+			dCol, descC, aCol, debC, credC, iCol := -1, -1, -1, -1, -1, -1
+
+			for cIdx, cell := range row {
+				headerName := strings.ToLower(strings.TrimSpace(cell))
+				switch {
+				case strings.Contains(headerName, "date") && dCol == -1:
+					dCol = cIdx
+				case (strings.Contains(headerName, "description") || strings.Contains(headerName, "payee") ||
+					strings.Contains(headerName, "merchant") || strings.Contains(headerName, "memo") ||
+					strings.Contains(headerName, "narrative") || strings.Contains(headerName, "name") ||
+					headerName == "details") && descC == -1:
+					descC = cIdx
+				case (headerName == "amount" || strings.Contains(headerName, "total") || strings.Contains(headerName, "net")) && aCol == -1:
+					aCol = cIdx
+				case (strings.Contains(headerName, "debit") || strings.Contains(headerName, "withdrawal") || strings.Contains(headerName, "spent")) && debC == -1:
+					debC = cIdx
+				case (strings.Contains(headerName, "credit") || strings.Contains(headerName, "deposit") || strings.Contains(headerName, "received")) && credC == -1:
+					credC = cIdx
+				case (strings.Contains(headerName, "id") || strings.Contains(headerName, "fitid") || strings.Contains(headerName, "ref") || strings.Contains(headerName, "check")) && iCol == -1:
+					iCol = cIdx
+				}
+			}
+
+			// A valid header must have at least Date, Description, and either Amount or Debit/Credit
+			if dCol != -1 && (descC != -1 || aCol != -1) && (aCol != -1 || (debC != -1 || credC != -1)) {
+				headerIdx = rIdx
+				dateCol = dCol
+				descCol = descC
+				amtCol = aCol
+				debitCol = debC
+				creditCol = credC
+				idCol = iCol
+				break
+			}
 		}
 	}
 
@@ -217,6 +391,26 @@ func ParseCsvStatement(filePath string) (*StatementImportResult, error) {
 		accountID = "CSV-" + preambleAccountID
 	}
 
+	invertCSVSign := false
+	if matchedProfile != nil {
+		if matchedProfile.InvertSign {
+			invertCSVSign = true
+		}
+		if strings.TrimSpace(matchedProfile.Institution) != "" {
+			accountLabel = strings.TrimSpace(matchedProfile.Institution)
+		}
+		if matchedProfile.ChartAccountID != nil {
+			var profAcc models.ChartAccount
+			if err := db.DB.Where("id = ? AND active = ?", *matchedProfile.ChartAccountID, true).First(&profAcc).Error; err == nil {
+				idCopy := profAcc.ID
+				chartAccountID = &idCopy
+				if accountID == "" {
+					accountID = fmt.Sprintf("CSV-%s", profAcc.Code)
+				}
+			}
+		}
+	}
+
 	// Evaluate Tier 1 BANK_FEED rules before Smart Adoption / default fallback
 	matchedFeedRule := MatchBankFeedRule(db.DB, BankFeedMatchContext{
 		AccountID:      accountID,
@@ -224,10 +418,11 @@ func ParseCsvStatement(filePath string) (*StatementImportResult, error) {
 		AccountSubType: subType,
 		Filename:       baseName,
 	})
-	invertCSVSign := false
 	if matchedFeedRule != nil {
-		invertCSVSign = matchedFeedRule.InvertCSVSign
-		if matchedFeedRule.TargetChartAccountID != nil {
+		if matchedFeedRule.InvertCSVSign {
+			invertCSVSign = !invertCSVSign
+		}
+		if chartAccountID == nil && matchedFeedRule.TargetChartAccountID != nil {
 			var targetAcc models.ChartAccount
 			if err := db.DB.Where("id = ? AND active = ?", *matchedFeedRule.TargetChartAccountID, true).First(&targetAcc).Error; err == nil {
 				updates := map[string]interface{}{}
@@ -293,46 +488,60 @@ func ParseCsvStatement(filePath string) (*StatementImportResult, error) {
 			continue
 		}
 
-		txDate, err := parseCSVDate(dateStr)
+		txDate, err := ParseFlexibleDate(dateStr, preferredDateFormat)
 		if err != nil {
 			continue // Skip non-date rows
 		}
 
 		desc := "Transaction"
-		if descCol < len(row) && strings.TrimSpace(row[descCol]) != "" {
+		if descCol >= 0 && descCol < len(row) && strings.TrimSpace(row[descCol]) != "" {
 			desc = strings.TrimSpace(row[descCol])
 		}
+		notes := ""
+		if memoCol != -1 && memoCol < len(row) {
+			if memoVal := strings.TrimSpace(row[memoCol]); memoVal != "" && !strings.EqualFold(memoVal, desc) {
+				notes = memoVal
+			}
+		}
 
-		var amount float64
+		var amountCents int64
 		if amtCol != -1 && amtCol < len(row) && strings.TrimSpace(row[amtCol]) != "" {
-			amt, err := cleanCSVAmount(row[amtCol])
+			cents, err := ParseDecimalCents(row[amtCol])
 			if err != nil {
 				continue
 			}
-			amount = amt
+			amountCents = cents
 		} else {
 			// Split debit/credit columns
-			var debAmt, credAmt float64
+			var debCents, credCents int64
 			if debitCol != -1 && debitCol < len(row) {
-				debAmt, _ = cleanCSVAmount(row[debitCol])
+				debCents, _ = ParseDecimalCents(row[debitCol])
 			}
 			if creditCol != -1 && creditCol < len(row) {
-				credAmt, _ = cleanCSVAmount(row[creditCol])
+				credCents, _ = ParseDecimalCents(row[creditCol])
 			}
 
-			if debAmt != 0 {
-				amount = -math.Abs(debAmt) // Debits are negative
-			} else if credAmt != 0 {
-				amount = math.Abs(credAmt) // Credits are positive
+			if debCents != 0 {
+				if debCents < 0 {
+					amountCents = debCents
+				} else {
+					amountCents = -debCents
+				}
+			} else if credCents != 0 {
+				if credCents < 0 {
+					amountCents = -credCents
+				} else {
+					amountCents = credCents
+				}
 			}
 		}
 
 		// Skip zero-value or empty rows
-		if amount == 0 {
+		if amountCents == 0 {
 			continue
 		}
 		if invertCSVSign {
-			amount = -amount
+			amountCents = -amountCents
 		}
 
 		// FITID generation: use column value or deterministic SHA256 invariant to row position
@@ -345,14 +554,18 @@ func ParseCsvStatement(filePath string) (*StatementImportResult, error) {
 			if chartAccountID != nil {
 				acctRef = *chartAccountID
 			}
-			dupKey := fmt.Sprintf("%s|%s|%d", txDate.Format("2006-01-02"), strings.ToUpper(strings.TrimSpace(desc)), int64(math.Round(math.Abs(amount)*100)))
+			absCents := amountCents
+			if absCents < 0 {
+				absCents = -absCents
+			}
+			dupKey := fmt.Sprintf("%s|%s|%d", txDate.Format("2006-01-02"), strings.ToUpper(strings.TrimSpace(desc)), absCents)
 			sameDayOccurrences[dupKey]++
 			occurrenceIndex := sameDayOccurrences[dupKey]
-			fitID = GenerateCSVFitID(txDate, desc, amount, occurrenceIndex, acctRef)
+			fitID = GenerateCSVFitIDCents(txDate, desc, amountCents, occurrenceIndex, acctRef)
 		}
 
 		txType := "DEBIT"
-		if amount > 0 {
+		if amountCents > 0 {
 			txType = "DEP"
 		}
 
@@ -367,10 +580,11 @@ func ParseCsvStatement(filePath string) (*StatementImportResult, error) {
 			Date:            txDate,
 			Description:     desc,
 			RawDescription:  desc,
-			Amount:          models.NewMoney(amount),
+			Amount:          models.Money{Cents: amountCents},
 			TransactionType: txType,
 			FITID:           fitID,
 			ChartAccountID:  chartAccountID,
+			Notes:           notes,
 		})
 	}
 

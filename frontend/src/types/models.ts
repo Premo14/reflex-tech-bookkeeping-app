@@ -1598,3 +1598,72 @@ export interface RecurringTemplate {
   createdAt?: string;
   updatedAt?: string;
 }
+
+export interface CsvMappingProfile {
+  id: number;
+  name: string;
+  institution: string;
+  chartAccountId?: number | null;
+  headerSignature: string;
+  dateColumn: string;
+  descriptionColumn: string;
+  amountColumn: string;
+  debitColumn: string;
+  creditColumn: string;
+  memoColumn: string;
+  fitIdColumn: string;
+  dateFormat: string;
+  invertSign: boolean;
+  skipHeaderRows: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type MigrationImportKind = "bank-statement" | "coa" | "trial-balance" | "counterparties";
+
+export interface MigrationImportPreviewResponse {
+  headers: string[];
+  sampleRows: string[][];
+  autoMapping?: Record<string, unknown>;
+  mappedRows?: Array<{
+    rowNumber: number;
+    date: string;
+    description: string;
+    amount: number;
+    amountCents: number;
+    memo?: string;
+    fitId?: string;
+    valid: boolean;
+    error?: string;
+  }>;
+  rows?: Array<Record<string, unknown>>;
+  validCount?: number;
+  errorCount?: number;
+  createCount?: number;
+  updateCount?: number;
+  errors?: string[];
+  matchedProfile?: CsvMappingProfile | null;
+  totalDebit?: number;
+  totalCredit?: number;
+  difference?: number;
+  isBalanced?: boolean;
+  unknownCodes?: string[];
+}
+
+export interface MigrationImportCommitResponse {
+  status: string;
+  imported?: number;
+  skippedDuplicates?: number;
+  accountId?: number;
+  statementId?: number;
+  profileId?: number | null;
+  created?: number;
+  updated?: number;
+  skipped?: number;
+  journalEntryId?: number;
+  entryNumber?: string;
+  lineCount?: number;
+  totalDebit?: number;
+  totalCredit?: number;
+  pluggedTo3090?: boolean;
+}

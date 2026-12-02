@@ -902,6 +902,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 	var loans []models.LoanAccount
 	var loanLines []models.LoanScheduleLine
 	var recurringTemplates []models.RecurringTemplate
+	var csvMappingProfiles []models.CsvMappingProfile
 
 	if database != nil {
 		database.Find(&settings)
@@ -983,6 +984,9 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		if database.Migrator().HasTable(&models.RecurringTemplate{}) {
 			database.Order("id ASC").Find(&recurringTemplates)
 		}
+		if database.Migrator().HasTable(&models.CsvMappingProfile{}) {
+			database.Order("id ASC").Find(&csvMappingProfiles)
+		}
 	}
 
 	counts := map[string]int{
@@ -1019,6 +1023,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		"loans":                        len(loans),
 		"loanScheduleLines":            len(loanLines),
 		"recurringTemplates":           len(recurringTemplates),
+		"csvMappingProfiles":           len(csvMappingProfiles),
 	}
 	totalRecords := 0
 	for _, n := range counts {
@@ -1076,6 +1081,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 			"loans":                        loans,
 			"loanScheduleLines":            loanLines,
 			"recurringTemplates":           recurringTemplates,
+			"csvMappingProfiles":           csvMappingProfiles,
 		},
 	}
 
@@ -1140,6 +1146,7 @@ type SystemBackupRestorePayload struct {
 		Loans                        []models.LoanAccount                 `json:"loans"`
 		LoanScheduleLines            []models.LoanScheduleLine            `json:"loanScheduleLines"`
 		RecurringTemplates           []models.RecurringTemplate           `json:"recurringTemplates"`
+		CsvMappingProfiles           []models.CsvMappingProfile           `json:"csvMappingProfiles"`
 	} `json:"data"`
 }
 
@@ -1250,6 +1257,7 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 				&models.JournalEntry{},
 				&models.LoanScheduleLine{},
 				&models.LoanAccount{},
+				&models.CsvMappingProfile{},
 				&models.RecurringTemplate{},
 				&models.FixedAssetDepreciationEntry{},
 				&models.FixedAsset{},
@@ -1773,6 +1781,18 @@ func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRe
 						return err
 					}
 				} else if err := tx.Create(&rt).Error; err != nil {
+					return err
+				}
+			}
+		}
+		if tx.Migrator().HasTable(&models.CsvMappingProfile{}) {
+			for _, mp := range payload.Data.CsvMappingProfiles {
+				var existing models.CsvMappingProfile
+				if mp.ID != 0 && tx.Where("id = ?", mp.ID).First(&existing).Error == nil {
+					if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&mp).Error; err != nil {
+						return err
+					}
+				} else if err := tx.Create(&mp).Error; err != nil {
 					return err
 				}
 			}

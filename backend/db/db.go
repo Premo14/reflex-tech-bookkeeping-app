@@ -112,6 +112,7 @@ func InitSchemaAndSeed(database *gorm.DB) {
 		&models.LoanAccount{},
 		&models.LoanScheduleLine{},
 		&models.RecurringTemplate{},
+		&models.CsvMappingProfile{},
 	)
 
 	// Replace legacy global fit_id uniqueness with per-account composite uniqueness (chart_account_id, fit_id).
