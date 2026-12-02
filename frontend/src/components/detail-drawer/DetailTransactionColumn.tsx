@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import type { BankTransaction, ChartAccount, Expense, InheritedLineItem, JournalEntry } from "../../types/models";
 import { JournalPostingInspector } from "./JournalPostingInspector";
 import { Badge } from "../ui/Badge";
@@ -57,6 +57,11 @@ export interface DetailTransactionColumnProps {
   linkPickerNode: React.ReactNode;
   onAllowTxClosed: (target: AllowConfirmState) => void;
   onCardAction: (action: "EXCLUDE" | "IGNORE", targetType: ActionTarget["type"], targetId: number) => void;
+  onQuickCreateCategory?: (input: {
+    code: string;
+    name: string;
+    type: ChartAccount["type"];
+  }) => Promise<ChartAccount | null>;
   inheritedLineItems?: InheritedLineItem[];
   journalEntries?: JournalEntry[];
 }
@@ -98,9 +103,15 @@ export function DetailTransactionColumn({
   linkPickerNode,
   onAllowTxClosed,
   onCardAction,
+  onQuickCreateCategory,
   inheritedLineItems,
   journalEntries,
 }: DetailTransactionColumnProps) {
+  const [showNewCategory, setShowNewCategory] = useState(false);
+  const [newCatCode, setNewCatCode] = useState("");
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatType, setNewCatType] = useState<ChartAccount["type"]>("EXPENSE");
+  const [creatingCat, setCreatingCat] = useState(false);
   const isCashExpense = activeExpense?.tender?.toLowerCase() === "cash";
 
   const renderTxBody = () => {
@@ -280,9 +291,81 @@ export function DetailTransactionColumn({
         </div>
 
         <div>
-          <label htmlFor="detail-tx-category" className={labelCls}>
-            Categories
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="detail-tx-category" className={labelCls}>
+              Categories
+            </label>
+            {isEditingTx && expensesList.length === 0 && onQuickCreateCategory && (
+              <button
+                type="button"
+                onClick={() => setShowNewCategory((p) => !p)}
+                className="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
+              >
+                + New Category
+              </button>
+            )}
+          </div>
+          {isEditingTx && showNewCategory && expensesList.length === 0 && onQuickCreateCategory && (
+            <div className="mb-2 p-2.5 rounded-xl bg-white/[0.03] border border-emerald-500/25 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+              <input
+                type="text"
+                placeholder="Code"
+                aria-label="New tx category code"
+                value={newCatCode}
+                onChange={(ev) => setNewCatCode(ev.target.value)}
+                className="sm:col-span-3 bg-black border border-white/15 rounded-lg px-2 py-1 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+              />
+              <input
+                type="text"
+                placeholder="Category name"
+                aria-label="New tx category name"
+                value={newCatName}
+                onChange={(ev) => setNewCatName(ev.target.value)}
+                className="sm:col-span-4 bg-black border border-white/15 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+              />
+              <select
+                aria-label="New tx category type"
+                value={newCatType}
+                onChange={(ev) => setNewCatType(ev.target.value as ChartAccount["type"])}
+                className="sm:col-span-2 bg-black border border-white/15 rounded-lg px-2 py-1 text-xs text-white"
+              >
+                <option value="EXPENSE">EXPENSE</option>
+                <option value="REVENUE">REVENUE</option>
+                <option value="ASSET">ASSET</option>
+                <option value="LIABILITY">LIABILITY</option>
+                <option value="EQUITY">EQUITY</option>
+              </select>
+              <div className="sm:col-span-3 flex items-center justify-end gap-1">
+                <Button
+                  size="sm"
+                  disabled={!newCatCode.trim() || !newCatName.trim() || creatingCat}
+                  onClick={async () => {
+                    setCreatingCat(true);
+                    try {
+                      const created = await onQuickCreateCategory({
+                        code: newCatCode.trim(),
+                        name: newCatName.trim(),
+                        type: newCatType,
+                      });
+                      if (created) {
+                        onChangeTxForm({ ...txForm, categoryAccountId: String(created.id) });
+                        setShowNewCategory(false);
+                        setNewCatCode("");
+                        setNewCatName("");
+                      }
+                    } finally {
+                      setCreatingCat(false);
+                    }
+                  }}
+                >
+                  {creatingCat ? "…" : "Save"}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setShowNewCategory(false)}>
+                  ✕
+                </Button>
+              </div>
+            </div>
+          )}
           {expensesList.length > 0 ? (
             (() => {
               const attachedCategoryRows = expensesList.flatMap((exp, expIdx) => {

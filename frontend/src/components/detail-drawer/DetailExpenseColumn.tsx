@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import type { BankTransaction, ChartAccount, Expense, Invoice, JournalEntry } from "../../types/models";
 import { JournalPostingInspector } from "./JournalPostingInspector";
 import { Badge } from "../ui/Badge";
@@ -73,6 +73,12 @@ export interface DetailExpenseColumnProps {
     ofxAccountId?: string;
   }) => void;
   onOpenAccrualPrefill?: (expense: Expense, targetTab: "accruals" | "assets") => void;
+  onQuickCreateVendor?: (name: string) => Promise<void>;
+  onQuickCreateCategory?: (input: {
+    code: string;
+    name: string;
+    type: ChartAccount["type"];
+  }) => Promise<ChartAccount | null>;
   journalEntries?: JournalEntry[];
 }
 
@@ -128,8 +134,18 @@ export function DetailExpenseColumn({
   onCardAction,
   onCreateRule,
   onOpenAccrualPrefill,
+  onQuickCreateVendor,
+  onQuickCreateCategory,
   journalEntries,
 }: DetailExpenseColumnProps) {
+  const [showNewVendor, setShowNewVendor] = useState(false);
+  const [newVendorName, setNewVendorName] = useState("");
+  const [creatingVendor, setCreatingVendor] = useState(false);
+  const [showNewCategory, setShowNewCategory] = useState(false);
+  const [newCatCode, setNewCatCode] = useState("");
+  const [newCatName, setNewCatName] = useState("");
+  const [newCatType, setNewCatType] = useState<ChartAccount["type"]>("EXPENSE");
+  const [creatingCat, setCreatingCat] = useState(false);
   const renderExpenseBody = () => {
     if (!activeExpense) {
       return <div className="py-6 text-zinc-400 text-center text-xs">No Expense Linked</div>;
@@ -292,6 +308,18 @@ export function DetailExpenseColumn({
             <label htmlFor="detail-exp-vendor" className={labelCls}>
               Vendor
             </label>
+            {isEditingExpense && onQuickCreateVendor && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewVendor((p) => !p);
+                  setNewVendorName(expenseForm.vendor ?? "");
+                }}
+                className="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
+              >
+                + New Vendor
+              </button>
+            )}
             {onCreateRule && !isEditingExpense && (e.vendor || e.description) && (
               <Button
                 variant="ghost"
@@ -314,12 +342,47 @@ export function DetailExpenseColumn({
             )}
           </div>
           {isEditingExpense ? (
-            <Input
-              id="detail-exp-vendor"
-              type="text"
-              value={expenseForm.vendor ?? ""}
-              onChange={(ev) => onChangeExpenseForm({ ...expenseForm, vendor: ev.target.value })}
-            />
+            <div className="space-y-2">
+              <Input
+                id="detail-exp-vendor"
+                type="text"
+                value={expenseForm.vendor ?? ""}
+                onChange={(ev) => onChangeExpenseForm({ ...expenseForm, vendor: ev.target.value })}
+              />
+              {showNewVendor && onQuickCreateVendor && (
+                <div className="p-2.5 rounded-xl bg-white/[0.03] border border-emerald-500/25 flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="New vendor name…"
+                    aria-label="New vendor name"
+                    value={newVendorName}
+                    onChange={(ev) => setNewVendorName(ev.target.value)}
+                    className="flex-1 min-w-[140px] bg-black border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <Button
+                    size="sm"
+                    disabled={!newVendorName.trim() || creatingVendor}
+                    onClick={async () => {
+                      const clean = newVendorName.trim();
+                      if (!clean) return;
+                      setCreatingVendor(true);
+                      try {
+                        await onQuickCreateVendor(clean);
+                        onChangeExpenseForm({ ...expenseForm, vendor: clean });
+                        setShowNewVendor(false);
+                      } finally {
+                        setCreatingVendor(false);
+                      }
+                    }}
+                  >
+                    {creatingVendor ? "Adding…" : "Add Vendor"}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setShowNewVendor(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              )}
+            </div>
           ) : (
             <p className="text-zinc-300">{e.vendor || "Unknown"}</p>
           )}
@@ -488,6 +551,80 @@ export function DetailExpenseColumn({
               )}
             </div>
           )
+        )}
+
+        {isEditingExpense && onQuickCreateCategory && (
+          <div className="space-y-2">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowNewCategory((p) => !p)}
+                className="text-[11px] text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer"
+              >
+                + New Category
+              </button>
+            </div>
+            {showNewCategory && (
+              <div className="p-2.5 rounded-xl bg-white/[0.03] border border-emerald-500/25 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                <input
+                  type="text"
+                  placeholder="Code (e.g. 5490)"
+                  aria-label="New category code"
+                  value={newCatCode}
+                  onChange={(ev) => setNewCatCode(ev.target.value)}
+                  className="sm:col-span-3 bg-black border border-white/15 rounded-lg px-2 py-1 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                />
+                <input
+                  type="text"
+                  placeholder="Category name"
+                  aria-label="New category name"
+                  value={newCatName}
+                  onChange={(ev) => setNewCatName(ev.target.value)}
+                  className="sm:col-span-4 bg-black border border-white/15 rounded-lg px-2 py-1 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+                <select
+                  aria-label="New category type"
+                  value={newCatType}
+                  onChange={(ev) => setNewCatType(ev.target.value as ChartAccount["type"])}
+                  className="sm:col-span-2 bg-black border border-white/15 rounded-lg px-2 py-1 text-xs text-white"
+                >
+                  <option value="EXPENSE">EXPENSE</option>
+                  <option value="ASSET">ASSET</option>
+                  <option value="LIABILITY">LIABILITY</option>
+                  <option value="REVENUE">REVENUE</option>
+                  <option value="EQUITY">EQUITY</option>
+                </select>
+                <div className="sm:col-span-3 flex items-center justify-end gap-1">
+                  <Button
+                    size="sm"
+                    disabled={!newCatCode.trim() || !newCatName.trim() || creatingCat}
+                    onClick={async () => {
+                      setCreatingCat(true);
+                      try {
+                        const created = await onQuickCreateCategory({
+                          code: newCatCode.trim(),
+                          name: newCatName.trim(),
+                          type: newCatType,
+                        });
+                        if (created) {
+                          setShowNewCategory(false);
+                          setNewCatCode("");
+                          setNewCatName("");
+                        }
+                      } finally {
+                        setCreatingCat(false);
+                      }
+                    }}
+                  >
+                    {creatingCat ? "…" : "Save"}
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => setShowNewCategory(false)}>
+                    ✕
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         <ExpenseLineItemsEditor

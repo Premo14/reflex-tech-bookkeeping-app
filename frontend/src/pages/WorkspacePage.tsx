@@ -1469,6 +1469,12 @@ export default function WorkspacePage() {
                       setActiveAccountId(accountId);
                       setActiveNav("ledger");
                     }}
+                    onSelectAccountForLedger={(accountId) => {
+                      setActiveAccountId(accountId);
+                      setActiveNav("ledger");
+                    }}
+                    docsNeedReviewCount={pendingRows.filter((r) => r.type === "expense").length}
+                    onOpenDocumentsReview={() => setActiveNav("documents")}
                     onOpenLedgerNeedsAttention={() => {
                       setActiveNav("ledger");
                       setViewUnlinkedTrigger((v) => v + 1);
@@ -1834,6 +1840,10 @@ export default function WorkspacePage() {
           handleOpenInvoiceDeepLink(inv, "print");
         }}
         onOpenAccrualPrefill={openAccrualPrefill}
+        onStepQueue={stepQueueDrawer}
+        onAccountsRefresh={() => {
+          void refreshAllData();
+        }}
       />
 
       <StatementReconcileModal

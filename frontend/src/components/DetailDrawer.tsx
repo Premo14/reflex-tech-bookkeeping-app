@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom";
+import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { LoadingSpinner } from "./ui/LoadingSpinner";
+import { Modal } from "./ui/Modal";
 import { Tooltip } from "./ui/Tooltip";
 import { useConfirm } from "./ui/confirmContext";
 import ExcludeItemModal from "./ExcludeItemModal";
@@ -10,6 +12,7 @@ import { EXCLUSION_REASON_LABELS } from "../utils/ledgerStatus";
 import {
   getTransactionDetail,
   getExpenseDetail,
+  getTransactions,
   updateTransaction,
   updateExpense,
   deleteTransaction,
@@ -20,6 +23,9 @@ import {
   linkExpenseToInvoice,
   unlinkExpenseFromInvoice,
   createAndLink,
+  createChartAccount,
+  createVendor,
+  pairInterAccountTransfer,
   uploadReceiptToExpense,
   deleteReceipt,
   getSettings,
@@ -90,6 +96,8 @@ interface DetailDrawerProps {
   onEditInvoice?: (inv: Invoice) => void;
   onPrintInvoice?: (inv: Invoice) => void;
   onOpenAccrualPrefill?: (expense: Expense, targetTab: "accruals" | "assets") => void;
+  onStepQueue?: (delta: -1 | 1) => void;
+  onAccountsRefresh?: () => void;
 }
 
 const LINK_LIMIT = 20;
@@ -105,10 +113,13 @@ export default function DetailDrawer({
   onEditInvoice,
   onPrintInvoice,
   onOpenAccrualPrefill,
+  onStepQueue,
+  onAccountsRefresh,
 }: DetailDrawerProps) {
   const { confirm, alert } = useConfirm();
   const activeRequestId = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const matchesContainerRef = useRef<HTMLDivElement>(null);
 
   const [hasBackgroundUpdate, setHasBackgroundUpdate] = useState(false);
   const [tx, setTx] = useState<BankTransaction | null>(null);
@@ -159,6 +170,10 @@ export default function DetailDrawer({
 
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [activeReceiptIdx, setActiveReceiptIdx] = useState(0);
+  const [pairTransferOpen, setPairTransferOpen] = useState(false);
+  const [pairCandidates, setPairCandidates] = useState<BankTransaction[]>([]);
+  const [pairCounterpartId, setPairCounterpartId] = useState<number | null>(null);
+  const [isPairingTransfer, setIsPairingTransfer] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isClosed, setIsClosed] = useState(false);
   const [isDateInClosedPeriod, setIsDateInClosedPeriod] = useState(false);
@@ -588,14 +603,104 @@ export default function DetailDrawer({
     };
   }, [id, type, suspended]);
 
+  const handleQuickCreateVendor = useCallback(
+    async (vendorName: string) => {
+      if (typeof createVendor !== "function") return;
+      try {
+        await createVendor({ name: vendorName });
+      } catch (err) {
+        await alert({
+          title: "Vendor Creation Failed",
+          message: getErrorDisplayMessage(err, "Could not create vendor."),
+          variant: "danger",
+        });
+        throw err;
+      }
+    },
+    [alert]
+  );
+
+  const handleQuickCreateCategory = useCallback(
+    async (input: { code: string; name: string; type: ChartAccount["type"] }): Promise<ChartAccount | null> => {
+      if (typeof createChartAccount !== "function") return null;
+      try {
+        const created = await createChartAccount({
+          code: input.code,
+          name: input.name,
+          type: input.type,
+          description: "",
+        });
+        if (typeof getChartAccounts === "function") {
+          const updated = await getChartAccounts();
+          if (Array.isArray(updated)) setAccounts(updated);
+        }
+        onAccountsRefresh?.();
+        return created;
+      } catch (err) {
+        await alert({
+          title: "Category Creation Failed",
+          message: getErrorDisplayMessage(err, "Could not create account category."),
+          variant: "danger",
+        });
+        return null;
+      }
+    },
+    [alert, onAccountsRefresh]
+  );
+
+  const openPairTransferModal = useCallback(async () => {
+    const sourceTx = activeTx || tx;
+    if (!sourceTx) return;
+    setPairTransferOpen(true);
+    setPairCounterpartId(null);
+    if (typeof getTransactions === "function") {
+      try {
+        const res = await getTransactions({ status: "UNLINKED", limit: 40 });
+        const list = (res.transactions || []).filter(
+          (cand) => cand.id !== sourceTx.id && Math.sign(cand.amount) !== Math.sign(sourceTx.amount)
+        );
+        setPairCandidates(list);
+      } catch {
+        setPairCandidates([]);
+      }
+    }
+  }, [activeTx, tx]);
+
+  const handleConfirmPairTransfer = async () => {
+    const sourceTx = activeTx || tx;
+    if (!sourceTx || !pairCounterpartId || typeof pairInterAccountTransfer !== "function") return;
+    setIsPairingTransfer(true);
+    try {
+      const outflowId = sourceTx.amount < 0 ? sourceTx.id : pairCounterpartId;
+      const inflowId = sourceTx.amount >= 0 ? sourceTx.id : pairCounterpartId;
+      await pairInterAccountTransfer(outflowId, inflowId);
+      setPairTransferOpen(false);
+      setPairCounterpartId(null);
+      await loadData(false);
+    } catch (err) {
+      await alert({
+        title: "Transfer Pairing Failed",
+        message: getErrorDisplayMessage(err, "Could not pair inter-account transfer."),
+        variant: "danger",
+      });
+    } finally {
+      setIsPairingTransfer(false);
+    }
+  };
+
   useEffect(() => {
     if (suspended) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      const isInputFocused = ["INPUT", "TEXTAREA", "SELECT"].includes((e.target as HTMLElement)?.tagName);
+      const targetEl = e.target as HTMLElement | null;
+      const isInputFocused =
+        Boolean(targetEl && ["INPUT", "TEXTAREA", "SELECT"].includes(targetEl.tagName)) ||
+        Boolean(targetEl?.isContentEditable);
       if (e.key === "Escape") {
         const hasSubModal =
           showCreateModal ||
           showReceiptModal ||
+          pairTransferOpen ||
+          isSplitModalOpen ||
           Boolean(excludeTarget) ||
           Boolean(ignoreTarget) ||
           Boolean(actionChoiceModal) ||
@@ -609,13 +714,86 @@ export default function DetailDrawer({
         return;
       }
 
-      if (isInputFocused || showReceiptModal) return;
+      if (
+        isInputFocused ||
+        showReceiptModal ||
+        showCreateModal ||
+        pairTransferOpen ||
+        isSplitModalOpen ||
+        Boolean(excludeTarget) ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey
+      ) {
+        return;
+      }
 
-      if ((e.key === "a" || e.key === "A") && !isClosed) {
+      const lower = e.key.toLowerCase();
+      if (lower === "j" && onStepQueue) {
+        e.preventDefault();
+        onStepQueue(1);
+      } else if (lower === "k" && onStepQueue) {
+        e.preventDefault();
+        onStepQueue(-1);
+      } else if (lower === "a" && !isClosed) {
         if (type === "transaction" && suggestedExpenseCandidates.length > 0 && suggestedExpenseCandidates[0].score >= 50) {
           void handleApproveSuggestedMatch("expense", suggestedExpenseCandidates[0].expense.id);
         } else if (type === "receipt" && suggestedTransactionCandidates.length > 0 && suggestedTransactionCandidates[0].score >= 50) {
           void handleApproveSuggestedMatch("tx", suggestedTransactionCandidates[0].transaction.id);
+        }
+      } else if (lower === "m") {
+        if (matchesContainerRef.current) {
+          matchesContainerRef.current.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+          matchesContainerRef.current.focus?.();
+        }
+      } else if (lower === "c" && !isClosed) {
+        if (type === "transaction" && (activeTx || tx)) {
+          const target = activeTx || tx!;
+          setTxForm({
+            date: target.date ? target.date.split("T")[0] : "",
+            description: target.description,
+            amount: target.amount,
+            notes: target.notes || "",
+            chartAccountId: target.chartAccountId || "",
+            categoryAccountId: target.categoryAccountId || "",
+          });
+          setIsEditingTx(true);
+          requestAnimationFrame(() => document.getElementById("detail-tx-category")?.focus());
+        } else if (activeExpense) {
+          setExpenseForm({
+            timestamp: activeExpense.timestamp && !activeExpense.timestamp.startsWith("0001-01-01") ? activeExpense.timestamp.split("T")[0] : "",
+            vendor: activeExpense.vendor,
+            description: activeExpense.description,
+            amount: activeExpense.amount,
+            taxAmount: activeExpense.taxAmount || 0,
+            currencyCode: activeExpense.currencyCode || "USD",
+            paymentStatus: activeExpense.paymentStatus || "PAID",
+            dueDate: activeExpense.dueDate ? activeExpense.dueDate.split("T")[0] : "",
+            recordType: activeExpense.recordType || "EXPENSE",
+            billNumber: activeExpense.billNumber || "",
+            referenceNumber: activeExpense.referenceNumber || "",
+            tender: activeExpense.tender,
+            notes: activeExpense.notes || "",
+            chartAccountId: activeExpense.chartAccountId || "",
+            lineItems: activeExpense.lineItems || [],
+          });
+          setIsEditingExpense(true);
+          requestAnimationFrame(() => document.getElementById("detail-exp-vendor")?.focus());
+        }
+      } else if (lower === "s" && !isClosed && activeExpense) {
+        e.preventDefault();
+        setIsSplitModalOpen(true);
+      } else if (lower === "t" && !isClosed && (activeTx || tx)) {
+        e.preventDefault();
+        void openPairTransferModal();
+      } else if (lower === "x" && !isClosed) {
+        e.preventDefault();
+        if (type === "receipt" && activeExpense) {
+          setExcludeTarget({ type: "expense", id: activeExpense.id });
+        } else if (type === "transaction" && (activeTx || tx)) {
+          setExcludeTarget({ type: "transaction", id: (activeTx || tx)!.id });
+        } else if (type === "invoice" && invoice) {
+          setExcludeTarget({ type: "invoice", id: invoice.id });
         }
       }
     };
@@ -624,6 +802,8 @@ export default function DetailDrawer({
   }, [
     showCreateModal,
     showReceiptModal,
+    pairTransferOpen,
+    isSplitModalOpen,
     excludeTarget,
     ignoreTarget,
     actionChoiceModal,
@@ -633,6 +813,12 @@ export default function DetailDrawer({
     allowConfirmTarget,
     handleClose,
     handleApproveSuggestedMatch,
+    openPairTransferModal,
+    onStepQueue,
+    activeExpense,
+    activeTx,
+    tx,
+    invoice,
     type,
     suggestedExpenseCandidates,
     suggestedTransactionCandidates,
@@ -1326,6 +1512,13 @@ export default function DetailDrawer({
 
   if (!type || !id) return null;
 
+  const attachedReceipts = activeExpense?.receipts || expense?.receipts || [];
+  const hasSplitScreenReceipt = type !== "invoice" && attachedReceipts.length > 0;
+  const activeSplitReceipt =
+    attachedReceipts.length > 0
+      ? attachedReceipts[Math.min(Math.max(activeReceiptIdx, 0), attachedReceipts.length - 1)]
+      : null;
+
   return ReactDOM.createPortal(
     <>
       <div
@@ -1335,7 +1528,9 @@ export default function DetailDrawer({
         onClick={handleClose}
       />
       <div
-        className={`fixed inset-y-0 right-0 z-[110] w-full lg:w-[92vw] xl:w-[85vw] lg:max-w-5xl bg-[#07080b] lg:border-l lg:border-white/10 flex flex-col shadow-2xl transform transition-transform duration-300 ease-out ${
+        className={`fixed inset-y-0 right-0 z-[110] w-full lg:w-[92vw] xl:w-[88vw] ${
+          hasSplitScreenReceipt ? "lg:max-w-6xl" : "lg:max-w-5xl"
+        } bg-[#07080b] lg:border-l lg:border-white/10 flex flex-col shadow-2xl transform transition-transform duration-300 ease-out ${
           isVisible ? "translate-x-0" : "translate-x-full"
         } ${suspended ? "invisible pointer-events-none" : ""}`}
       >
@@ -1528,8 +1723,58 @@ export default function DetailDrawer({
                   onCardAction={handleCardAction}
                 />
               ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch relative">
-                  <div className="hidden lg:block absolute left-1/2 top-4 bottom-4 w-px bg-zinc-800 -translate-x-1/2 z-0" />
+                <div className={hasSplitScreenReceipt ? "grid grid-cols-1 lg:grid-cols-12 gap-4 items-start" : ""}>
+                  {hasSplitScreenReceipt && (
+                    <div className="hidden lg:flex lg:flex-col lg:col-span-5 lg:sticky lg:top-0 gap-2.5">
+                      {(activeSplitReceipt?.extractionStatus ||
+                        activeSplitReceipt?.confidenceScore !== undefined) && (
+                        <div className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-[11px]">
+                          {activeSplitReceipt.extractionStatus && (
+                            <Badge
+                              variant={
+                                activeSplitReceipt.extractionStatus === "FAILED"
+                                  ? "danger"
+                                  : activeSplitReceipt.extractionStatus === "NEEDS_REVIEW"
+                                  ? "warning"
+                                  : "success"
+                              }
+                              size="sm"
+                            >
+                              AI: {activeSplitReceipt.extractionStatus}
+                            </Badge>
+                          )}
+                          {typeof activeSplitReceipt.confidenceScore === "number" && (
+                            <span className="font-mono text-zinc-300">
+                              Confidence {Math.round(activeSplitReceipt.confidenceScore * 100)}%
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <ReceiptCanvasPane
+                        embedded
+                        isOpen={!showReceiptModal}
+                        receipts={attachedReceipts}
+                        activeReceiptIdx={activeReceiptIdx}
+                        onChangeActiveReceiptIdx={setActiveReceiptIdx}
+                        zoom={receiptZoom}
+                        onChangeZoom={setReceiptZoom}
+                        rotation={receiptRotation}
+                        onChangeRotation={setReceiptRotation}
+                        isClosed={isClosed}
+                        isSaving={isSaving}
+                        onDeleteReceipt={handleDeleteReceipt}
+                        onClose={() => setShowReceiptModal(false)}
+                        onExpandFullscreen={() => setShowReceiptModal(true)}
+                      />
+                    </div>
+                  )}
+
+                  <div
+                    className={`grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 items-stretch relative ${
+                      hasSplitScreenReceipt ? "lg:col-span-7" : ""
+                    }`}
+                  >
+                    <div className="hidden lg:block absolute left-1/2 top-4 bottom-4 w-px bg-zinc-800 -translate-x-1/2 z-0" />
 
                   {activeExpense && activeTx && !isClosed && !isEditingExpense && !isEditingTx && (
                     <div className="hidden lg:flex absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20">
@@ -1667,6 +1912,8 @@ export default function DetailDrawer({
                     onCardAction={handleCardAction}
                     onCreateRule={onCreateRule}
                     onOpenAccrualPrefill={onOpenAccrualPrefill}
+                    onQuickCreateVendor={handleQuickCreateVendor}
+                    onQuickCreateCategory={handleQuickCreateCategory}
                     journalEntries={expenseJournalEntries}
                   />
 
@@ -1752,13 +1999,20 @@ export default function DetailDrawer({
                     linkPickerNode={type === "receipt" ? linkPickerNode : null}
                     onAllowTxClosed={setAllowConfirmTarget}
                     onCardAction={handleCardAction}
+                    onQuickCreateCategory={handleQuickCreateCategory}
                   />
+                </div>
                 </div>
               )}
 
               {((type === "transaction" && suggestedExpenseCandidates.length > 0) ||
                 (type === "receipt" && suggestedTransactionCandidates.length > 0)) && (
-                <div className="p-4 bg-blue-950/20 border border-blue-900/40 rounded-2xl">
+                <div
+                  ref={matchesContainerRef}
+                  tabIndex={-1}
+                  data-drawer-matches
+                  className="p-4 bg-blue-950/20 border border-blue-900/40 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                >
                   <SuggestedMatchesList
                     title={type === "transaction" ? "Suggested Expense Matches" : "Suggested Transaction Matches"}
                     subtitleText="Review scored match candidates below and approve if correct."
@@ -1797,6 +2051,12 @@ export default function DetailDrawer({
               )}
             </>
           )}
+        </div>
+
+        {/* Shortcut Keymap Legend */}
+        <div className="px-4 sm:px-5 py-2 border-t border-white/10 bg-[#050608] flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400 font-mono shrink-0">
+          <span>J/K Nav · A Approve · M Match · C Categorize · S Split · T Transfer · X Exclude</span>
+          <span>ESC Close</span>
         </div>
       </div>
 
@@ -1880,6 +2140,70 @@ export default function DetailDrawer({
           }}
         />
       )}
+
+      <Modal
+        isOpen={pairTransferOpen}
+        onClose={() => {
+          if (!isPairingTransfer) setPairTransferOpen(false);
+        }}
+        title="Pair Inter-Account Transfer"
+        maxWidth="md"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" onClick={() => setPairTransferOpen(false)} disabled={isPairingTransfer}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => void handleConfirmPairTransfer()}
+              disabled={!pairCounterpartId || isPairingTransfer}
+              isLoading={isPairingTransfer}
+            >
+              Pair Transfer
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs text-zinc-300">
+          <p>
+            Select the offsetting bank feed transaction to pair as an inter-account transfer:
+          </p>
+          {pairCandidates.length === 0 ? (
+            <div className="py-6 text-center text-zinc-500 border border-dashed border-white/10 rounded-lg">
+              No offsetting unlinked bank transactions found.
+            </div>
+          ) : (
+            <div className="max-h-64 overflow-y-auto divide-y divide-white/[0.06] border border-white/10 rounded-lg">
+              {pairCandidates.map((cand) => (
+                <label
+                  key={cand.id}
+                  className={`flex items-center justify-between gap-2 px-3 py-2 cursor-pointer hover:bg-white/[0.03] ${
+                    pairCounterpartId === cand.id ? "bg-emerald-500/10" : ""
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="radio"
+                      name="pair-counterpart"
+                      checked={pairCounterpartId === cand.id}
+                      onChange={() => setPairCounterpartId(cand.id)}
+                      className="accent-emerald-500"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-white truncate">{cand.description}</div>
+                      <div className="text-[11px] text-zinc-400 font-mono">
+                        {formatDate(cand.date)} · {cand.chartAccount?.name || "Bank"}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="font-mono font-semibold text-white shrink-0">
+                    {formatCurrency(cand.amount)}
+                  </span>
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+      </Modal>
     </>,
     document.body
   );

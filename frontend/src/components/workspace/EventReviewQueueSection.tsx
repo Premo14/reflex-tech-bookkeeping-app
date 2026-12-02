@@ -84,6 +84,7 @@ export function EventReviewQueueSection({
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<"date_desc" | "date_asc" | "amount_desc" | "amount_asc">("date_desc");
   const [currentPage, setCurrentPage] = useState(1);
+  const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
 
   // Inline bulk selection & batch resolution state
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -305,6 +306,46 @@ export function EventReviewQueueSection({
     const start = (safePage - 1) * PAGE_SIZE;
     return visibleRows.slice(start, start + PAGE_SIZE);
   }, [visibleRows, safePage]);
+
+  useEffect(() => {
+    if (paginatedRows.length === 0) return;
+    const onQueueKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (
+        (tag && ["INPUT", "TEXTAREA", "SELECT"].includes(tag)) ||
+        (e.target as HTMLElement | null)?.isContentEditable ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        document.querySelector('[role="dialog"], [aria-label="Close detail drawer"]')
+      ) {
+        return;
+      }
+      const lower = e.key.toLowerCase();
+      if (lower === "j" || lower === "k") {
+        e.preventDefault();
+        const currIdx = focusedRowKey ? paginatedRows.findIndex((r) => r.key === focusedRowKey) : -1;
+        const nextIdx =
+          lower === "j"
+            ? currIdx < paginatedRows.length - 1
+              ? currIdx + 1
+              : 0
+            : currIdx > 0
+            ? currIdx - 1
+            : paginatedRows.length - 1;
+        const target = paginatedRows[nextIdx];
+        if (target) setFocusedRowKey(target.key);
+      } else if (e.key === "Enter" && focusedRowKey) {
+        const target = paginatedRows.find((r) => r.key === focusedRowKey);
+        if (target) {
+          e.preventDefault();
+          onInspectRow(target, visibleRows);
+        }
+      }
+    };
+    window.addEventListener("keydown", onQueueKey);
+    return () => window.removeEventListener("keydown", onQueueKey);
+  }, [paginatedRows, focusedRowKey, onInspectRow, visibleRows]);
 
   const toggleRowSelection = (key: string) => {
     setSelected((prev) => {
@@ -788,7 +829,11 @@ export function EventReviewQueueSection({
                   <div
                     key={row.key}
                     className={`group flex items-center gap-3 px-4 sm:px-5 py-3.5 transition-colors ${
-                      isChecked ? "bg-emerald-500/[0.05]" : "hover:bg-white/[0.03]"
+                      focusedRowKey === row.key
+                        ? "bg-emerald-500/[0.08] ring-1 ring-inset ring-emerald-500/35"
+                        : isChecked
+                        ? "bg-emerald-500/[0.05]"
+                        : "hover:bg-white/[0.03]"
                     }`}
                   >
                     <input

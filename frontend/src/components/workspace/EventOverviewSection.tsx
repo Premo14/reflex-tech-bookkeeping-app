@@ -28,7 +28,15 @@ import { useLiveEvent } from "../../utils/useLiveSync";
 import { RealAccountPickerPopover, RealDatePresetPopover } from "./EventDateAndAccountFilters";
 import { OnboardingChecklistCard } from "./OnboardingChecklistCard";
 
-export type OverviewChartMode = "cashflow" | "net" | "categories" | "aging";
+export type OverviewChartMode = "cashflow" | "net" | "net_profit" | "categories" | "aging";
+
+interface ProfitTrendPoint {
+  period: string;
+  periodLabel: string;
+  revenue: number;
+  expenses: number;
+  netProfit: number;
+}
 
 const CATEGORY_PALETTE = [
   "#10b981",
@@ -63,6 +71,9 @@ interface EventOverviewSectionProps {
   refreshTrigger: number;
   onManageAccounts: () => void;
   onSelectCategoryAccount: (accountId: number) => void;
+  onSelectAccountForLedger?: (accountId: number) => void;
+  docsNeedReviewCount?: number;
+  onOpenDocumentsReview?: () => void;
   onOpenLedgerNeedsAttention: () => void;
   onOpenInvoices?: () => void;
   onOpenBills?: () => void;
@@ -90,6 +101,9 @@ export function EventOverviewSection({
   refreshTrigger,
   onManageAccounts,
   onSelectCategoryAccount,
+  onSelectAccountForLedger,
+  docsNeedReviewCount = 0,
+  onOpenDocumentsReview,
   onOpenLedgerNeedsAttention,
   onOpenInvoices,
   onOpenBills,
@@ -112,6 +126,8 @@ export function EventOverviewSection({
   const [chartMode, setChartMode] = useState<OverviewChartMode>("cashflow");
   const [chartExpanded, setChartExpanded] = useState(true);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [profitTrendPoints, setProfitTrendPoints] = useState<ProfitTrendPoint[]>([]);
+  const [isLoadingProfitTrend, setIsLoadingProfitTrend] = useState(false);
 
   const reqIdRef = useRef(0);
 
@@ -210,6 +226,85 @@ export function EventOverviewSection({
 
   const periods = useMemo(() => cashFlow?.periods ?? [], [cashFlow]);
 
+  const cashAndCardAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (a) =>
+          a.active &&
+          ["BANK", "SAVINGS", "CASH", "CREDIT_CARD", "LINE_OF_CREDIT", "CLEARING"].includes(
+            (a.subType || "").toUpperCase()
+          )
+      ),
+    [accounts]
+  );
+
+  // Lazy-fetch monthly Profit & Loss buckets only when "net_profit" trend mode is active
+  useEffect(() => {
+    if (chartMode !== "net_profit") return;
+    let active = true;
+    void Promise.resolve().then(async () => {
+      if (!active) return;
+      setIsLoadingProfitTrend(true);
+      try {
+        const monthKeys: string[] = [];
+        for (const p of periods) {
+          const ym = p.period.slice(0, 7);
+          if (/^\d{4}-\d{2}$/.test(ym) && !monthKeys.includes(ym)) {
+            monthKeys.push(ym);
+          }
+        }
+        if (monthKeys.length === 0 && startDate && endDate) {
+          const sY = Number(startDate.slice(0, 4));
+          const sM = Number(startDate.slice(5, 7));
+          const eY = Number(endDate.slice(0, 4));
+          const eM = Number(endDate.slice(5, 7));
+          if (sY && sM && eY && eM) {
+            let y = sY;
+            let m = sM;
+            while ((y < eY || (y === eY && m <= eM)) && monthKeys.length < 12) {
+              monthKeys.push(`${y}-${String(m).padStart(2, "0")}`);
+              m += 1;
+              if (m > 12) {
+                m = 1;
+                y += 1;
+              }
+            }
+          }
+        }
+        const slice = monthKeys.slice(-12);
+        const results = await Promise.allSettled(
+          slice.map(async (ym) => {
+            const [yStr, mStr] = ym.split("-");
+            const y = Number(yStr);
+            const m = Number(mStr);
+            const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+            const mStart = `${ym}-01`;
+            const mEnd = `${ym}-${String(lastDay).padStart(2, "0")}`;
+            const rep = await getProfitLoss(mStart, mEnd, basis);
+            return {
+              period: ym,
+              periodLabel: formatMonthLabel(ym),
+              revenue: rep?.totalRevenue ?? 0,
+              expenses: rep?.totalExpenses ?? 0,
+              netProfit: rep?.netIncome ?? (rep?.totalRevenue ?? 0) - (rep?.totalExpenses ?? 0),
+            };
+          })
+        );
+        if (!active) return;
+        const pts: ProfitTrendPoint[] = [];
+        for (const r of results) {
+          if (r.status === "fulfilled") pts.push(r.value);
+        }
+        setProfitTrendPoints(pts);
+      } finally {
+        if (active) setIsLoadingProfitTrend(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [chartMode, periods, startDate, endDate, basis]);
+
   const periodVelocity = useMemo(() => {
     let surplus = 0;
     let burn = 0;
@@ -282,13 +377,42 @@ export function EventOverviewSection({
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
+  const activeChartLength = chartMode === "net_profit" ? profitTrendPoints.length : periods.length;
+
   const { minChartVal, maxChartVal, yTicks } = useMemo(() => {
+    const emptyRes = {
+      minChartVal: 0,
+      maxChartVal: 1000,
+      yTicks: [0, 250, 500, 750, 1000],
+    };
+    if (chartMode === "net_profit") {
+      if (profitTrendPoints.length === 0) return emptyRes;
+      const values = profitTrendPoints.flatMap((p) => [
+        Math.max(0, p.revenue),
+        Math.max(0, p.expenses),
+        p.netProfit,
+      ]);
+      const rawMin = Math.min(0, ...values);
+      const rawMax = Math.max(0, ...values);
+      const span = Math.max(100, rawMax - rawMin);
+      const step = span >= 50000 ? 10000 : span >= 10000 ? 2000 : span >= 1000 ? 500 : 100;
+      const niceMax = rawMax === 0 && rawMin < 0 ? 0 : Math.max(step, Math.ceil(rawMax / step) * step);
+      const niceMin = rawMin < 0 ? -Math.ceil(Math.abs(rawMin) / step) * step : 0;
+      let ticks: number[] = [];
+      for (let i = 0; i <= 4; i++) {
+        ticks.push(niceMin + ((niceMax - niceMin) * i) / 4);
+      }
+      if (niceMin < 0 && niceMax > 0 && !ticks.some((t) => Math.abs(t) < 0.005)) {
+        const totalRange = Math.max(1, niceMax - niceMin);
+        ticks = ticks.filter((t) => Math.abs(t) >= totalRange * 0.14);
+        ticks.push(0);
+        ticks.sort((a, b) => a - b);
+      }
+      return { minChartVal: niceMin, maxChartVal: niceMax, yTicks: ticks };
+    }
+
     if (periods.length === 0) {
-      return {
-        minChartVal: 0,
-        maxChartVal: 1000,
-        yTicks: [0, 250, 500, 750, 1000],
-      };
+      return emptyRes;
     }
 
     const values =
@@ -320,12 +444,12 @@ export function EventOverviewSection({
       maxChartVal: niceMax,
       yTicks: ticks,
     };
-  }, [periods, chartMode]);
+  }, [periods, profitTrendPoints, chartMode]);
 
-  const labelStride = periods.length > 12 ? Math.ceil(periods.length / 8) : 1;
+  const labelStride = activeChartLength > 12 ? Math.ceil(activeChartLength / 8) : 1;
 
   const valueRange = Math.max(1, maxChartVal - minChartVal);
-  const slotW = plotW / Math.max(periods.length, 1);
+  const slotW = plotW / Math.max(activeChartLength, 1);
   const getY = useCallback(
     (val: number) => padTop + ((maxChartVal - val) / valueRange) * plotH,
     [maxChartVal, valueRange, plotH]
@@ -344,6 +468,16 @@ export function EventOverviewSection({
         : "",
     [periods.length, getXCenter, zeroY, netLinePoints]
   );
+  const profitLinePoints = useMemo(
+    () => profitTrendPoints.map((p, i) => `${getXCenter(i)},${getY(p.netProfit)}`).join(" "),
+    [profitTrendPoints, getXCenter, getY]
+  );
+  const activeProfitPoint =
+    hoveredIdx !== null && profitTrendPoints[hoveredIdx]
+      ? profitTrendPoints[hoveredIdx]
+      : profitTrendPoints.length > 0
+      ? profitTrendPoints[profitTrendPoints.length - 1]
+      : null;
 
   const activePeriodPoint =
     hoveredIdx !== null && periods[hoveredIdx]
@@ -413,6 +547,16 @@ export function EventOverviewSection({
               <span>{unlinkedTotal} unlinked in period</span>
             </button>
           )}
+          {docsNeedReviewCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenDocumentsReview}
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-xs font-mono text-sky-300 transition-colors cursor-pointer"
+              title="Inspect extracted receipts & documents needing review"
+            >
+              <span>{docsNeedReviewCount} Docs Need Review</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -446,6 +590,38 @@ export function EventOverviewSection({
           </div>
         </div>
       </div>
+
+      {/* Account Balances Strip */}
+      {cashAndCardAccounts.length > 0 && (
+        <div
+          aria-label="Account balances"
+          className="flex items-stretch gap-2.5 overflow-x-auto pb-1 custom-scrollbar"
+        >
+          {cashAndCardAccounts.map((acc) => (
+            <button
+              key={acc.id}
+              type="button"
+              onClick={() => (onSelectAccountForLedger || onSelectCategoryAccount)(acc.id)}
+              className="shrink-0 min-w-[175px] rounded-xl border border-white/10 bg-[#0a0c10] hover:border-emerald-500/35 hover:bg-white/[0.03] px-3 py-2.5 text-left transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-mono text-zinc-400">{acc.code}</span>
+                <Badge variant="neutral" size="sm">
+                  {acc.subType || acc.type}
+                </Badge>
+              </div>
+              <div className="text-xs font-medium text-zinc-200 truncate mt-1">{acc.name}</div>
+              <div
+                className={`text-sm font-bold font-mono tabular-nums mt-0.5 ${
+                  (acc.balance ?? 0) < 0 ? "text-amber-300" : "text-white"
+                }`}
+              >
+                {formatCurrency(acc.balance ?? 0)}
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Zone 1: 6-Card Executive KPI Strip */}
       <div
@@ -639,6 +815,7 @@ export function EventOverviewSection({
                     [
                       { id: "cashflow", label: "Cash Flow" },
                       { id: "net", label: "Net Cash" },
+                      { id: "net_profit", label: "Net Profit Trend" },
                       { id: "categories", label: "By Category" },
                       { id: "aging", label: "A/R vs A/P" },
                     ] as const
@@ -787,6 +964,153 @@ export function EventOverviewSection({
                         </div>
                       );
                     })()}
+                  </div>
+                )
+              ) : chartMode === "net_profit" ? (
+                isLoadingProfitTrend && profitTrendPoints.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-zinc-500">
+                    Loading monthly net profit trend…
+                  </div>
+                ) : profitTrendPoints.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-zinc-500">
+                    No Profit &amp; Loss periods recorded for this date range yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                      <div className="flex items-center gap-4">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-xs bg-emerald-400" />
+                          Revenue
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-xs bg-zinc-500" />
+                          Expenses
+                        </span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="w-3 h-0.5 rounded-full bg-cyan-400" />
+                          Net Profit
+                        </span>
+                      </div>
+                      {activeProfitPoint && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums text-[11px]">
+                          <span className="text-zinc-500">{activeProfitPoint.periodLabel}</span>
+                          <span className="text-emerald-400">Rev {formatCurrency(activeProfitPoint.revenue)}</span>
+                          <span className="text-zinc-300">Exp {formatCurrency(activeProfitPoint.expenses)}</span>
+                          <span
+                            className={`font-semibold ${
+                              activeProfitPoint.netProfit >= 0 ? "text-cyan-300" : "text-rose-400"
+                            }`}
+                          >
+                            Net {formatCurrency(activeProfitPoint.netProfit)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="w-full overflow-x-auto custom-scrollbar">
+                      <svg
+                        viewBox={`0 0 ${width} ${height}`}
+                        preserveAspectRatio="xMidYMid meet"
+                        className="w-full h-auto aspect-[920/210] min-h-[135px] max-h-[196px] min-w-[340px] select-none"
+                        role="img"
+                        aria-label="Net profit trend chart"
+                        onMouseLeave={() => setHoveredIdx(null)}
+                      >
+                        {yTicks.map((val, idx) => {
+                          const y = getY(val);
+                          const isZero = Math.abs(val) < 0.005;
+                          return (
+                            <g key={`np-${val}-${idx}`}>
+                              <line
+                                x1={padLeft}
+                                y1={y}
+                                x2={width - padRight}
+                                y2={y}
+                                stroke={
+                                  isZero
+                                    ? "rgba(255,255,255,0.18)"
+                                    : "var(--chart-grid, rgba(255,255,255,0.07))"
+                                }
+                                strokeDasharray={isZero ? undefined : "2 4"}
+                              />
+                              <text
+                                x={padLeft - 8}
+                                y={y + 3.5}
+                                textAnchor="end"
+                                className={`text-[10px] font-mono ${isZero ? "fill-zinc-300" : "fill-zinc-500"}`}
+                              >
+                                {formatCompactMoney(val)}
+                              </text>
+                            </g>
+                          );
+                        })}
+                        {profitTrendPoints.map((pt, idx) => {
+                          const center = getXCenter(idx);
+                          const barW = Math.min(24, Math.max(8, slotW * 0.24));
+                          const revY = getY(Math.max(0, pt.revenue));
+                          const expY = getY(Math.max(0, pt.expenses));
+                          const isHovered = hoveredIdx === idx;
+                          const shortLabel = pt.periodLabel.split(" ")[0];
+                          const showLabel =
+                            isHovered || idx % labelStride === 0 || idx === profitTrendPoints.length - 1;
+                          return (
+                            <g key={pt.period} onMouseEnter={() => setHoveredIdx(idx)} className="cursor-pointer">
+                              {isHovered && (
+                                <rect
+                                  x={padLeft + slotW * idx + 2}
+                                  y={padTop}
+                                  width={Math.max(4, slotW - 4)}
+                                  height={plotH}
+                                  rx={6}
+                                  fill="var(--chart-hover-band, rgba(255,255,255,0.04))"
+                                />
+                              )}
+                              <rect
+                                x={center - barW - 1.5}
+                                y={revY}
+                                width={barW}
+                                height={Math.max(2, zeroY - revY)}
+                                rx={3}
+                                fill={isHovered ? "#34d399" : "#10b981"}
+                                fillOpacity={isHovered ? 0.95 : 0.72}
+                              />
+                              <rect
+                                x={center + 1.5}
+                                y={expY}
+                                width={barW}
+                                height={Math.max(2, zeroY - expY)}
+                                rx={3}
+                                fill={isHovered ? "#a1a1aa" : "#52525b"}
+                                fillOpacity={isHovered ? 0.95 : 0.8}
+                              />
+                              {showLabel && (
+                                <text
+                                  x={center}
+                                  y={height - 6}
+                                  textAnchor="middle"
+                                  className={`text-[10px] font-mono ${
+                                    isHovered ? "fill-white font-semibold" : "fill-zinc-500"
+                                  }`}
+                                >
+                                  {shortLabel}
+                                </text>
+                              )}
+                            </g>
+                          );
+                        })}
+                        {profitTrendPoints.length > 1 && (
+                          <polyline
+                            fill="none"
+                            stroke="#22d3ee"
+                            strokeWidth={2}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            points={profitLinePoints}
+                            className="pointer-events-none"
+                          />
+                        )}
+                      </svg>
+                    </div>
                   </div>
                 )
               ) : periods.length === 0 ? (
