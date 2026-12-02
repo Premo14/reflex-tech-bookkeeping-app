@@ -732,7 +732,21 @@ func TestWatcherLoopAndProcessFileFallbacks(t *testing.T) {
 
 	// 5. processFile with .ofx bank statement routes through SafeMove + ParseOfx
 	ofxFile := filepath.Join(constants.GetInboxPath(), "stmt.ofx")
-	_ = os.WriteFile(ofxFile, []byte("invalid-ofx-content"), 0644)
+	validOFX := `OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+ENCODING:USASCII
+CHARSET:1252
+COMPRESSION:NONE
+OLDFILEUID:NONE
+NEWFILEUID:NONE
+
+<OFX>
+<SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>20260601120000<LANGUAGE>ENG<FI><ORG>TestBank<FID>100</FI></SONRS></SIGNONMSGSRSV1>
+<BANKMSGSRSV1><STMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>123<ACCTID>CHK-TEST-99<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><DTSTART>20260601<DTEND>20260630<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260605<TRNAMT>-12.00<FITID>OFX-PROC-1<NAME>Coffee</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>1000.00<DTASOF>20260630</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1>
+</OFX>`
+	_ = os.WriteFile(ofxFile, []byte(validOFX), 0644)
 	if err := processFile(ofxFile); err != nil {
 		t.Errorf("expected processFile(.ofx) to return nil after moving & calling ParseOfx, got %v", err)
 	}

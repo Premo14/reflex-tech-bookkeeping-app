@@ -36,29 +36,40 @@ func HashFile(filePath string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// ProcessBankStatementImmediate moves a bank statement (.ofx/.qfx/.qbo) from inbox to
+// ProcessBankStatementImmediate moves a bank statement (.ofx/.qfx/.qbo/.csv/.xlsx) from inbox to
 // processed and parses it immediately on the caller goroutine, bypassing the AI receipt queue.
-func ProcessBankStatementImmediate(filePath string) error {
+func ProcessBankStatementImmediate(filePath string) (*StatementImportResult, error) {
 	if db.DB == nil {
-		return nil
+		return nil, fmt.Errorf("database connection is nil")
 	}
 	if !acquireInFlight(filePath) {
-		return nil
+		return nil, nil
 	}
 	defer releaseInFlight(filePath)
 
 	fileExt := strings.ToLower(filepath.Ext(filePath))
 	if !constants.IsAllowedBankStatementExt(fileExt) {
-		return fmt.Errorf("file extension %s is not a bank statement", fileExt)
+		return nil, fmt.Errorf("file extension %s is not a bank statement", fileExt)
 	}
 	tempPath := filepath.Join(constants.GetProcessedPath(), fmt.Sprintf("%d%s", time.Now().UnixNano(), fileExt))
 	if err := constants.SafeMove(filePath, tempPath); err != nil {
-		return err
+		return nil, err
 	}
 	_ = os.Chmod(tempPath, 0644)
-	ParseOfx(tempPath)
+
+	var res *StatementImportResult
+	var parseErr error
+	if fileExt == ".csv" || fileExt == ".xlsx" {
+		res, parseErr = ParseCsvStatement(tempPath)
+	} else {
+		res, parseErr = ParseOfx(tempPath)
+	}
+	if parseErr != nil {
+		_ = os.Remove(tempPath)
+		return nil, parseErr
+	}
 	broadcastDataUpdated()
-	return nil
+	return res, nil
 }
 
 // processFile routes incoming files from the inbox.
@@ -78,15 +89,20 @@ func processFile(filePath string) error {
 		return fmt.Errorf("file extension %s not allowed", fileExt)
 	}
 
-	// If ext is bank statement, hash raw file, move to processed, and route to parser (.ofx/.qfx/.qbo)
+	// If ext is bank statement, route to spreadsheet/OFX parser (.ofx/.qfx/.qbo/.csv/.xlsx)
 	if constants.IsAllowedBankStatementExt(fileExt) {
 		tempPath := filepath.Join(constants.GetProcessedPath(), fmt.Sprintf("%d%s", time.Now().UnixNano(), fileExt))
 		if err := constants.SafeMove(filePath, tempPath); err != nil {
 			return err
 		}
 		_ = os.Chmod(tempPath, 0644) // Restrict permissions (owner rw, world readable only)
-		ParseOfx(tempPath)
-		return nil
+		var parseErr error
+		if fileExt == ".csv" || fileExt == ".xlsx" {
+			_, parseErr = ParseCsvStatement(tempPath)
+		} else {
+			_, parseErr = ParseOfx(tempPath)
+		}
+		return parseErr
 	}
 
 	// Receipts need the local AI. While it is still downloading models / starting up, hold the
@@ -163,7 +179,8 @@ func processFile(filePath string) error {
 		}
 	}
 
-	if db.DB == nil {
+	database := db.DB
+	if database == nil {
 		return nil
 	}
 
@@ -191,7 +208,7 @@ func processFile(filePath string) error {
 		UploadedBy:       "Owner",
 		FileSizeBytes:    fileSize,
 	}
-	if err := db.DB.Create(&receipt).Error; err != nil {
+	if err := database.Create(&receipt).Error; err != nil {
 		if tempConvertedPNG != "" {
 			_ = os.Remove(tempConvertedPNG)
 		}

@@ -53,9 +53,12 @@ func TestIsAllowedBankStatementExt(t *testing.T) {
 		{"empty string", "", false},
 		{"just dot", ".", false},
 		{"whitespace trimmed", "  .ofx  ", true},
-		{"csv not allowed", ".csv", false},
-		{"xlsx not allowed", ".xlsx", false},
+		{"csv allowed", ".csv", true},
+		{"xlsx allowed", ".xlsx", true},
 		{"pdf not allowed", ".pdf", false},
+		{"exe not allowed", ".exe", false},
+		{"txt not allowed", ".txt", false},
+		{"doc not allowed", ".doc", false},
 	}
 
 	for _, tt := range tests {

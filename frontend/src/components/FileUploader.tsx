@@ -84,6 +84,10 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
     setError(null);
     let successCount = 0;
     let queuedCount = 0;
+    let totalImported = 0;
+    let totalSkipped = 0;
+    let hasStatementCounts = false;
+    let mappingNeededCount = 0;
     const errors: string[] = [];
 
     // When bulk-dropping an entire folder/Desktop selection, skip directories (no extension) and OS dotfiles.
@@ -101,6 +105,14 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
           if (res?.queued) {
             queuedCount++;
           }
+          if (typeof res?.imported === "number" || typeof res?.skippedDuplicates === "number") {
+            hasStatementCounts = true;
+            totalImported += res?.imported ?? 0;
+            totalSkipped += res?.skippedDuplicates ?? 0;
+          }
+          if (res?.needsColumnMapping) {
+            mappingNeededCount++;
+          }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Failed to upload file";
           errors.push(uploadList.length > 1 ? `${file.name}: ${msg}` : msg);
@@ -114,16 +126,27 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
         if (onUploadSuccess) {
           onUploadSuccess({ queuedOnly: queuedCount > 0 });
         }
+        const statementSummary = hasStatementCounts
+          ? ` Imported ${totalImported} transaction${totalImported === 1 ? "" : "s"}${
+              totalSkipped > 0 ? ` (${totalSkipped} duplicate${totalSkipped === 1 ? "" : "s"} skipped)` : ""
+            }.`
+          : "";
+        const mappingNote =
+          mappingNeededCount > 0
+            ? ` ${mappingNeededCount} spreadsheet${mappingNeededCount === 1 ? "" : "s"} need manual column mapping.`
+            : "";
         await alert({
           title: queuedCount > 0 ? "Added to AI Queue" : "Upload Complete",
           message:
             queuedCount > 0
               ? queuedCount === successCount
                 ? `${queuedCount} ${queuedCount === 1 ? "file" : "files"} uploaded and added to the AI queue! ${queuedCount === 1 ? "It" : "They"} will be processed automatically once the local AI is ready.`
-                : `${successCount} files uploaded (${queuedCount} queued for AI, ${successCount - queuedCount} processed immediately).`
-              : successCount > 1
-                ? `${successCount} files uploaded successfully! They are now being processed.`
-                : "File uploaded successfully! It is now being processed.",
+                : `${successCount} files uploaded (${queuedCount} queued for AI, ${successCount - queuedCount} processed immediately).${statementSummary}${mappingNote}`
+              : hasStatementCounts
+                ? `${successCount} ${successCount === 1 ? "file" : "files"} processed.${statementSummary}${mappingNote}`
+                : successCount > 1
+                  ? `${successCount} files uploaded successfully! They are now being processed.`
+                  : "File uploaded successfully! It is now being processed.",
         });
       }
     } finally {
@@ -200,7 +223,7 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
           multiple
           className="hidden"
           onChange={handleFileChange}
-          accept=".png,.jpg,.jpeg,.webp,.heic,.pdf,.ofx,.qfx,.qbo"
+          accept=".png,.jpg,.jpeg,.webp,.heic,.pdf,.ofx,.qfx,.qbo,.csv,.xlsx"
           aria-label="Select files to upload"
         />
 
@@ -228,7 +251,7 @@ export default function FileUploader({ onUploadSuccess }: FileUploaderProps) {
         <h3 className="text-lg font-semibold text-white mb-1">Upload Files</h3>
         <p className="text-sm text-zinc-400">Drag & drop or click to browse</p>
         <p className="text-xs text-zinc-400 mt-4 font-mono">
-          Accepts: .png, .jpg, .heic, .pdf, .ofx, .qfx
+          Accepts: .png, .jpg, .heic, .webp, .pdf, .ofx, .qfx, .qbo, .csv, .xlsx
         </p>
 
         {error && (

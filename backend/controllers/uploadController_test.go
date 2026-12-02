@@ -248,7 +248,21 @@ func TestUploadFile_QueuedWhileAINotReady(t *testing.T) {
 	require.Equal(t, true, up["queued"])
 
 	// ...bank statements are not (they never need the AI).
-	req = newMultipartRequest(http.MethodPost, "/upload", "file", "stmt.ofx", []byte("ofx data"))
+	validOFX := `OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+ENCODING:USASCII
+CHARSET:1252
+COMPRESSION:NONE
+OLDFILEUID:NONE
+NEWFILEUID:NONE
+
+<OFX>
+<SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>20260601120000<LANGUAGE>ENG<FI><ORG>TestBank<FID>100</FI></SONRS></SIGNONMSGSRSV1>
+<BANKMSGSRSV1><STMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>123<ACCTID>CHK-QUEUE-1<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><DTSTART>20260601<DTEND>20260630<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260605<TRNAMT>-10.00<FITID>QUEUE-OFX-1<NAME>Test</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>100.00<DTASOF>20260630</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1>
+</OFX>`
+	req = newMultipartRequest(http.MethodPost, "/upload", "file", "stmt.ofx", []byte(validOFX))
 	resp, err = app.Test(req)
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
@@ -289,7 +303,21 @@ func TestUploadFile_OFX(t *testing.T) {
 	app := newTestApp()
 	app.Post("/upload", UploadFile)
 
-	req := newMultipartRequest(http.MethodPost, "/upload", "file", "test.ofx", []byte("ofx data"))
+	validOFX := `OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+ENCODING:USASCII
+CHARSET:1252
+COMPRESSION:NONE
+OLDFILEUID:NONE
+NEWFILEUID:NONE
+
+<OFX>
+<SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>20260601120000<LANGUAGE>ENG<FI><ORG>TestBank<FID>100</FI></SONRS></SIGNONMSGSRSV1>
+<BANKMSGSRSV1><STMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>123<ACCTID>CHK-UPL-1<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><DTSTART>20260601<DTEND>20260630<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20260605<TRNAMT>-15.00<FITID>UPL-OFX-1<NAME>Hardware</STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>500.00<DTASOF>20260630</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1>
+</OFX>`
+	req := newMultipartRequest(http.MethodPost, "/upload", "file", "test.ofx", []byte(validOFX))
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
@@ -634,13 +662,84 @@ func TestUploadFile_OFXTextAccepted(t *testing.T) {
 	app := newTestApp()
 	app.Post("/upload", UploadFile)
 
-	ofxData := `<?xml version="1.0" encoding="UTF-8"?>
-OFXHEADER:100
-OFXEOF`
+	ofxData := `OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+ENCODING:USASCII
+CHARSET:1252
+COMPRESSION:NONE
+OLDFILEUID:NONE
+NEWFILEUID:NONE
+
+<OFX>
+<SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS><DTSERVER>20260601120000<LANGUAGE>ENG</SONRS></SIGNONMSGSRSV1>
+<BANKMSGSRSV1><STMTTRNRS><TRNUID>1<STATUS><CODE>0<SEVERITY>INFO</STATUS><STMTRS><CURDEF>USD<BANKACCTFROM><BANKID>123<ACCTID>CHK-TXT-1<ACCTTYPE>CHECKING</BANKACCTFROM><BANKTRANLIST><DTSTART>20260601<DTEND>20260630</BANKTRANLIST><LEDGERBAL><BALAMT>100.00<DTASOF>20260630</LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1>
+</OFX>`
 	req := newMultipartRequest(http.MethodPost, "/upload", "file", "test.ofx", []byte(ofxData))
 	resp, err := app.Test(req)
 	require.NoError(t, err)
 	require.Equal(t, 200, resp.StatusCode)
+}
+
+func TestUploadFile_CSVAndXLSXBankStatements_DuplicateCountAndMalformed422(t *testing.T) {
+	setupUploadDirs()
+	testDB := setupTestDB(t)
+	defer teardownTestDB()
+	db.InitSchemaAndSeed(testDB)
+
+	app := newTestApp()
+	app.Post("/upload", UploadFile)
+
+	// 1. Valid CSV upload -> 200 with imported == 2, skippedDuplicates == 0
+	csvData := "Date,Description,Amount\n2026-04-01,Cloud Hosting,-120.00\n2026-04-02,Customer Payment,850.00\n"
+	req := newMultipartRequest(http.MethodPost, "/upload", "file", "checking_apr.csv", []byte(csvData))
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, 200, resp.StatusCode)
+	var body1 map[string]interface{}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body1))
+	require.Equal(t, float64(2), body1["imported"])
+	require.Equal(t, float64(0), body1["skippedDuplicates"])
+
+	// 2. Re-upload identical CSV -> 200 with imported == 0, skippedDuplicates == 2
+	reqDup := newMultipartRequest(http.MethodPost, "/upload", "file", "checking_apr.csv", []byte(csvData))
+	respDup, err := app.Test(reqDup)
+	require.NoError(t, err)
+	require.Equal(t, 200, respDup.StatusCode)
+	var body2 map[string]interface{}
+	require.NoError(t, json.NewDecoder(respDup.Body).Decode(&body2))
+	require.Equal(t, float64(0), body2["imported"])
+	require.Equal(t, float64(2), body2["skippedDuplicates"])
+
+	// 3. Valid XLSX upload -> 200 with imported == 2
+	xlsxBytes, err := utils.BuildWorkbookBytes([]utils.XLSXSheetSpec{
+		{
+			Name:    "Statement",
+			Headers: []string{"Date", "Description", "Amount"},
+			Rows: [][]interface{}{
+				{"2026-04-03", "XLSX Software Fee", -45.00},
+				{"2026-04-04", "XLSX Deposit", 1200.00},
+			},
+		},
+	})
+	require.NoError(t, err)
+	reqXlsx := newMultipartRequest(http.MethodPost, "/upload", "file", "checking_apr.xlsx", xlsxBytes)
+	respXlsx, err := app.Test(reqXlsx)
+	require.NoError(t, err)
+	require.Equal(t, 200, respXlsx.StatusCode)
+	var body3 map[string]interface{}
+	require.NoError(t, json.NewDecoder(respXlsx.Body).Decode(&body3))
+	require.Equal(t, float64(2), body3["imported"])
+
+	// 4. Malformed OFX -> HTTP 422 Unprocessable Entity with error message
+	reqBadOfx := newMultipartRequest(http.MethodPost, "/upload", "file", "broken.ofx", []byte("not an ofx statement"))
+	respBad, err := app.Test(reqBadOfx)
+	require.NoError(t, err)
+	require.Equal(t, 422, respBad.StatusCode)
+	var bodyBad map[string]interface{}
+	require.NoError(t, json.NewDecoder(respBad.Body).Decode(&bodyBad))
+	require.NotEmpty(t, bodyBad["error"])
 }
 
 func TestUploadReceiptToExpense_DuplicateDetected(t *testing.T) {

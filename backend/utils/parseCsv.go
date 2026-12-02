@@ -2,12 +2,9 @@ package utils
 
 import (
 	"crypto/sha256"
-	"encoding/csv"
 	"fmt"
-	"io"
 	"log"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -96,28 +93,21 @@ func cleanCSVAmount(s string) (float64, error) {
 	return math.Round(val*100) / 100, nil
 }
 
-// ParseCsvStatement imports bank transactions from standard bank CSV exports.
-func ParseCsvStatement(filePath string) {
-	f, err := os.Open(filePath)
-	if err != nil {
-		log.Printf("CSV Import: cannot open file %s: %v", filePath, err)
-		return
+// ParseCsvStatement imports bank transactions from standard bank CSV or XLSX exports.
+func ParseCsvStatement(filePath string) (*StatementImportResult, error) {
+	if db.DB == nil {
+		return nil, fmt.Errorf("database connection is nil")
 	}
-	defer f.Close()
 
-	reader := csv.NewReader(f)
-	reader.FieldsPerRecord = -1 // Allow variable column counts
-	reader.TrimLeadingSpace = true
-
-	rows, err := reader.ReadAll()
-	if err != nil && err != io.EOF {
-		log.Printf("CSV Import: failed to read CSV rows: %v", err)
-		return
+	rows, err := ReadSpreadsheetRows(filePath)
+	if err != nil {
+		log.Printf("CSV/XLSX Import: failed to read rows from %s: %v", filePath, err)
+		return nil, fmt.Errorf("failed to read spreadsheet statement: %w", err)
 	}
 
 	if len(rows) < 2 {
-		log.Printf("CSV Import: file has fewer than 2 rows (no data)")
-		return
+		log.Printf("CSV/XLSX Import: file has fewer than 2 rows (no data)")
+		return nil, fmt.Errorf("spreadsheet file has fewer than 2 rows (no transaction data)")
 	}
 
 	// Identify column indexes from the header row
@@ -169,8 +159,20 @@ func ParseCsvStatement(filePath string) {
 	}
 
 	if headerIdx == -1 {
-		log.Printf("CSV Import: could not detect required bank statement headers (Date, Description, Amount) in %s", filePath)
-		return
+		log.Printf("CSV/XLSX Import: could not detect required bank statement headers in %s", filePath)
+		var sample [][]string
+		if len(rows) > 1 {
+			end := len(rows)
+			if end > 6 {
+				end = 6
+			}
+			sample = rows[1:end]
+		}
+		return &StatementImportResult{
+			NeedsColumnMapping: true,
+			PreviewHeaders:     rows[0],
+			SampleRows:         sample,
+		}, nil
 	}
 
 	// Default description column if missing
@@ -373,14 +375,19 @@ func ParseCsvStatement(filePath string) {
 	}
 
 	if len(parsedTransactions) == 0 {
-		log.Printf("CSV Import: no valid transactions extracted from %s", filePath)
-		return
+		log.Printf("CSV/XLSX Import: no valid transactions extracted from %s", filePath)
+		return nil, fmt.Errorf("no valid transactions with parseable dates and amounts found in spreadsheet")
+	}
+
+	extLower := strings.ToLower(filepath.Ext(filePath))
+	if extLower == "" {
+		extLower = ".csv"
 	}
 
 	// Create BankStatement header record
 	bankStatement := models.BankStatement{
 		DocumentURI:    filePath,
-		FileExt:        ".csv",
+		FileExt:        extLower,
 		AccountID:      accountID,
 		Institution:    accountLabel,
 		AccountSubType: subType,
@@ -391,7 +398,7 @@ func ParseCsvStatement(filePath string) {
 
 	if err := db.DB.Create(&bankStatement).Error; err != nil {
 		log.Printf("CSV Import: failed to create BankStatement record: %v", err)
-		return
+		return nil, fmt.Errorf("failed to create bank statement record: %w", err)
 	}
 
 	// Link transactions to statement and apply automated bank rules
@@ -414,7 +421,7 @@ func ParseCsvStatement(filePath string) {
 
 	if chartAccountID == nil {
 		log.Printf("CSV Import: aborting insert for %s because chartAccountID is nil", baseName)
-		return
+		return nil, fmt.Errorf("could not resolve target chart account for spreadsheet statement")
 	}
 
 	// Insert ignoring duplicates via per-account (chart_account_id, fit_id) unique constraint
@@ -425,15 +432,32 @@ func ParseCsvStatement(filePath string) {
 
 	if res.Error != nil {
 		log.Printf("CSV Import: error saving transactions: %v", res.Error)
-		return
+		return nil, fmt.Errorf("failed to store spreadsheet transactions: %w", res.Error)
 	}
 
-	newCount := res.RowsAffected
-	dupCount := int64(len(parsedTransactions)) - newCount
+	newCount := int(res.RowsAffected)
+	dupCount := len(parsedTransactions) - newCount
 	log.Printf("CSV Import: successfully processed %d transactions (%d new, %d duplicates skipped) from %s into ChartAccount %v",
 		len(parsedTransactions), newCount, dupCount, baseName, chartAccountID)
 
 	// Trigger real-time live events and auto-reconciliation
 	events.Broadcast("TRANSACTION_CREATED", nil)
 	RunReconciliation()
+
+	var acctIDUint uint
+	var acctName string
+	if chartAccountID != nil {
+		acctIDUint = *chartAccountID
+		var acct models.ChartAccount
+		if findErr := db.DB.First(&acct, *chartAccountID).Error; findErr == nil {
+			acctName = acct.Name
+		}
+	}
+	return &StatementImportResult{
+		Imported:          newCount,
+		SkippedDuplicates: dupCount,
+		StatementID:       bankStatement.ID,
+		AccountID:         acctIDUint,
+		AccountName:       acctName,
+	}, nil
 }

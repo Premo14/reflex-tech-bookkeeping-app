@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"math"
@@ -30,23 +31,39 @@ import (
 //
 //	Transactions are NOT auto-assigned to any accounting period. They are stored freely
 //	and appear in any user-created period whose date range covers their date.
-func ParseOfx(filePath string) {
+// StatementImportResult captures structured bank statement import counts, account info,
+// and optional preview headers when CSV/XLSX header auto-detection needs manual mapping.
+type StatementImportResult struct {
+	Imported           int        `json:"imported"`
+	SkippedDuplicates  int        `json:"skippedDuplicates"`
+	StatementID        uint       `json:"statementId,omitempty"`
+	AccountID          uint       `json:"accountId,omitempty"`
+	AccountName        string     `json:"accountName,omitempty"`
+	NeedsColumnMapping bool       `json:"needsColumnMapping,omitempty"`
+	PreviewHeaders     []string   `json:"previewHeaders,omitempty"`
+	SampleRows         [][]string `json:"sampleRows,omitempty"`
+}
+
+func ParseOfx(filePath string) (*StatementImportResult, error) {
 	if db.DB == nil {
-		return
+		return nil, fmt.Errorf("database connection is nil")
 	}
 	fileExt := filepath.Ext(filePath)
 
-	f, err := os.Open(filePath)
+	rawBytes, err := os.ReadFile(filePath)
 	if err != nil {
 		fmt.Printf("can't open file: %v\n", err)
-		return
+		return nil, fmt.Errorf("cannot read OFX file: %w", err)
 	}
-	defer f.Close()
+	upperRaw := strings.ToUpper(string(rawBytes))
+	if (strings.Contains(upperRaw, "<QBXML") || strings.Contains(upperRaw, "<?QBXML")) && !strings.Contains(upperRaw, "<OFX>") {
+		return nil, fmt.Errorf("Intuit QBXML .qbo files are not supported by the OFX parser; please export as CSV, XLSX, or OFX/QFX")
+	}
 
-	resp, err := ofxgo.ParseResponse(f)
+	resp, err := ofxgo.ParseResponse(bytes.NewReader(rawBytes))
 	if err != nil {
 		fmt.Printf("can't parse response: %v\n", err)
-		return
+		return nil, fmt.Errorf("failed to parse OFX/QFX/QBO statement: %w", err)
 	}
 
 	var accountID string
@@ -66,7 +83,7 @@ func ParseOfx(filePath string) {
 		stmtResp, ok := resp.Bank[0].(*ofxgo.StatementResponse)
 		if !ok {
 			log.Println("Could not parse StatementResponse")
-			return
+			return nil, fmt.Errorf("could not parse OFX bank statement response")
 		}
 		accountID = strings.TrimSpace(stmtResp.BankAcctFrom.AcctID.String())
 		bankID = strings.TrimSpace(stmtResp.BankAcctFrom.BankID.String())
@@ -90,7 +107,7 @@ func ParseOfx(filePath string) {
 		ccStmtResp, ok := resp.CreditCard[0].(*ofxgo.CCStatementResponse)
 		if !ok {
 			log.Println("Could not parse CCStatementResponse")
-			return
+			return nil, fmt.Errorf("could not parse OFX credit card statement response")
 		}
 		accountID = strings.TrimSpace(ccStmtResp.CCAcctFrom.AcctID.String())
 		bankID = "" // Credit cards typically don't have a routing/bank ID in OFX
@@ -108,7 +125,7 @@ func ParseOfx(filePath string) {
 		transactions = ccStmtResp.BankTranList.Transactions
 	} else {
 		log.Println("No bank or credit card statement found in OFX")
-		return
+		return nil, fmt.Errorf("no bank or credit card statement block found in OFX file")
 	}
 
 	// Check Tier 1 BANK_FEED rules before falling back to Smart Adoption / auto-creation
@@ -169,7 +186,7 @@ func ParseOfx(filePath string) {
 	// Save the statement to get its auto-increment ID
 	if err := db.DB.Create(&bankStatement).Error; err != nil {
 		log.Println("Error creating BankStatement:", err)
-		return
+		return nil, fmt.Errorf("failed to create bank statement record: %w", err)
 	}
 
 	// Rename the OFX file to match the new statement ID for consistent storage naming
@@ -225,27 +242,47 @@ func ParseOfx(filePath string) {
 		dbTransactions = append(dbTransactions, dbTx)
 	}
 
+	var imported, skipped int
 	if len(dbTransactions) > 0 {
 		if chartAccountID == nil {
 			log.Println("OFX Import: aborting insert because chartAccountID is nil")
-			return
+			return nil, fmt.Errorf("could not resolve a target chart account for OFX statement")
 		}
 		// Bulk insert transactions.
 		// OnConflict ignores duplicates scoped per (chart_account_id, fit_id) — safe for overlapping statement ranges.
-		err = db.DB.Clauses(clause.OnConflict{
+		res := db.DB.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "chart_account_id"}, {Name: "fit_id"}},
 			DoNothing: true,
-		}).Create(&dbTransactions).Error
+		}).Create(&dbTransactions)
 
-		if err != nil {
-			log.Println("Error bulk inserting transactions:", err)
-		} else {
-			log.Printf("Successfully imported %d transactions from OFX\n", len(dbTransactions))
+		if res.Error != nil {
+			log.Println("Error bulk inserting transactions:", res.Error)
+			return nil, fmt.Errorf("failed to store OFX transactions: %w", res.Error)
 		}
+		imported = int(res.RowsAffected)
+		skipped = len(dbTransactions) - imported
+		log.Printf("Successfully imported %d transactions from OFX (%d duplicates skipped)\n", imported, skipped)
 	}
 
 	// Trigger reconciliation to link any waiting expenses to the newly imported transactions
 	RunReconciliation()
+
+	var acctIDUint uint
+	var acctName string
+	if chartAccountID != nil {
+		acctIDUint = *chartAccountID
+		var acct models.ChartAccount
+		if findErr := db.DB.First(&acct, *chartAccountID).Error; findErr == nil {
+			acctName = acct.Name
+		}
+	}
+	return &StatementImportResult{
+		Imported:          imported,
+		SkippedDuplicates: skipped,
+		StatementID:       bankStatement.ID,
+		AccountID:         acctIDUint,
+		AccountName:       acctName,
+	}, nil
 }
 
 // buildOfxDescription combines OFX Name and Memo without repeating identical or redundant strings.

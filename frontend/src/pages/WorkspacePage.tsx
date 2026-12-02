@@ -546,6 +546,8 @@ export default function WorkspacePage() {
     setIsWindowUploading(true);
     let successCount = 0;
     let queuedCount = 0;
+    let totalImported = 0;
+    let totalSkipped = 0;
     const errors: string[] = [];
 
     try {
@@ -554,6 +556,10 @@ export default function WorkspacePage() {
           const res = await uploadFile(file);
           successCount++;
           if (res?.queued) queuedCount++;
+          if (typeof res?.imported === "number" || typeof res?.skippedDuplicates === "number") {
+            totalImported += res?.imported ?? 0;
+            totalSkipped += res?.skippedDuplicates ?? 0;
+          }
         } catch (err) {
           errors.push(`${file.name}: ${err instanceof Error ? err.message : "Upload failed"}`);
         }
@@ -561,10 +567,18 @@ export default function WorkspacePage() {
       if (successCount > 0) {
         await refreshAIStatus();
         await refreshAllData();
+        const importCounts =
+          totalImported > 0 || totalSkipped > 0
+            ? ` — imported ${totalImported} transaction(s)${
+                totalSkipped > 0 ? ` (${totalSkipped} duplicate(s) skipped)` : ""
+              }`
+            : "";
         showToast(
           queuedCount > 0
-            ? `Uploaded ${successCount} file(s) (${queuedCount} queued for Local AI)`
-            : `Uploaded ${successCount} file(s) — processing now`
+            ? `Uploaded ${successCount} file(s) (${queuedCount} queued for Local AI)${importCounts}`
+            : importCounts
+              ? `Uploaded ${successCount} file(s)${importCounts}`
+              : `Uploaded ${successCount} file(s) — processing now`
         );
       }
       if (errors.length > 0) {
@@ -824,7 +838,7 @@ export default function WorkspacePage() {
             </div>
             <div className="text-base font-semibold text-white">Drop anywhere to upload</div>
             <p className="text-xs text-zinc-300">
-              Receipts (.png, .jpg, .heic, .webp, .pdf) &amp; Bank Statements (.ofx, .qfx, .qbo)
+              Receipts (.png, .jpg, .heic, .webp, .pdf) &amp; Bank Statements (.ofx, .qfx, .qbo, .csv, .xlsx)
             </p>
           </div>
         </div>

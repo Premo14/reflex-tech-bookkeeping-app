@@ -153,21 +153,55 @@ func UploadFile(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to save file"})
 	}
 	// Validate the saved file's magic bytes to reject disguised files (skip text bank statement formats)
-	if ext != ".ofx" && ext != ".qfx" && ext != ".qbo" {
+	if ext != ".ofx" && ext != ".qfx" && ext != ".qbo" && ext != ".csv" && ext != ".xlsx" {
 		if err := validateMIME(savePath, ext); err != nil {
 			os.Remove(savePath)
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "File content does not match extension"})
 		}
+	} else if ext == ".xlsx" {
+		f, openErr := os.Open(savePath)
+		if openErr != nil {
+			os.Remove(savePath)
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid .xlsx file"})
+		}
+		var sig [4]byte
+		n, _ := io.ReadFull(f, sig[:])
+		_ = f.Close()
+		if n < 4 || !bytes.Equal(sig[:4], []byte{0x50, 0x4B, 0x03, 0x04}) {
+			os.Remove(savePath)
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid .xlsx file"})
+		}
 	}
 	_ = os.Chmod(savePath, 0644)
 
-	// Bank statements (.ofx/.qfx/.qbo) do not go to the AI and must be processed immediately.
+	// Bank statements (.ofx/.qfx/.qbo/.csv/.xlsx) do not go to the AI and must be processed immediately.
 	if constants.IsAllowedBankStatementExt(ext) {
-		_ = utils.ProcessBankStatementImmediate(savePath)
-		return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		res, parseErr := utils.ProcessBankStatementImmediate(savePath)
+		if parseErr != nil {
+			return c.Status(fiber.StatusUnprocessableEntity).JSON(fiber.Map{
+				"status": "error",
+				"error":  parseErr.Error(),
+			})
+		}
+		resp := fiber.Map{
 			"status": "success",
 			"queued": false,
-		})
+		}
+		if res != nil {
+			resp["imported"] = res.Imported
+			resp["skippedDuplicates"] = res.SkippedDuplicates
+			resp["statementId"] = res.StatementID
+			resp["accountId"] = res.AccountID
+			resp["accountName"] = res.AccountName
+			resp["needsColumnMapping"] = res.NeedsColumnMapping
+			if len(res.PreviewHeaders) > 0 {
+				resp["previewHeaders"] = res.PreviewHeaders
+			}
+			if len(res.SampleRows) > 0 {
+				resp["sampleRows"] = res.SampleRows
+			}
+		}
+		return c.Status(fiber.StatusOK).JSON(resp)
 	}
 
 	// Receipts need the local AI. Enqueue them sequentially so bulk uploads process one at a time.

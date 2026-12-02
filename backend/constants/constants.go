@@ -43,9 +43,11 @@ That is why it is a map of structs that is only available by
 calling IsAllowedBankStatementExt()
 */
 var allowedBankStatementExt = map[string]struct{}{
-	".ofx": {},
-	".qfx": {},
-	".qbo": {},
+	".ofx":  {},
+	".qfx":  {},
+	".qbo":  {},
+	".csv":  {},
+	".xlsx": {},
 }
 
 // Checks if extension is allowed by bank statements

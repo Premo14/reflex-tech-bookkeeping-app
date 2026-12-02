@@ -429,6 +429,14 @@ export interface FlaggedItemsFilters {
 export interface FileUploadResponse {
   status: string;
   queued?: boolean;
+  imported?: number;
+  skippedDuplicates?: number;
+  statementId?: number;
+  accountId?: number;
+  accountName?: string;
+  needsColumnMapping?: boolean;
+  previewHeaders?: string[];
+  sampleRows?: string[][];
 }
 
 export interface AIModelState {
