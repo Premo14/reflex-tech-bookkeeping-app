@@ -293,7 +293,7 @@ func RestoreDatabaseSnapshot(c fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to capture safety snapshot before restore: " + err.Error()})
 	}
 
-	if err := ApplySystemBackupPayload(db.DB, &payload); err != nil {
+	if err := ApplySystemBackupPayloadWithMode(db.DB, &payload, true); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to restore snapshot: " + err.Error()})
 	}
 

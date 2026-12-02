@@ -185,3 +185,118 @@ func TestSnapshotController_LifecycleRestoreAndRetention(t *testing.T) {
 	}
 	respDel.Body.Close()
 }
+
+func TestSnapshotRestore_PreservesManualJEsAndRemovesPostSnapshotRecords(t *testing.T) {
+	testDB := setupSnapshotTestDB(t)
+	chk := models.ChartAccount{Code: "1010", Name: "Checking", Type: "ASSET", NormalBalance: "DEBIT", Active: true}
+	capAcc := models.ChartAccount{Code: "3010", Name: "Owner Capital", Type: "EQUITY", NormalBalance: "CREDIT", Active: true}
+	if err := testDB.Create(&chk).Error; err != nil {
+		t.Fatalf("failed to create 1010: %v", err)
+	}
+	if err := testDB.Create(&capAcc).Error; err != nil {
+		t.Fatalf("failed to create 3010: %v", err)
+	}
+
+	day := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	manualJE := models.JournalEntry{
+		EntryNumber: "JE-MAN-001",
+		EntryDate:   day,
+		CashDate:    &day,
+		Memo:        "Owner Capital Contribution",
+		SourceType:  "MANUAL",
+		Status:      "POSTED",
+		BasisScope:  "BOTH",
+		IsManual:    true,
+		Lines: []models.JournalLine{
+			{LineOrder: 0, ChartAccountID: chk.ID, Debit: models.NewMoney(500.00), Description: "Deposit"},
+			{LineOrder: 1, ChartAccountID: capAcc.ID, Credit: models.NewMoney(500.00), Description: "Capital"},
+		},
+	}
+	if err := testDB.Create(&manualJE).Error; err != nil {
+		t.Fatalf("failed to create manual JE: %v", err)
+	}
+	if err := testDB.Create(&models.PeriodAuditLog{
+		Action:       "LOCKED",
+		PreviousDate: "",
+		NewDate:      "2026-01-31",
+		Reason:       "Month-end close",
+	}).Error; err != nil {
+		t.Fatalf("failed to create PeriodAuditLog: %v", err)
+	}
+
+	app := fiber.New()
+	app.Post("/api/snapshots", CreateManualSnapshot)
+	app.Post("/api/snapshots/:id/restore", RestoreDatabaseSnapshot)
+
+	// 1. Capture Snapshot #1
+	reqSnap := httptest.NewRequest("POST", "/api/snapshots", strings.NewReader(`{"label":"Baseline"}`))
+	reqSnap.Header.Set("Content-Type", "application/json")
+	respSnap, err := app.Test(reqSnap)
+	if err != nil || respSnap.StatusCode != 201 {
+		t.Fatalf("expected 201 snapshot create, got err=%v resp=%v", err, respSnap)
+	}
+	var snap models.DatabaseSnapshot
+	_ = json.NewDecoder(respSnap.Body).Decode(&snap)
+	respSnap.Body.Close()
+
+	// 2. Create a post-snapshot expense and delete JE-MAN-001
+	if err := testDB.Create(&models.Expense{
+		Timestamp:    day.AddDate(0, 0, 5),
+		Vendor:       "Post-Snapshot Mistake",
+		Description:  "Should be wiped on restore",
+		Amount:       models.NewMoney(99.00),
+		ReviewStatus: "APPROVED",
+	}).Error; err != nil {
+		t.Fatalf("failed to create post-snapshot expense: %v", err)
+	}
+	testDB.Where("journal_entry_id = ?", manualJE.ID).Delete(&models.JournalLine{})
+	testDB.Delete(&models.JournalEntry{}, manualJE.ID)
+
+	// 3. Restore Snapshot #1
+	reqRes := httptest.NewRequest("POST", "/api/snapshots/"+strconvItoa(snap.ID)+"/restore", nil)
+	respRes, err := app.Test(reqRes)
+	if err != nil || respRes.StatusCode != 200 {
+		body, _ := io.ReadAll(respRes.Body)
+		t.Fatalf("expected 200 snapshot restore, got err=%v code=%d body=%s", err, respRes.StatusCode, string(body))
+	}
+	respRes.Body.Close()
+
+	// 4. Verify JE-MAN-001 and its 2 balanced lines are restored
+	var restoredJE models.JournalEntry
+	if err := testDB.Preload("Lines").Where("entry_number = ?", "JE-MAN-001").First(&restoredJE).Error; err != nil {
+		t.Fatalf("expected JE-MAN-001 to be restored: %v", err)
+	}
+	if len(restoredJE.Lines) != 2 {
+		t.Fatalf("expected 2 restored journal lines, got %d", len(restoredJE.Lines))
+	}
+	var sumDR, sumCR int64
+	for _, l := range restoredJE.Lines {
+		sumDR += l.Debit.Cents
+		sumCR += l.Credit.Cents
+	}
+	if sumDR != 50000 || sumCR != 50000 {
+		t.Fatalf("expected balanced 50000/50000 cents, got DR=%d CR=%d", sumDR, sumCR)
+	}
+
+	// 5. Verify PeriodAuditLog restored, post-snapshot expense removed, and PRE_RESTORE snapshot intact
+	var palCount int64
+	testDB.Model(&models.PeriodAuditLog{}).Count(&palCount)
+	if palCount != 1 {
+		t.Fatalf("expected 1 PeriodAuditLog restored, got %d", palCount)
+	}
+	var mistakeCount int64
+	testDB.Model(&models.Expense{}).Where("vendor = ?", "Post-Snapshot Mistake").Count(&mistakeCount)
+	if mistakeCount != 0 {
+		t.Fatalf("expected post-snapshot expense removed, got %d", mistakeCount)
+	}
+	var safetyCount int64
+	testDB.Model(&models.DatabaseSnapshot{}).Where("trigger_type = ?", "PRE_RESTORE").Count(&safetyCount)
+	if safetyCount != 1 {
+		t.Fatalf("expected 1 PRE_RESTORE safety snapshot preserved, got %d", safetyCount)
+	}
+}
+
+func strconvItoa(v uint) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}

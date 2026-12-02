@@ -883,6 +883,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 	var invoicePayments []models.InvoicePayment
 	var rules []models.BankRule
 	var auditLogs []models.ItemAuditLog
+	var periodAuditLogs []models.PeriodAuditLog
 	var activityAuditLogs []models.ActivityAuditLog
 	var journalEntries []models.JournalEntry
 	var journalLines []models.JournalLine
@@ -923,6 +924,9 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		}
 		database.Order("priority ASC").Find(&rules)
 		database.Order("id ASC").Find(&auditLogs)
+		if database.Migrator().HasTable(&models.PeriodAuditLog{}) {
+			database.Order("id ASC").Find(&periodAuditLogs)
+		}
 		if database.Migrator().HasTable(&models.ActivityAuditLog{}) {
 			database.Order("id ASC").Find(&activityAuditLogs)
 		}
@@ -988,6 +992,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		"invoicePayments":              len(invoicePayments),
 		"bankRules":                    len(rules),
 		"auditLogs":                    len(auditLogs),
+		"periodAuditLogs":              len(periodAuditLogs),
 		"activityAuditLogs":            len(activityAuditLogs),
 		"journalEntries":               len(journalEntries),
 		"journalLines":                 len(journalLines),
@@ -1010,10 +1015,21 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 		totalRecords += n
 	}
 
+	companyName := "Unnamed Company"
+	if database == nil {
+		companyName = "Reflex Technologies LLC (Utica, NY)"
+	}
+	for _, s := range settings {
+		if s.Key == "CompanyName" && strings.TrimSpace(s.Value) != "" {
+			companyName = strings.TrimSpace(s.Value)
+			break
+		}
+	}
+
 	backupData := fiber.Map{
 		"version":    "2.2.0",
 		"format":     "reflex_tech_bookkeeping_full_backup",
-		"company":    "Reflex Technologies LLC (Utica, NY)",
+		"company":    companyName,
 		"exportedAt": time.Now().UTC().Format(time.RFC3339),
 		"counts":     counts,
 		"data": fiber.Map{
@@ -1031,6 +1047,7 @@ func BuildSystemBackupJSON(database *gorm.DB) ([]byte, map[string]int, int, erro
 			"invoicePayments":              invoicePayments,
 			"bankRules":                    rules,
 			"auditLogs":                    auditLogs,
+			"periodAuditLogs":              periodAuditLogs,
 			"activityAuditLogs":            activityAuditLogs,
 			"journalEntries":               journalEntries,
 			"journalLines":                 journalLines,
@@ -1092,6 +1109,7 @@ type SystemBackupRestorePayload struct {
 		InvoicePayments       []models.InvoicePayment         `json:"invoicePayments"`
 		BankRules             []models.BankRule               `json:"bankRules"`
 		AuditLogs             []models.ItemAuditLog           `json:"auditLogs"`
+		PeriodAuditLogs       []models.PeriodAuditLog         `json:"periodAuditLogs"`
 		ActivityAuditLogs     []models.ActivityAuditLog       `json:"activityAuditLogs"`
 		JournalEntries               []models.JournalEntry              `json:"journalEntries"`
 		JournalLines                 []models.JournalLine               `json:"journalLines"`
@@ -1184,14 +1202,76 @@ func RestoreSystemBackupJSON(c fiber.Ctx) error {
 	})
 }
 
+var preservedJournalSourceTypes = map[string]bool{
+	"MANUAL":           true,
+	"OPENING_BALANCE":  true,
+	"YEAR_END_CLOSE":   true,
+	"ACCRUAL_SCHEDULE": true,
+	"AUTO_REVERSE":     true,
+	"DEPRECIATION":     true,
+	"ASSET_DISPOSAL":   true,
+	"LOAN_PAYMENT":     true,
+	"CAPEX_RECLASS":    true,
+	"ACCRUAL_RECLASS":  true,
+}
+
 // ApplySystemBackupPayload atomically restores a verified SystemBackupRestorePayload into database,
 // resyncs journal entries and reconciliation state, and broadcasts live UI refresh events.
 func ApplySystemBackupPayload(database *gorm.DB, payload *SystemBackupRestorePayload) error {
+	return ApplySystemBackupPayloadWithMode(database, payload, false)
+}
+
+// ApplySystemBackupPayloadWithMode restores a SystemBackupRestorePayload. When replaceExisting is true
+// (used by point-in-time snapshot restore), domain tables are cleared in FK-safe order first while
+// preserving database_snapshots.
+func ApplySystemBackupPayloadWithMode(database *gorm.DB, payload *SystemBackupRestorePayload, replaceExisting bool) error {
 	if database == nil {
 		return fmt.Errorf("database not initialized")
 	}
 
 	err := database.Transaction(func(tx *gorm.DB) error {
+		if replaceExisting {
+			purgeModels := []interface{}{
+				&models.JournalLine{},
+				&models.JournalEntry{},
+				&models.LoanScheduleLine{},
+				&models.LoanAccount{},
+				&models.FixedAssetDepreciationEntry{},
+				&models.FixedAsset{},
+				&models.AccrualPeriodLine{},
+				&models.AccrualSchedule{},
+				&models.BillPaymentAllocation{},
+				&models.BillPayment{},
+				&models.CustomerRetainerApplication{},
+				&models.CustomerRetainer{},
+				&models.StatementReconciliation{},
+				&models.ExpenseBankTransaction{},
+				&models.Receipt{},
+				&models.ExpenseLineItem{},
+				&models.Expense{},
+				&models.InvoicePayment{},
+				&models.InvoiceLineItem{},
+				&models.Invoice{},
+				&models.BankTransactionSplit{},
+				&models.BankTransaction{},
+				&models.BankStatement{},
+				&models.BankRule{},
+				&models.Vendor{},
+				&models.Customer{},
+				&models.ItemAuditLog{},
+				&models.PeriodAuditLog{},
+				&models.ActivityAuditLog{},
+				&models.AppSetting{},
+			}
+			for _, m := range purgeModels {
+				if tx.Migrator().HasTable(m) {
+					if dErr := tx.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(m).Error; dErr != nil {
+						return dErr
+					}
+				}
+			}
+		}
+
 		// 1. Restore AppSettings
 		for _, s := range payload.Data.Settings {
 			if s.Key != "" {
@@ -1313,7 +1393,7 @@ func ApplySystemBackupPayload(database *gorm.DB, payload *SystemBackupRestorePay
 			bt.ChartAccountID = remapAccountID(bt.ChartAccountID)
 			bt.CategoryAccountID = remapAccountID(bt.CategoryAccountID)
 			var existing models.BankTransaction
-			if bt.FITID != "" && tx.Where("fit_id = ?", bt.FITID).First(&existing).Error == nil {
+			if bt.FITID != "" && bt.ChartAccountID != nil && tx.Where("chart_account_id = ? AND fit_id = ?", *bt.ChartAccountID, bt.FITID).First(&existing).Error == nil {
 				if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&bt).Error; err != nil {
 					return err
 				}
@@ -1631,6 +1711,80 @@ func ApplySystemBackupPayload(database *gorm.DB, payload *SystemBackupRestorePay
 				}
 			} else if err := tx.Create(&ll).Error; err != nil {
 				return err
+			}
+		}
+
+		// 13. Restore PeriodAuditLogs & Preserved JournalEntries/Lines
+		if tx.Migrator().HasTable(&models.PeriodAuditLog{}) {
+			for _, pal := range payload.Data.PeriodAuditLogs {
+				var existing models.PeriodAuditLog
+				if pal.ID != 0 && tx.Where("id = ?", pal.ID).First(&existing).Error == nil {
+					if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&pal).Error; err != nil {
+						return err
+					}
+				} else if err := tx.Create(&pal).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		if tx.Migrator().HasTable(&models.JournalEntry{}) && tx.Migrator().HasTable(&models.JournalLine{}) {
+			linesByJE := make(map[uint][]models.JournalLine)
+			for _, jl := range payload.Data.JournalLines {
+				linesByJE[jl.JournalEntryID] = append(linesByJE[jl.JournalEntryID], jl)
+			}
+			jeIDRemap := make(map[uint]uint)
+
+			for _, je := range payload.Data.JournalEntries {
+				if !preservedJournalSourceTypes[je.SourceType] {
+					continue
+				}
+				oldID := je.ID
+				je.Lines = nil
+				var existing models.JournalEntry
+				var persistedID uint
+				if je.EntryNumber != "" && tx.Where("entry_number = ?", je.EntryNumber).First(&existing).Error == nil {
+					if err := tx.Model(&existing).Select("*").Omit("id", "created_at").Updates(&je).Error; err != nil {
+						return err
+					}
+					if err := tx.Where("journal_entry_id = ?", existing.ID).Delete(&models.JournalLine{}).Error; err != nil {
+						return err
+					}
+					persistedID = existing.ID
+				} else {
+					if err := tx.Create(&je).Error; err != nil {
+						return err
+					}
+					persistedID = je.ID
+				}
+				if oldID != 0 {
+					jeIDRemap[oldID] = persistedID
+				}
+				for _, jl := range linesByJE[oldID] {
+					jl.ID = 0
+					jl.JournalEntryID = persistedID
+					if remapped := remapAccountID(&jl.ChartAccountID); remapped != nil {
+						jl.ChartAccountID = *remapped
+					}
+					if err := tx.Create(&jl).Error; err != nil {
+						return err
+					}
+				}
+			}
+
+			for oldJEID, newJEID := range jeIDRemap {
+				if oldJEID == newJEID {
+					continue
+				}
+				if tx.Migrator().HasTable(&models.FixedAssetDepreciationEntry{}) {
+					_ = tx.Model(&models.FixedAssetDepreciationEntry{}).Where("journal_entry_id = ?", oldJEID).Update("journal_entry_id", newJEID).Error
+				}
+				if tx.Migrator().HasTable(&models.LoanScheduleLine{}) {
+					_ = tx.Model(&models.LoanScheduleLine{}).Where("journal_entry_id = ?", oldJEID).Update("journal_entry_id", newJEID).Error
+				}
+				if tx.Migrator().HasTable(&models.AccrualPeriodLine{}) {
+					_ = tx.Model(&models.AccrualPeriodLine{}).Where("journal_entry_id = ?", oldJEID).Update("journal_entry_id", newJEID).Error
+				}
 			}
 		}
 
