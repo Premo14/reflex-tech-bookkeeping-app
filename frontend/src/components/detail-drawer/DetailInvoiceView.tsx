@@ -370,6 +370,8 @@ export function DetailInvoiceView({
                   <Button
                     variant="ghost"
                     size="sm"
+                    disabled={isClosed}
+                    title={isClosed ? "Locked inside a closed accounting period" : undefined}
                     isLoading={isLinkingInvoice}
                     onClick={() => onUnlinkExpense(le.id, invoice.invoiceNumber)}
                     className="text-[11px] text-zinc-400 hover:text-red-400 shrink-0 touch-glow-red"
@@ -432,6 +434,8 @@ export function DetailInvoiceView({
               <Button
                 variant="danger"
                 size="sm"
+                disabled={isClosed}
+                title={isClosed ? "Locked inside a closed accounting period" : undefined}
                 isLoading={isMatchingInvoice}
                 onClick={() => onUnmatchPayment(invoice.id, linkedTx, invoice.invoiceNumber)}
                 className="text-xs touch-glow-red"

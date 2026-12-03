@@ -57,13 +57,14 @@ import { SuggestedMatchesList } from "./SuggestedMatchesList";
 import { formatDate } from "../utils/dateUtils";
 import { formatCurrency } from "../utils/formatCurrency";
 import { useLiveEvent } from "../utils/useLiveSync";
+import { useNavigationStack } from "../context/navigationStackContext";
 import { ReceiptCanvasPane } from "./detail-drawer/ReceiptCanvasPane";
 import { DetailInvoiceView } from "./detail-drawer/DetailInvoiceView";
 import { DetailLinkPicker } from "./detail-drawer/DetailLinkPicker";
 import { DetailSubModals } from "./detail-drawer/DetailSubModals";
 import { DetailExpenseColumn } from "./detail-drawer/DetailExpenseColumn";
 import { DetailTransactionColumn } from "./detail-drawer/DetailTransactionColumn";
-import { getErrorDisplayMessage, parseApiError } from "./detail-drawer/helpers";
+import { getErrorDisplayMessage, parseApiError, type ParsedApiErrorData } from "./detail-drawer/helpers";
 import type {
   ActionChoiceState,
   ActionTarget,
@@ -99,6 +100,14 @@ interface DetailDrawerProps {
   onOpenAccrualPrefill?: (expense: Expense, targetTab: "accruals" | "assets") => void;
   onStepQueue?: (delta: -1 | 1) => void;
   onAccountsRefresh?: () => void;
+  onOpenPeriodLock?: () => void;
+  onPostAdjustingEntry?: (ref: {
+    recordType: "transaction" | "receipt" | "invoice";
+    recordId: number;
+    description: string;
+    amount: number;
+    date: string;
+  }) => void;
 }
 
 const LINK_LIMIT = 20;
@@ -116,8 +125,11 @@ export default function DetailDrawer({
   onOpenAccrualPrefill,
   onStepQueue,
   onAccountsRefresh,
+  onOpenPeriodLock,
+  onPostAdjustingEntry,
 }: DetailDrawerProps) {
   const { confirm, alert } = useConfirm();
+  const navStack = useNavigationStack();
   const activeRequestId = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const matchesContainerRef = useRef<HTMLDivElement>(null);
@@ -191,6 +203,8 @@ export default function DetailDrawer({
   const [restoreError, setRestoreError] = useState("");
   const [receiptZoom, setReceiptZoom] = useState(1);
   const [receiptRotation, setReceiptRotation] = useState(0);
+  const [reconciledOverride, setReconciledOverride] = useState<"save" | "delete" | "unlink" | null>(null);
+  const [overrideReasonText, setOverrideReasonText] = useState("");
 
   const [linkSearch, setLinkSearch] = useState("");
   const [linkStartDate, setLinkStartDate] = useState("");
@@ -708,7 +722,8 @@ export default function DetailDrawer({
           Boolean(conflictModalData) ||
           Boolean(overAllocatedModalData) ||
           Boolean(replaceOrAddModalData) ||
-          Boolean(allowConfirmTarget);
+          Boolean(allowConfirmTarget) ||
+          Boolean(reconciledOverride);
         if (!hasSubModal) {
           handleClose();
         }
@@ -812,6 +827,7 @@ export default function DetailDrawer({
     overAllocatedModalData,
     replaceOrAddModalData,
     allowConfirmTarget,
+    reconciledOverride,
     handleClose,
     handleApproveSuggestedMatch,
     openPairTransferModal,
@@ -955,8 +971,22 @@ export default function DetailDrawer({
     }
   };
 
-  const handleSaveTx = async () => {
+  const isTxReconciled = activeTx ? String(activeTx.clearedStatus || "").toUpperCase() === "RECONCILED" : false;
+
+  const isReconciledOverrideError = (data: ParsedApiErrorData | undefined) =>
+    (data as unknown as { code?: unknown } | undefined)?.code === "RECONCILED_OVERRIDE_REASON_REQUIRED";
+
+  const requestReconciledOverride = (kind: "save" | "delete" | "unlink") => {
+    setOverrideReasonText("");
+    setReconciledOverride(kind);
+  };
+
+  const handleSaveTx = async (overrideReason?: string) => {
     if (!activeTx) return;
+    if (!overrideReason && isTxReconciled) {
+      requestReconciledOverride("save");
+      return;
+    }
     try {
       const isValid = await validateEditForm(txForm, true);
       if (!isValid) return;
@@ -992,6 +1022,7 @@ export default function DetailDrawer({
         chartAccountId: txForm.chartAccountId ? Number(txForm.chartAccountId) : undefined,
         categoryAccountId: txForm.categoryAccountId ? Number(txForm.categoryAccountId) : null,
         directSplits: splits && splits.length >= 2 ? splits.map((r, i) => ({ ...r, lineOrder: i })) : undefined,
+        ...(overrideReason ? { overrideReason } : {}),
       });
 
       if (categoryChanged && expensesList.length === 1) {
@@ -1004,7 +1035,12 @@ export default function DetailDrawer({
       setIsEditingTx(false);
       void loadData();
     } catch (err: unknown) {
-      await alert({ title: "Save Failed", message: getErrorDisplayMessage(err, "Failed to save"), variant: "danger" });
+      const parsed = parseApiError(err, "Failed to save");
+      if (isReconciledOverrideError(parsed.data)) {
+        requestReconciledOverride("save");
+      } else {
+        await alert({ title: "Save Failed", message: parsed.message, variant: "danger" });
+      }
     }
   };
 
@@ -1031,7 +1067,7 @@ export default function DetailDrawer({
     }
   };
 
-  const handleDeleteTx = async () => {
+  const handleDeleteTx = async (overrideReason?: string) => {
     if (!activeTx) return;
     const ok = await confirm({
       title: "Move Transaction to Deleted Items",
@@ -1041,8 +1077,12 @@ export default function DetailDrawer({
       variant: "danger",
     });
     if (!ok) return;
+    if (!overrideReason && isTxReconciled) {
+      requestReconciledOverride("delete");
+      return;
+    }
     try {
-      await deleteTransaction(activeTx.id);
+      await deleteTransaction(activeTx.id, overrideReason);
       if (type === "transaction" && activeTx.id === tx?.id) {
         handleClose();
       } else {
@@ -1050,11 +1090,16 @@ export default function DetailDrawer({
         void loadData();
       }
     } catch (err: unknown) {
-      await alert({ title: "Delete Failed", message: getErrorDisplayMessage(err, "Failed to delete"), variant: "danger" });
+      const parsed = parseApiError(err, "Failed to delete");
+      if (isReconciledOverrideError(parsed.data)) {
+        requestReconciledOverride("delete");
+      } else {
+        await alert({ title: "Delete Failed", message: parsed.message, variant: "danger" });
+      }
     }
   };
 
-  const handleUnlink = async () => {
+  const handleUnlink = async (overrideReason?: string) => {
     if (!activeExpense || !activeTx) return;
     const ok = await confirm({
       title: "Remove Link",
@@ -1063,11 +1108,20 @@ export default function DetailDrawer({
       variant: "danger",
     });
     if (!ok) return;
+    if (!overrideReason && isTxReconciled) {
+      requestReconciledOverride("unlink");
+      return;
+    }
     try {
-      await unlinkExpenseFromTransaction(activeExpense.id, activeTx.id);
+      await unlinkExpenseFromTransaction(activeExpense.id, activeTx.id, overrideReason);
       void loadData();
     } catch (err: unknown) {
-      await alert({ title: "Unlink Failed", message: getErrorDisplayMessage(err, "Failed to unlink"), variant: "danger" });
+      const parsed = parseApiError(err, "Failed to unlink");
+      if (isReconciledOverrideError(parsed.data)) {
+        requestReconciledOverride("unlink");
+      } else {
+        await alert({ title: "Unlink Failed", message: parsed.message, variant: "danger" });
+      }
     }
   };
 
@@ -1481,6 +1535,50 @@ export default function DetailDrawer({
     }
   };
 
+  const handleConfirmReconciledOverride = () => {
+    const reason = overrideReasonText.trim();
+    const kind = reconciledOverride;
+    if (!kind || reason.length < 5) return;
+    setReconciledOverride(null);
+    if (kind === "save") void handleSaveTx(reason);
+    else if (kind === "delete") void handleDeleteTx(reason);
+    else void handleUnlink(reason);
+  };
+
+  const adjustingEntryRef = {
+    recordType: type || "transaction",
+    recordId: id ?? 0,
+    description:
+      type === "transaction"
+        ? tx?.description || `Transaction #${id}`
+        : type === "invoice"
+          ? invoice?.invoiceNumber || `Invoice #${id}`
+          : expense?.vendor || expense?.description || `Expense #${id}`,
+    amount: rootAmount ?? 0,
+    date:
+      type === "transaction"
+        ? tx?.date || ""
+        : type === "invoice"
+          ? invoice?.issueDate || ""
+          : expense?.timestamp || "",
+  };
+
+  const handlePostAdjustingEntry = () => {
+    if (onPostAdjustingEntry) {
+      onPostAdjustingEntry(adjustingEntryRef);
+      return;
+    }
+    navStack.push("settings", { tab: "journals", adjustingEntry: adjustingEntryRef });
+  };
+
+  const handleOpenPeriodLock = () => {
+    if (onOpenPeriodLock) {
+      onOpenPeriodLock();
+      return;
+    }
+    navStack.push("period_lock");
+  };
+
   const itemReviewStatus =
     type === "transaction"
       ? tx?.reviewStatus
@@ -1705,14 +1803,42 @@ export default function DetailDrawer({
                 </div>
               )}
 
+              {isTxReconciled && type !== "invoice" && (
+                <div className="bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 p-4 rounded-2xl text-sm">
+                  <span className="font-bold flex items-center gap-1.5 block mb-1">
+                    <svg className="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="2"
+                        d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+                      />
+                    </svg>
+                    Reconciled
+                  </span>
+                  This transaction is formally reconciled to a bank statement. Editing accounting fields, deleting it,
+                  or removing its links requires an audited override reason, which is written to the immutable audit
+                  history. Reopening the statement reconciliation is the safer alternative.
+                </div>
+              )}
+
               {isClosed &&
                 !itemAwaitingReview &&
                 itemReviewStatus !== "IGNORED" &&
                 itemReviewStatus !== "WARNINGS_IGNORED" && (
                   <div className="bg-amber-500/10 border border-amber-500/20 text-amber-500 p-4 rounded-2xl text-sm mb-6">
                     <span className="font-bold block mb-1">Period Closed</span>
-                    This item falls within a locked accounting period, so it can&apos;t be changed. Unlock the books
-                    under Lock Books if you need to adjust it.
+                    This item falls within a locked accounting period, so it can&apos;t be changed. Instead of editing
+                    the locked record, post an adjusting entry in the current period, or unlock the period if you must
+                    modify the original.
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button variant="secondary" size="sm" onClick={handlePostAdjustingEntry} className="touch-glow-emerald">
+                        Post Current-Period Adjusting Entry
+                      </Button>
+                      <Button variant="warning" size="sm" onClick={handleOpenPeriodLock}>
+                        Unlock Period Settings
+                      </Button>
+                    </div>
                   </div>
                 )}
 
@@ -1804,7 +1930,7 @@ export default function DetailDrawer({
                     <div className="hidden lg:flex absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20">
                       <Tooltip content="Unlink Pair">
                         <Button
-                          onClick={handleUnlink}
+                          onClick={() => void handleUnlink()}
                           variant="secondary"
                           aria-label="Unlink Pair"
                           className="rounded-full shadow-2xl border border-red-500/30 bg-black text-zinc-400 hover:text-red-400 hover:bg-red-500/10 p-2.5 flex flex-col items-center justify-center w-12 h-12 touch-glow-red"
@@ -1957,7 +2083,7 @@ export default function DetailDrawer({
                   {activeExpense && activeTx && !isClosed && !isEditingExpense && !isEditingTx && (
                     <div className="lg:hidden flex justify-center -my-1 relative z-20">
                       <Button
-                        onClick={handleUnlink}
+                        onClick={() => void handleUnlink()}
                         variant="secondary"
                         className="rounded-full shadow-xl border border-red-500/30 bg-zinc-900 text-zinc-400 hover:text-red-400 hover:bg-red-500/10 px-6 py-2 flex items-center justify-center gap-2 touch-glow-red"
                       >
@@ -2241,6 +2367,70 @@ export default function DetailDrawer({
               ))}
             </div>
           )}
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(reconciledOverride)}
+        onClose={() => {
+          setReconciledOverride(null);
+          setOverrideReasonText("");
+        }}
+        title="Reconciled Override Required"
+        maxWidth="md"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setReconciledOverride(null);
+                setOverrideReasonText("");
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="warning"
+              onClick={handleConfirmReconciledOverride}
+              disabled={!reconciledOverride || overrideReasonText.trim().length < 5}
+              className="touch-glow-amber"
+            >
+              Apply Audited Override
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs text-zinc-300">
+          <p>
+            This transaction is formally reconciled to a bank statement.{" "}
+            {reconciledOverride === "delete"
+              ? "Deleting it"
+              : reconciledOverride === "unlink"
+                ? "Removing this link"
+                : "Saving accounting changes"}{" "}
+            will write an immutable <strong className="text-amber-300">RECONCILED_OVERRIDE</strong> record to the
+            audit history with the reason below. Reopening the statement reconciliation is the safer alternative —
+            only provide a reason if this change must apply to the locked record.
+          </p>
+          <div>
+            <label htmlFor="reconciled-override-reason" className="block text-[11px] font-semibold text-zinc-400 mb-1.5">
+              Override Reason (required, min 5 characters)
+            </label>
+            <textarea
+              id="reconciled-override-reason"
+              value={overrideReasonText}
+              onChange={(e) => setOverrideReasonText(e.target.value)}
+              rows={3}
+              minLength={5}
+              required
+              autoFocus
+              placeholder="e.g. Reclassified per CPA review of June statements"
+              className="w-full rounded-lg bg-[#0a0c10] border border-white/15 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-amber-400/60 resize-y"
+            />
+            {overrideReasonText.length > 0 && overrideReasonText.trim().length < 5 && (
+              <p className="mt-1 text-[11px] text-red-400">Reason must be at least 5 characters.</p>
+            )}
+          </div>
         </div>
       </Modal>
     </>,

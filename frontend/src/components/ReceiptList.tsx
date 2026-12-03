@@ -18,6 +18,7 @@ interface ReceiptListProps {
   searchQuery: string;
   sortField: string;
   sortOrder: "asc" | "desc";
+  booksClosedDate?: string;
   onSelect: (id: number) => void;
 }
 
@@ -27,6 +28,7 @@ export default function ReceiptList({
   searchQuery,
   sortField,
   sortOrder,
+  booksClosedDate,
   onSelect,
 }: ReceiptListProps) {
   const filteredExpenses = expenses.filter((exp) => {
@@ -212,6 +214,11 @@ export default function ReceiptList({
                 {exp.isManual && (
                   <Badge variant="warning" size="sm">
                     Manual
+                  </Badge>
+                )}
+                {booksClosedDate && exp.timestamp && exp.timestamp.slice(0, 10) <= booksClosedDate && (
+                  <Badge variant="warning" size="sm">
+                    Locked
                   </Badge>
                 )}
                 {exp.receipts && exp.receipts.length > 0 ? (

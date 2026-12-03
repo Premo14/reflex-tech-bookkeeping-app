@@ -291,14 +291,17 @@ export async function updateTransaction(
     categoryAccountId?: number | null;
     pairedTransactionId?: number | null;
     directSplits?: BankTransactionSplit[];
+    overrideReason?: string;
+    reason?: string;
   }
 ): Promise<BankTransaction> {
   const data = await patchJSON<{ transaction: BankTransaction }>(`/transactions/${id}`, updates);
   return data.transaction;
 }
 
-export async function deleteTransaction(id: number): Promise<void> {
-  await deleteJSON<unknown>(`/transactions/${id}`);
+export async function deleteTransaction(id: number, overrideReason?: string): Promise<void> {
+  const query = overrideReason ? `?overrideReason=${encodeURIComponent(overrideReason)}` : "";
+  await deleteJSON<unknown>(`/transactions/${id}${query}`);
 }
 
 // ---------------------------------------------------------
@@ -428,11 +431,16 @@ export async function createAndLink(input: CreateAndLinkInput): Promise<void> {
 
 export async function unlinkExpenseFromTransaction(
   expenseId: number,
-  transactionId: number
+  transactionId: number,
+  overrideReason?: string
 ): Promise<void> {
   // transactionId is required — an expense can link to multiple transactions
   // (split payments), so the backend needs to know which specific link to remove.
-  await postJSON<unknown>("/reconciliation/unlink", { expenseId, transactionId });
+  await postJSON<unknown>("/reconciliation/unlink", {
+    expenseId,
+    transactionId,
+    ...(overrideReason ? { overrideReason } : {}),
+  });
 }
 
 export function markExpenseAsCash(expenseId: number): Promise<MarkExpenseAsCashResponse> {

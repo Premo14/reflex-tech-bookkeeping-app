@@ -12,6 +12,7 @@ interface InvoiceListProps {
   searchQuery: string;
   sortField: string;
   sortOrder: "asc" | "desc";
+  booksClosedDate?: string;
   onSelect: (id: number) => void;
   onOpenCreate?: () => void;
 }
@@ -22,6 +23,7 @@ export default function InvoiceList({
   searchQuery,
   sortField,
   sortOrder,
+  booksClosedDate,
   onSelect,
   onOpenCreate,
 }: InvoiceListProps) {
@@ -140,6 +142,11 @@ export default function InvoiceList({
                   >
                     {inv.status}
                   </Badge>
+                  {booksClosedDate && inv.issueDate && inv.issueDate.slice(0, 10) <= booksClosedDate && (
+                    <Badge variant="warning" size="sm">
+                      Locked
+                    </Badge>
+                  )}
                   {hasDepositLink && (
                     <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-1.5 py-0.5 rounded font-medium">
                       <svg

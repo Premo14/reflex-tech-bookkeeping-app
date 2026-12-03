@@ -1,10 +1,12 @@
 package controllers
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"reflex-tech-bookkeeping-app-api/db"
+	"reflex-tech-bookkeeping-app-api/middleware"
 	"reflex-tech-bookkeeping-app-api/models"
 	"reflex-tech-bookkeeping-app-api/utils"
 	"strconv"
@@ -14,6 +16,58 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"gorm.io/gorm"
 )
+
+func firstTrimmedReason(values ...*string) string {
+	for _, v := range values {
+		if v != nil && strings.TrimSpace(*v) != "" {
+			return strings.TrimSpace(*v)
+		}
+	}
+	return ""
+}
+
+// enforceReconciledTransactionOverride guards reconciled transactions unless a non-empty overrideReason
+// is supplied, returning 403 RECONCILED_OVERRIDE_REASON_REQUIRED or logging an immutable override audit.
+func enforceReconciledTransactionOverride(
+	c fiber.Ctx,
+	tx *models.BankTransaction,
+	reason string,
+	reopenStatement bool,
+) (handled bool, respErr error) {
+	if tx == nil || !strings.EqualFold(tx.ClearedStatus, "RECONCILED") {
+		return false, nil
+	}
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		return true, c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"code":  "RECONCILED_OVERRIDE_REASON_REQUIRED",
+			"error": "Transaction is reconciled to a statement. Provide an overrideReason to record an audited override, or reopen the statement reconciliation.",
+		})
+	}
+
+	beforeSnap, _ := json.Marshal(tx)
+	db.DB.Create(&models.ItemAuditLog{
+		ItemType:     "transaction",
+		ItemID:       tx.ID,
+		Action:       "RECONCILED_OVERRIDE",
+		Reason:       trimmed,
+		Note:         "Audited override of reconciled transaction",
+		SnapshotJSON: string(beforeSnap),
+	})
+	middleware.EnrichAudit(c, func(ctx *middleware.AuditContext) {
+		ctx.Action = "RECONCILED_OVERRIDE"
+		if ctx.Metadata == nil {
+			ctx.Metadata = map[string]interface{}{}
+		}
+		ctx.Metadata["overrideReason"] = trimmed
+	})
+	if reopenStatement && tx.ReconciledStatementID != nil {
+		db.DB.Model(&models.StatementReconciliation{}).
+			Where("id = ?", *tx.ReconciledStatementID).
+			Update("status", "REOPENED")
+	}
+	return false, nil
+}
 
 // GetTransactions fetches all BankTransactions along with their linked
 // Expenses and the physical Receipts, so the frontend can display them.
@@ -429,6 +483,8 @@ func UpdateTransaction(c fiber.Ctx) error {
 		ClearedStatus       *string                     `json:"clearedStatus"`
 		DirectSplits        []BankTransactionSplitInput `json:"directSplits"`
 		Notes               *string                     `json:"notes"`
+		OverrideReason      *string                     `json:"overrideReason"`
+		Reason              *string                     `json:"reason"`
 	}
 
 	var input updateInput
@@ -437,10 +493,19 @@ func UpdateTransaction(c fiber.Ctx) error {
 	}
 
 	if strings.EqualFold(tx.ClearedStatus, "RECONCILED") {
-		if input.Amount != nil || input.Date != nil || input.ChartAccountID != nil || input.CategoryAccountID != nil || len(input.DirectSplits) > 0 || input.PairedTransactionID != nil || (input.ClearedStatus != nil && !strings.EqualFold(*input.ClearedStatus, "RECONCILED")) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-				"error": "Transaction is formally reconciled to a statement. Reopen the statement reconciliation to modify accounting fields.",
-			})
+		modifiesAccounting := input.Amount != nil ||
+			input.Date != nil ||
+			input.ChartAccountID != nil ||
+			input.CategoryAccountID != nil ||
+			len(input.DirectSplits) > 0 ||
+			input.PairedTransactionID != nil ||
+			(input.ClearedStatus != nil && !strings.EqualFold(*input.ClearedStatus, "RECONCILED"))
+		if modifiesAccounting {
+			reason := firstTrimmedReason(input.OverrideReason, input.Reason)
+			reopen := tx.IsManual && (input.Amount != nil || input.Date != nil || input.ChartAccountID != nil)
+			if handled, rErr := enforceReconciledTransactionOverride(c, &tx, reason, reopen); handled {
+				return rErr
+			}
 		}
 	}
 
@@ -608,9 +673,18 @@ func DeleteTransaction(c fiber.Ctx) error {
 		})
 	}
 	if strings.EqualFold(tx.ClearedStatus, "RECONCILED") {
-		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-			"error": "Cannot delete a formally reconciled transaction. Reopen the statement reconciliation first.",
-		})
+		overrideReason := strings.TrimSpace(c.Query("overrideReason"))
+		if overrideReason == "" {
+			var body struct {
+				OverrideReason string `json:"overrideReason"`
+				Reason         string `json:"reason"`
+			}
+			_ = c.Bind().JSON(&body)
+			overrideReason = firstTrimmedReason(&body.OverrideReason, &body.Reason)
+		}
+		if handled, rErr := enforceReconciledTransactionOverride(c, &tx, overrideReason, true); handled {
+			return rErr
+		}
 	}
 
 	// Revert any linked InvoicePayments or legacy Invoice.BankTransactionID before deleting (#28)

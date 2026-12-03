@@ -3,6 +3,7 @@ package controllers
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -2464,4 +2465,56 @@ func TestCreateTransaction_NotesField(t *testing.T) {
 	var tx models.BankTransaction
 	require.NoError(t, db.DB.First(&tx, "id = ?", 1).Error)
 	require.Equal(t, "Customer payment for invoice #123", tx.Notes)
+}
+
+func TestTransaction_ReconciledOverrideRequiresReasonAndAudits(t *testing.T) {
+	testDB := setupTestDB(t)
+	t.Cleanup(teardownTestDB)
+	byCode := seedPhase1Accounts(t, testDB)
+	checking := byCode["1010"]
+	supplies := byCode["5210"]
+
+	tx := models.BankTransaction{
+		IsManual:       true,
+		TransactionType: "DEBIT",
+		Date:           time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC),
+		Description:    "Staples Paper Order",
+		Amount:         models.NewMoneyFromCents(-8500),
+		ChartAccountID: &checking.ID,
+		ClearedStatus:  "RECONCILED",
+		ReviewStatus:   "APPROVED",
+	}
+	require.NoError(t, testDB.Create(&tx).Error)
+
+	app := newTestApp()
+	app.Patch("/api/transactions/:id", UpdateTransaction)
+
+	// 1. Without overrideReason -> 403 RECONCILED_OVERRIDE_REASON_REQUIRED
+	noReasonBody := fmt.Sprintf(`{"categoryAccountId":%d}`, supplies.ID)
+	req1 := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/transactions/%d", tx.ID), bytes.NewReader([]byte(noReasonBody)))
+	req1.Header.Set("Content-Type", "application/json")
+	resp1, err := app.Test(req1)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusForbidden, resp1.StatusCode)
+	var errMap map[string]interface{}
+	require.NoError(t, json.NewDecoder(resp1.Body).Decode(&errMap))
+	require.Equal(t, "RECONCILED_OVERRIDE_REASON_REQUIRED", errMap["code"])
+
+	// 2. With overrideReason -> 200, category updated, ItemAuditLog logged
+	reason := "Reclassifying office supplies per CPA review"
+	withReasonBody := fmt.Sprintf(`{"categoryAccountId":%d,"overrideReason":%q}`, supplies.ID, reason)
+	req2 := httptest.NewRequest(http.MethodPatch, fmt.Sprintf("/api/transactions/%d", tx.ID), bytes.NewReader([]byte(withReasonBody)))
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := app.Test(req2)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp2.StatusCode)
+
+	var updated models.BankTransaction
+	require.NoError(t, testDB.First(&updated, tx.ID).Error)
+	require.NotNil(t, updated.CategoryAccountID)
+	require.Equal(t, supplies.ID, *updated.CategoryAccountID)
+
+	var auditRow models.ItemAuditLog
+	require.NoError(t, testDB.Where("item_type = ? AND item_id = ? AND action = ?", "transaction", tx.ID, "RECONCILED_OVERRIDE").First(&auditRow).Error)
+	require.Equal(t, reason, auditRow.Reason)
 }

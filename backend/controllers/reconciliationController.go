@@ -394,7 +394,9 @@ func UnlinkExpense(c fiber.Ctx) error {
 		ExpenseID uint `json:"expenseId"`
 		// TransactionID is required because an expense can be linked to multiple
 		// transactions (split payments), so we need to know which specific link to remove.
-		TransactionID uint `json:"transactionId"`
+		TransactionID  uint   `json:"transactionId"`
+		OverrideReason string `json:"overrideReason"`
+		Reason         string `json:"reason"`
 	}
 
 	var req UnlinkRequest
@@ -408,6 +410,12 @@ func UnlinkExpense(c fiber.Ctx) error {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
 				"error": "Cannot unlink items in a closed accounting period.",
 			})
+		}
+		if strings.EqualFold(tx.ClearedStatus, "RECONCILED") {
+			reason := firstTrimmedReason(&req.OverrideReason, &req.Reason)
+			if handled, rErr := enforceReconciledTransactionOverride(c, &tx, reason, false); handled {
+				return rErr
+			}
 		}
 	}
 

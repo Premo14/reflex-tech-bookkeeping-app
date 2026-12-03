@@ -19,6 +19,7 @@ interface TransactionListProps {
   searchQuery: string;
   sortField: string;
   sortOrder: "asc" | "desc";
+  booksClosedDate?: string;
   onSelect: (id: number) => void;
 }
 
@@ -28,6 +29,7 @@ export default function TransactionList({
   searchQuery,
   sortField,
   sortOrder,
+  booksClosedDate,
   onSelect,
 }: TransactionListProps) {
   const filteredTransactions = transactions.filter((tx) => {
@@ -256,6 +258,21 @@ export default function TransactionList({
                 {(tx.isManual || (tx.fitId && tx.fitId.startsWith("MANUAL-"))) && (
                   <Badge variant="warning" size="sm">
                     Manual
+                  </Badge>
+                )}
+                {tx.clearedStatus === "RECONCILED" && (
+                  <Badge variant="success" size="sm">
+                    Reconciled
+                  </Badge>
+                )}
+                {tx.clearedStatus === "CLEARED" && (
+                  <Badge variant="info" size="sm">
+                    Cleared
+                  </Badge>
+                )}
+                {booksClosedDate && tx.date && tx.date.slice(0, 10) <= booksClosedDate && (
+                  <Badge variant="warning" size="sm">
+                    Locked
                   </Badge>
                 )}
                 {linkedReceipts.length > 0 && (
