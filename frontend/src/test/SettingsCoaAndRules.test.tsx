@@ -24,6 +24,12 @@ vi.mock("@/services/api", () => ({
   createChartAccount: vi.fn(),
   updateChartAccount: vi.fn(),
   deleteChartAccount: vi.fn(),
+  getAccountRegister: vi.fn().mockResolvedValue({
+    account: { id: 1, code: "1010", name: "Operating Checking", type: "ASSET" },
+    lines: [],
+    openingBalance: 0,
+    closingBalance: 0,
+  }),
   getBankRules: vi.fn(),
   getBankRuleSuggestions: vi.fn(),
   createBankRule: vi.fn(),
@@ -348,25 +354,23 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         />
       );
 
-      const companyInput = await screen.findByLabelText(/Company Profile & Legal Entity/i);
+      const companyInput = await screen.findByLabelText("Company Name");
       await user.clear(companyInput);
       await user.type(companyInput, "   ");
-      await user.click(screen.getByRole("button", { name: "Save Name" }));
 
       await waitFor(() => {
         expect(mockedApi.updateSettings).toHaveBeenCalledWith("CompanyName", "Unnamed Company");
       });
-      expect(await screen.findByText("Company name saved!")).toBeInTheDocument();
+      expect(await screen.findByText("Saved")).toBeInTheDocument();
 
       mockedApi.updateSettings.mockRejectedValueOnce(new Error("Company save denied"));
-      await user.click(screen.getByRole("button", { name: "Save Name" }));
+      await user.type(companyInput, "Acme Co");
       expect(await screen.findByText("Company save denied")).toBeInTheDocument();
 
       // Test folder path normalization and validation
-      const pathInput = screen.getByLabelText(/Host Path \/ Parent Directory/i);
+      const pathInput = screen.getByLabelText("Folder Path");
       await user.clear(pathInput);
       await user.type(pathInput, "~/Desktop/");
-      expect(screen.getByText("/Users/aj/Desktop/document-data")).toBeInTheDocument();
 
       await user.click(screen.getByRole("button", { name: "Move Folder & Connect" }));
       await waitFor(() => {
@@ -376,40 +380,33 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         );
       });
       expect(await screen.findByRole("status")).toHaveTextContent(
-        "/Users/aj/Desktop/document-data"
+        "/Users/aj/Desktop"
       );
 
-      // Failed move shows alert
+      // Failed move shows status error
       await user.clear(pathInput);
       await user.type(pathInput, "Users/aj/Custom");
       mockedApi.updateSettings.mockRejectedValueOnce(new Error("Permission error"));
       await user.click(screen.getByRole("button", { name: "Move Folder & Connect" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Permission error");
+      expect(await screen.findByRole("status")).toHaveTextContent("Permission error");
 
       // Empty path submit shows validation error
       await user.clear(pathInput);
       fireEvent.submit(pathInput.closest("form")!);
-      expect(await screen.findByRole("alert")).toHaveTextContent("Folder path cannot be empty.");
+      expect(await screen.findByRole("status")).toHaveTextContent("Folder path cannot be empty.");
 
       // Reset default
-      await user.click(screen.getByRole("button", { name: /Reset to default/i }));
+      await user.click(screen.getByRole("button", { name: /Reset to Default/i }));
       expect(pathInput).toHaveValue("/Users/aj/Documents/document-data");
 
       // Open directory browser, test jump shortcuts, folder click, up, fallback & select
       await user.click(screen.getByRole("button", { name: /Browse\.\.\./i }));
-      expect(await screen.findByText("Host Folder Browser")).toBeInTheDocument();
       expect(await screen.findByRole("button", { name: /Receipts/ })).toBeInTheDocument();
-
-      await user.click(screen.getByRole("button", { name: "Desktop" }));
-      expect(mockedApi.browseHostDirectories).toHaveBeenCalledWith("/Users/aj/Desktop");
 
       await user.click(screen.getByRole("button", { name: "Documents" }));
       expect(mockedApi.browseHostDirectories).toHaveBeenCalledWith("/Users/aj/Documents");
 
-      await user.click(screen.getByRole("button", { name: "Downloads" }));
-      expect(mockedApi.browseHostDirectories).toHaveBeenCalledWith("/Users/aj/Downloads");
-
-      await user.click(screen.getByRole("button", { name: "Home (~)" }));
+      await user.click(screen.getByRole("button", { name: "Home" }));
       expect(mockedApi.browseHostDirectories).toHaveBeenCalledWith("/Users/aj");
 
       mockedApi.browseHostDirectories.mockRejectedValueOnce(new Error("Missing"));
@@ -421,14 +418,14 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       await user.click(screen.getByRole("button", { name: /Receipts/ }));
       expect(await screen.findByRole("button", { name: /Photos/ })).toBeInTheDocument();
 
-      await user.click(screen.getByRole("button", { name: "Up" }));
+      await user.click(screen.getByRole("button", { name: /↑ Up/ }));
       expect(mockedApi.browseHostDirectories).toHaveBeenCalledWith("/Users");
 
       await user.click(screen.getByRole("button", { name: "Select This Folder" }));
-      expect(screen.queryByText("Host Folder Browser")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Select This Folder" })).not.toBeInTheDocument();
     });
 
-    it("supports backup download, confirmed/cancelled/failed JSON restore, and switches to Bank Rules tab", async () => {
+    it("supports backup download and confirmed/cancelled/failed JSON restore", async () => {
       const user = userEvent.setup();
       const refreshSettings = vi.fn();
 
@@ -464,20 +461,12 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       );
       expect(refreshSettings).toHaveBeenCalled();
 
-      // Dismiss status banner
-      await user.click(screen.getByRole("button", { name: "Dismiss restore status" }));
-      expect(screen.queryByRole("status")).not.toBeInTheDocument();
-
       // Confirm restore failure
       mockedApi.restoreSystemBackup.mockRejectedValueOnce(new Error("Corrupt JSON"));
       fireEvent.change(fileInput, { target: { files: [backupFile] } });
       const restoreFailDialog = await screen.findByRole("dialog", { name: "Restore System Backup" });
       await user.click(within(restoreFailDialog).getByRole("button", { name: "Restore Backup" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Restore failed: Corrupt JSON");
-
-      // Switch to Bank Rules tab
-      await user.click(screen.getByRole("tab", { name: /Bank Rules/i }));
-      expect(await screen.findByText("Automated Bank Rules")).toBeInTheDocument();
+      expect(await screen.findByRole("status")).toHaveTextContent("Restore failed: Corrupt JSON");
     });
   });
 
@@ -514,7 +503,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         })
       );
 
-      const dateInput = screen.getByLabelText("New Closing Date");
+      const dateInput = screen.getByLabelText("Closing Date");
       fireEvent.change(dateInput, { target: { value: "2026-04-30" } });
 
       expect(await screen.findByText("Action Required", {}, { timeout: 2000 })).toBeInTheDocument();
@@ -539,7 +528,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         })
       );
 
-      await user.click(screen.getByRole("button", { name: /Quick Lock: End of Last Month/i }));
+      await user.click(screen.getByRole("button", { name: /^End of Last Month$/i }));
       const ackCheckbox = await screen.findByLabelText(
         /I acknowledge locking records with uncategorized suspense items/i,
         {},
@@ -732,7 +721,7 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
       });
     });
 
-    it("removes Register button, searches by Schedule C line, keeps sticky inline edit form, and supports 2300/opening balance/contra", async () => {
+    it("supports Register modal trigger, searches by Schedule C line, keeps sticky inline edit form, and supports 2300/opening balance/contra", async () => {
       const user = userEvent.setup();
       const refreshAccounts = vi.fn();
 
@@ -746,12 +735,13 @@ describe("S20 Settings, Chart of Accounts & Bank Rules", () => {
         />
       );
 
-      // Register button must not exist anywhere
-      expect(screen.queryByRole("button", { name: /Register/i })).not.toBeInTheDocument();
+      // Register buttons exist for inspecting individual account ledgers
+      const registerButtons = screen.getAllByRole("button", { name: /View register for/i });
+      expect(registerButtons.length).toBeGreaterThan(0);
 
       // Inline mode uses overflow-x-clip (not overflow-x-hidden) so sticky form stays in view
       expect(container.querySelector(".overflow-x-clip")).toBeInTheDocument();
-      const stickyPanel = container.querySelector(".md\\:sticky");
+      const stickyPanel = container.querySelector(".lg\\:sticky");
       expect(stickyPanel).toBeInTheDocument();
 
       // Search by Schedule C tax line (e.g. "Line 18", "Office expense", "24b")

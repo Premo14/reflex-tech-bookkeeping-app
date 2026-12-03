@@ -110,6 +110,7 @@ vi.mock("@/services/api", async (importOriginal) => {
     unmatchInvoicePayment: vi.fn(),
     getInvoiceCandidates: vi.fn(),
     getInvoices: vi.fn(),
+    getRecordAuditHistory: vi.fn(),
   };
 });
 
@@ -319,6 +320,11 @@ describe("detail-drawer unit helpers, progress bar & pagination", () => {
 describe("DetailDrawer end-to-end workflows (Part 2)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    Object.values(api).forEach((fn) => {
+      if (typeof fn === "function" && "mockReset" in fn) {
+        (fn as ReturnType<typeof vi.fn>).mockReset();
+      }
+    });
     Object.keys(liveEventHandlers).forEach((k) => delete liveEventHandlers[k]);
     vi.mocked(api.getSettings).mockResolvedValue({});
     vi.mocked(api.getChartAccounts).mockResolvedValue([checkingAcc, ccAcc, cashAcc, officeAcc, travelAcc, softwareAcc]);
@@ -339,9 +345,19 @@ describe("DetailDrawer end-to-end workflows (Part 2)", () => {
     vi.mocked(api.deleteTransaction).mockResolvedValue(undefined);
     vi.mocked(api.unlinkExpenseFromTransaction).mockResolvedValue(undefined);
     vi.mocked(api.linkExpenseToTransaction).mockResolvedValue({ status: "ok" });
+    vi.mocked(api.linkExpenseToInvoice).mockResolvedValue({ status: "ok", expenseId: 0, invoiceId: 0 });
+    vi.mocked(api.unlinkExpenseFromInvoice).mockResolvedValue({ status: "ok", expenseId: 0 });
+    vi.mocked(api.uploadReceiptToExpense).mockResolvedValue({ status: "ok", receipt: { id: 90, filePath: "/uploads/2026-06/receipt-90.jpg" } });
+    vi.mocked(api.deleteReceipt).mockResolvedValue({ status: "ok" });
     vi.mocked(api.createAndLink).mockResolvedValue(undefined);
     vi.mocked(api.resolveReviewItems).mockResolvedValue({ status: "ok" });
     vi.mocked(api.restoreItem).mockResolvedValue({ status: "ok", affected: [] });
+    vi.mocked(api.getRecordAuditHistory).mockResolvedValue({
+      entityType: "expense",
+      entityId: 1,
+      activityLogs: [],
+      itemLogs: [],
+    });
   });
 
   it("loads transaction view, edits and saves both cards with category sync alert, and triggers Create Rule", async () => {
@@ -408,7 +424,8 @@ describe("DetailDrawer end-to-end workflows (Part 2)", () => {
     });
 
     // Click Create Rule button in Bank Transaction card
-    fireEvent.click(screen.getByRole("button", { name: /Create Rule/i }));
+    const createRuleButtons = screen.getAllByRole("button", { name: /Create Rule/i });
+    fireEvent.click(createRuleButtons[createRuleButtons.length - 1]);
     expect(onCreateRule).toHaveBeenCalledWith(
       expect.objectContaining({
         categoryAccountId: officeAcc.id,
@@ -466,11 +483,11 @@ describe("DetailDrawer end-to-end workflows (Part 2)", () => {
     renderDrawer({ type: "receipt", id: exp1.id });
 
     await waitFor(() => {
-      expect(screen.getByText("2 Linked Categories")).toBeInTheDocument();
+      expect(screen.getByText("2 Line Item Categories")).toBeInTheDocument();
     });
 
     // Toggle split categories accordion and select Expense #2
-    const accordionBtn = screen.getByRole("button", { name: /2 Linked Categories/i });
+    const accordionBtn = screen.getByRole("button", { name: /2 Line Item Categories/i });
     expect(accordionBtn).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(accordionBtn);
     expect(accordionBtn).toHaveAttribute("aria-expanded", "true");
@@ -486,7 +503,7 @@ describe("DetailDrawer end-to-end workflows (Part 2)", () => {
     });
 
     // Re-expand split categories accordion after loadData reset, switch back to cash expense (#1) & open Link to Client Invoice
-    fireEvent.click(screen.getByRole("button", { name: /2 Linked Categories/i }));
+    fireEvent.click(screen.getByRole("button", { name: /2 Line Item Categories/i }));
     fireEvent.click(screen.getByRole("button", { name: /#1/i }));
     fireEvent.click(screen.getByRole("button", { name: /Link to Client Invoice/i }));
     await waitFor(() => {

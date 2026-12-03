@@ -36,11 +36,13 @@ it("allows configuring Entity Classification (1065/1120-S/1120/Schedule C) and T
       </ConfirmationProvider>
     );
 
-    const entitySelect = await screen.findByLabelText(/Tax Entity Classification/i);
-    await user.selectOptions(entitySelect, "S_CORP");
-    const methodSelect = screen.getByLabelText(/Tax Return Accounting Method/i);
-    await user.selectOptions(methodSelect, "ACCRUAL");
-    await user.click(screen.getByRole("button", { name: /Save Entity Profile/i }));
+    const entitySelect = await screen.findByLabelText(/Entity Classification/i);
+    await user.click(entitySelect);
+    await user.click(screen.getByRole("option", { name: /S-Corporation/i }));
+
+    const methodSelect = screen.getByLabelText(/Tax Accounting Method/i);
+    await user.click(methodSelect);
+    await user.click(screen.getByRole("option", { name: /^Accrual Basis$/i }));
 
     await waitFor(() => {
       expect(mockedApi.updateSettings).toHaveBeenCalledWith("EntityType", "S_CORP");

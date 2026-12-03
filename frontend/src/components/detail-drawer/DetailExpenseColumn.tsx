@@ -13,6 +13,7 @@ import { formatDate } from "../../utils/dateUtils";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { normalizeAllocationStatus } from "../../utils/ledgerStatus";
 import { extractCleanVendor } from "../../utils/vendorUtils";
+import { getGroupedAccounts } from "../../utils/accountHierarchy";
 import { AllocationProgressBar } from "./AllocationProgressBar";
 import { DetailLinkedPagination } from "./DetailLinkedPagination";
 import { CURRENCIES, TENDERS, computeExpenseAllocationCents } from "./helpers";
@@ -626,6 +627,52 @@ export function DetailExpenseColumn({
                 </div>
               </div>
             )}
+          </div>
+        )}
+
+        {isEditingExpense && (!expenseForm.lineItems || expenseForm.lineItems.length === 0) && (
+          <div>
+            <label htmlFor="detail-exp-category" className={labelCls}>
+              Category
+            </label>
+            <Select
+              id="detail-exp-category"
+              searchable
+              value={expenseForm.chartAccountId ?? ""}
+              onChange={(ev) =>
+                onChangeExpenseForm({
+                  ...expenseForm,
+                  chartAccountId: ev.target.value ? Number(ev.target.value) : "",
+                })
+              }
+            >
+              <option value="">Uncategorized</option>
+              {getGroupedAccounts(accounts, ["EXPENSE", "ASSET", "EQUITY"]).map((g) => (
+                <optgroup key={g.subClassId} label={g.label}>
+                  {g.options.map((opt) => (
+                    <option key={opt.account.id} value={opt.account.id}>
+                      {opt.displayName}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </Select>
+          </div>
+        )}
+
+        {!isEditingExpense && (!e.lineItems || e.lineItems.length === 0) && e.chartAccount && (
+          <div className="p-2.5 rounded-lg border border-white/10 bg-zinc-950/60 flex items-center justify-between gap-2 text-xs">
+            <span className="text-zinc-400">Category</span>
+            <span className="flex items-center gap-1.5 text-zinc-200 font-medium">
+              <span>
+                {e.chartAccount.code} {e.chartAccount.name}
+              </span>
+              {e.chartAccount.active === false && (
+                <Badge variant="warning" size="sm">
+                  Archived
+                </Badge>
+              )}
+            </span>
           </div>
         )}
 

@@ -95,12 +95,12 @@ describe("CreateExpenseForm", () => {
     await user.click(screen.getByRole("option", { name: "CASH" }));
     expect(latest.form.tender).toBe("CASH");
 
-    const totalInput = screen.getByLabelText("Total");
+    const totalInput = screen.getByLabelText("Total (Incl. Tax)");
     fireEvent.change(totalInput, { target: { value: "54.25" } });
     fireEvent.blur(totalInput);
     expect(latest.form.amount).toBe(54.25);
 
-    const taxInput = screen.getByLabelText("Tax");
+    const taxInput = screen.getByLabelText("Tax (In Total)");
     fireEvent.change(taxInput, { target: { value: "4.25" } });
     fireEvent.blur(taxInput);
     expect(latest.form.taxAmount).toBe(4.25);
@@ -113,9 +113,10 @@ describe("CreateExpenseForm", () => {
     expect(latest.form.vendor).toBe("Staples");
 
     await user.type(screen.getByLabelText("Description"), "Copy paper");
-    await user.click(screen.getByLabelText("Category (Optional)"));
+    await user.click(screen.getByRole("button", { name: /\+ Add Line Item/i }));
+    await user.click(screen.getByRole("button", { name: /Uncategorized/i }));
     await user.click(screen.getByRole("option", { name: /Office Supplies/i }));
-    expect(latest.form.chartAccountId).toBe(4);
+    expect(latest.form.lineItems?.[0]?.chartAccountId).toBe(4);
 
     await user.type(screen.getByLabelText("Notes (Optional)"), "Q2 restock");
 

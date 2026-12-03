@@ -12,6 +12,6 @@ describe('Button', () => {
   it('applies variant class', () => {
     render(<Button variant="primary">Primary</Button>)
     const btn = screen.getByRole('button', { name: /primary/i })
-    expect(btn).toHaveClass('bg-emerald-500')
+    expect(btn).toHaveClass('brand-btn-primary')
   })
 })

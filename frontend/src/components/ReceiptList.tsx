@@ -152,16 +152,29 @@ export default function ReceiptList({
               </span>
             ),
           });
+        } else if (exp.chartAccount) {
+          detailItems.push({
+            key: "category",
+            node: (
+              <span className="inline-flex items-center gap-1 flex-wrap">
+                <span className="text-zinc-300 font-medium">
+                  {exp.chartAccount.code} {exp.chartAccount.name}
+                </span>
+                {exp.chartAccount.active === false && (
+                  <Badge variant="warning" size="sm">
+                    Archived
+                  </Badge>
+                )}
+              </span>
+            ),
+          });
         } else {
           detailItems.push({
             key: "uncategorized",
             node: (
-              <span
-                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-800 text-zinc-400 border border-zinc-700/60 italic"
-                title="No line items"
-              >
-                0 line items
-              </span>
+              <Badge variant="warning" size="sm">
+                Uncategorized
+              </Badge>
             ),
           });
         }

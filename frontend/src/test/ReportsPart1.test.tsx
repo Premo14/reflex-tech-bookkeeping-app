@@ -588,7 +588,14 @@ describe("ReportsModal - Overhaul Part 1 (Basis Strip, P&L, Cash Flow, Interacti
     expect(await screen.findByText(/W-9 & 1099 Compliance — Acme Contractor/i)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Save Vendor Tax Status/i }));
     await waitFor(() => {
-      expect(mockedApi.updateVendor).toHaveBeenCalledWith(9, expect.objectContaining({ name: "Acme Contractor" }));
+      expect(mockedApi.updateVendor).toHaveBeenCalledWith(
+        9,
+        expect.objectContaining({
+          entityClassification: "INDIVIDUAL",
+          is1099Eligible: true,
+          w9Status: "MISSING",
+        })
+      );
     });
 
     await user.click(screen.getByRole("button", { name: "Export CSV" }));

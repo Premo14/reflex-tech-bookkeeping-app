@@ -1085,7 +1085,9 @@ export default function DetailDrawer({
       return;
     }
     try {
-      await deleteTransaction(activeTx.id, overrideReason);
+      await (typeof overrideReason === "string" && overrideReason
+        ? deleteTransaction(activeTx.id, overrideReason)
+        : deleteTransaction(activeTx.id));
       if (type === "transaction" && activeTx.id === tx?.id) {
         handleClose();
       } else {
@@ -1116,7 +1118,9 @@ export default function DetailDrawer({
       return;
     }
     try {
-      await unlinkExpenseFromTransaction(activeExpense.id, activeTx.id, overrideReason);
+      await (typeof overrideReason === "string" && overrideReason
+        ? unlinkExpenseFromTransaction(activeExpense.id, activeTx.id, overrideReason)
+        : unlinkExpenseFromTransaction(activeExpense.id, activeTx.id));
       void loadData();
     } catch (err: unknown) {
       const parsed = parseApiError(err, "Failed to unlink");

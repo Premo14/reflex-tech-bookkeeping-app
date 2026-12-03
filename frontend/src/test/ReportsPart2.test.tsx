@@ -622,7 +622,11 @@ describe("ReportsModal Part 2 (A/R Aging, Schedule C, Trial Balance, Print/PDF A
         })
     );
 
-    render(<ReportsModal onClose={vi.fn()} initialTab="trial_balance" />);
+    render(
+      <ConfirmationProvider>
+        <ReportsModal onClose={vi.fn()} initialTab="trial_balance" />
+      </ConfirmationProvider>
+    );
 
     expect(await screen.findByText("Calculating General Ledger Trial Balance...")).toBeInTheDocument();
     resolveTB(SAMPLE_TRIAL_BALANCE);
@@ -712,7 +716,11 @@ describe("ReportsModal Part 2 (A/R Aging, Schedule C, Trial Balance, Print/PDF A
     mockedApi.getTrialBalance.mockRejectedValueOnce(new Error("TB boom"));
 
     const user = userEvent.setup();
-    const { rerender } = render(<ReportsModal isOpen={true} onClose={onClose} />);
+    const { rerender } = render(
+      <ConfirmationProvider>
+        <ReportsModal isOpen={true} onClose={onClose} />
+      </ConfirmationProvider>
+    );
 
     await waitFor(() => {
       expect(screen.getByText(/Select dates and generate to view P&L/i)).toBeInTheDocument();
@@ -734,8 +742,16 @@ describe("ReportsModal Part 2 (A/R Aging, Schedule C, Trial Balance, Print/PDF A
     fireEvent.click(screen.getByLabelText("Close modal"));
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    rerender(<ReportsModal isOpen={false} onClose={onClose} />);
-    rerender(<ReportsModal isOpen={true} onClose={onClose} initialStartDate="2025-01-01" />);
+    rerender(
+      <ConfirmationProvider>
+        <ReportsModal isOpen={false} onClose={onClose} />
+      </ConfirmationProvider>
+    );
+    rerender(
+      <ConfirmationProvider>
+        <ReportsModal isOpen={true} onClose={onClose} initialStartDate="2025-01-01" />
+      </ConfirmationProvider>
+    );
 
     await waitFor(() => {
       expect(mockedApi.getTrialBalance).toHaveBeenLastCalledWith({

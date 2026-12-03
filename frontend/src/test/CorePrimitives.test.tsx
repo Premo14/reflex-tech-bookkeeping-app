@@ -10,7 +10,7 @@ import { Modal } from '@/components/ui/Modal'
 describe('Button', () => {
   it('renders all 8 semantic variants with subtle glow tokens when glow=true', () => {
     const expectedGlow: Record<ButtonVariant, string> = {
-      primary: 'glow-emerald',
+      primary: 'shadow-[var(--brand-glow)]',
       secondary: 'shadow-[0_0_14px_-2px_rgba(255,255,255,0.16)]',
       danger: 'glow-rose',
       warning: 'glow-amber',

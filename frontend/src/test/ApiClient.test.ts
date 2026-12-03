@@ -140,6 +140,9 @@ describe('api client', () => {
       confirmedExpenses: [],
       suggestedExpenses: [],
       suggestedExpenseCandidates: [],
+      inheritedLineItems: [],
+      unallocatedAmount: 0,
+      journalEntries: [],
       linkedInvoice: null,
       suggestedInvoices: [],
     })
@@ -173,6 +176,7 @@ describe('api client', () => {
       confirmedTransactions: [],
       suggestedTransactions: [],
       suggestedTransactionCandidates: [],
+      journalEntries: [],
     })
 
     await api.createExpense({
