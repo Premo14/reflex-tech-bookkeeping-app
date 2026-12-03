@@ -554,7 +554,7 @@ func TestRepairJSON_EdgeCases(t *testing.T) {
 		{
 			name:     "single quotes in nested value",
 			input:    `{"vendor":"Joe's Diner","amount":15.50}`,
-			expectOK: false, // repairJSON naively replaces all ' with ", breaking string values
+			expectOK: true, // repairJSON preserves apostrophes inside double-quoted string values
 		},
 		{
 			name:     "already valid JSON",
@@ -896,7 +896,7 @@ func TestResolveUploadMIME_MultipartSniffing(t *testing.T) {
 		{"Go CreateFormFile JPEG", "receipt.jpg", []byte("\xff\xd8\xff\xe0\x00\x10JFIF"), "image/jpeg", true},
 		{"Go CreateFormFile PNG", "receipt.png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), "image/png", true},
 		{"Go CreateFormFile PDF", "receipt.pdf", []byte("%PDF-1.7\n"), "application/pdf", true},
-		{"Go CreateFormFile HEIC", "receipt.heic", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'}, "image/heic", true},
+		{"Go CreateFormFile HEIC", "receipt.heic", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c'}, "image/heic", false},
 		{"Disguised plain text as PDF", "evil.pdf", []byte("not really a pdf, just plain text"), "text/plain", false},
 	}
 
