@@ -132,6 +132,9 @@ func SetupRoutes(app *fiber.App) {
 	// Application-wide Activity Audit Logs
 	api.Get("/audit-logs", controllers.GetActivityAuditLogs)
 	api.Get("/audit-logs/export", controllers.ExportActivityAuditLogsCSV)
+	// Per-record history MUST be registered ABOVE /audit-logs/:id so
+	// :entityType never collides with the :id wildcard.
+	api.Get("/audit-logs/record/:entityType/:entityId", controllers.GetRecordAuditHistory)
 	api.Get("/audit-logs/:id", controllers.GetActivityAuditLogDetail)
 	api.Post("/audit-logs/:id/undo", controllers.UndoActivityAuditLog)
 

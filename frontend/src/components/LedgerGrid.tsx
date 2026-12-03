@@ -40,6 +40,7 @@ interface LedgerGridProps {
   accounts: ChartAccount[];
   activeAccountId: number | null;
   basis?: "ACCRUAL" | "CASH";
+  booksClosedDate?: string;
   viewUnlinkedTrigger?: number;
   viewUncategorizedTrigger?: number;
   scopeControls?: React.ReactNode;
@@ -57,6 +58,14 @@ interface LedgerGridProps {
   onEditInvoice?: (inv: Invoice) => void;
   onPrintInvoice?: (inv: Invoice) => void;
   onReconcileAccount?: (accountId: number | null) => void;
+  onPostAdjustingEntry?: (ref: {
+    recordType: "transaction" | "receipt" | "invoice";
+    recordId: number;
+    description: string;
+    amount: number;
+    date: string;
+  }) => void;
+  onOpenPeriodLock?: () => void;
 }
 
 type TransactionFormState = Partial<CreateTransactionInput> & { timestamp?: string };
@@ -78,6 +87,7 @@ export default function LedgerGrid({
   accounts,
   activeAccountId,
   basis = "ACCRUAL",
+  booksClosedDate,
   viewUnlinkedTrigger,
   viewUncategorizedTrigger,
   scopeControls,
@@ -87,6 +97,8 @@ export default function LedgerGrid({
   onEditInvoice,
   onPrintInvoice,
   onReconcileAccount,
+  onPostAdjustingEntry,
+  onOpenPeriodLock,
 }: LedgerGridProps) {
   const { alert } = useConfirm();
   const [transactions, setTransactions] = useState<BankTransaction[]>([]);
@@ -888,6 +900,7 @@ export default function LedgerGrid({
                       searchQuery={searchQuery}
                       sortField={sortField}
                       sortOrder={sortOrder}
+                      booksClosedDate={booksClosedDate}
                       onSelect={(id) => setDrawerConfig({ type: "invoice", id })}
                       onOpenCreate={onOpenInvoices}
                     />
@@ -907,6 +920,7 @@ export default function LedgerGrid({
                     searchQuery={searchQuery}
                     sortField={sortField}
                     sortOrder={sortOrder}
+                    booksClosedDate={booksClosedDate}
                     onSelect={(id) => setDrawerConfig({ type: "receipt", id })}
                   />
                   <Pagination currentPage={expPage} totalPages={expTotalPages} onPageChange={setExpPage} />
@@ -980,6 +994,7 @@ export default function LedgerGrid({
                     searchQuery={searchQuery}
                     sortField={sortField}
                     sortOrder={sortOrder}
+                    booksClosedDate={booksClosedDate}
                     onSelect={(id) => setDrawerConfig({ type: "transaction", id })}
                   />
                   <Pagination currentPage={txPage} totalPages={txTotalPages} onPageChange={setTxPage} />
@@ -1008,6 +1023,8 @@ export default function LedgerGrid({
           setDrawerConfig({ type: null, id: null });
           onPrintInvoice?.(inv);
         }}
+        onPostAdjustingEntry={onPostAdjustingEntry}
+        onOpenPeriodLock={onOpenPeriodLock}
       />
 
       {/* ADD TRANSACTION MODAL */}

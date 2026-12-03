@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/events"
+	"reflex-tech-bookkeeping-app-api/middleware"
 	"reflex-tech-bookkeeping-app-api/models"
 	"reflex-tech-bookkeeping-app-api/utils"
 	"regexp"
@@ -333,6 +334,7 @@ type CreateInvoiceInput struct {
 	PaymentTerms      string                 `json:"paymentTerms"`
 	Status            string                 `json:"status"`
 	CategoryAccountID *uint                  `json:"categoryAccountId"`
+	Reason            *string                `json:"reason"`
 }
 
 func resolveInvoiceLinesAndTotals(database *gorm.DB, customerID *uint, flatTaxRate float64, rawItems []InvoiceLineItemInput) ([]models.InvoiceLineItem, models.Money, models.Money, error) {
@@ -700,6 +702,24 @@ func UpdateInvoice(c fiber.Ctx) error {
 
 	if err := db.DB.Omit(clause.Associations).Save(&invoice).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update invoice"})
+	}
+
+	// Record an immutable OVERRIDE audit when the user supplied a change reason.
+	if input.Reason != nil && strings.TrimSpace(*input.Reason) != "" {
+		reasonText := strings.TrimSpace(*input.Reason)
+		middleware.EnrichAudit(c, func(ctx *middleware.AuditContext) {
+			if ctx.Metadata == nil {
+				ctx.Metadata = map[string]interface{}{}
+			}
+			ctx.Metadata["reason"] = reasonText
+		})
+		db.DB.Create(&models.ItemAuditLog{
+			ItemType: "invoice",
+			ItemID:   invoice.ID,
+			Action:   "OVERRIDE",
+			Reason:   reasonText,
+			Note:     "Manual override recorded by user",
+		})
 	}
 
 	if len(updatedResolvedLines) > 0 {

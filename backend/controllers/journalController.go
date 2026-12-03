@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/events"
+	"reflex-tech-bookkeeping-app-api/middleware"
 	"reflex-tech-bookkeeping-app-api/models"
 	"reflex-tech-bookkeeping-app-api/utils"
 	"strconv"
@@ -126,6 +127,7 @@ type manualJournalEntryInput struct {
 	AutoReverseDate      string                   `json:"autoReverseDate"`
 	SourceType           string                   `json:"sourceType"` // MANUAL or OPENING_BALANCE
 	Lines                []manualJournalLineInput `json:"lines"`
+	Reason               *string                  `json:"reason"`
 }
 
 func validateManualJournalInput(input manualJournalEntryInput) (time.Time, []models.JournalLine, error) {
@@ -342,6 +344,24 @@ func UpdateManualJournalEntry(c fiber.Ctx) error {
 			Action:       "UPDATED",
 			Note:         existing.Memo,
 			SnapshotJSON: string(snap),
+		})
+	}
+
+	// Record an immutable OVERRIDE audit when the user supplied a change reason.
+	if input.Reason != nil && strings.TrimSpace(*input.Reason) != "" {
+		reasonText := strings.TrimSpace(*input.Reason)
+		middleware.EnrichAudit(c, func(ctx *middleware.AuditContext) {
+			if ctx.Metadata == nil {
+				ctx.Metadata = map[string]interface{}{}
+			}
+			ctx.Metadata["reason"] = reasonText
+		})
+		db.DB.Create(&models.ItemAuditLog{
+			ItemType: "journal_entry",
+			ItemID:   existing.ID,
+			Action:   "OVERRIDE",
+			Reason:   reasonText,
+			Note:     "Manual override recorded by user",
 		})
 	}
 

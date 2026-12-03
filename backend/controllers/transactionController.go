@@ -616,6 +616,23 @@ func UpdateTransaction(c fiber.Ctx) error {
 
 	db.DB.Model(&tx).Updates(updates)
 
+	// Record an immutable OVERRIDE audit when the user supplied a change reason.
+	if reasonText := firstTrimmedReason(input.Reason); reasonText != "" {
+		middleware.EnrichAudit(c, func(ctx *middleware.AuditContext) {
+			if ctx.Metadata == nil {
+				ctx.Metadata = map[string]interface{}{}
+			}
+			ctx.Metadata["reason"] = reasonText
+		})
+		db.DB.Create(&models.ItemAuditLog{
+			ItemType: "transaction",
+			ItemID:   tx.ID,
+			Action:   "OVERRIDE",
+			Reason:   reasonText,
+			Note:     "Manual override recorded by user",
+		})
+	}
+
 	if len(input.DirectSplits) > 0 {
 		db.DB.Where("bank_transaction_id = ?", tx.ID).Delete(&models.BankTransactionSplit{})
 		for idx, sp := range input.DirectSplits {

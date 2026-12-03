@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflex-tech-bookkeeping-app-api/db"
 	"reflex-tech-bookkeeping-app-api/events"
+	"reflex-tech-bookkeeping-app-api/middleware"
 	"reflex-tech-bookkeeping-app-api/models"
 	"reflex-tech-bookkeeping-app-api/utils"
 	"strconv"
@@ -579,6 +580,7 @@ func UpdateExpense(c fiber.Ctx) error {
 		ChartAccountID   *uint                  `json:"chartAccountId"`
 		LineItems        []ExpenseLineItemInput `json:"lineItems"`
 		Notes            *string                `json:"notes"`
+		Reason           *string                `json:"reason"`
 	}
 
 	var input updateInput
@@ -803,6 +805,24 @@ func UpdateExpense(c fiber.Ctx) error {
 
 	if err := db.DB.Model(&expense).Updates(updates).Error; err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to update expense"})
+	}
+
+	// Record an immutable OVERRIDE audit when the user supplied a change reason.
+	if input.Reason != nil && strings.TrimSpace(*input.Reason) != "" {
+		reasonText := strings.TrimSpace(*input.Reason)
+		middleware.EnrichAudit(c, func(ctx *middleware.AuditContext) {
+			if ctx.Metadata == nil {
+				ctx.Metadata = map[string]interface{}{}
+			}
+			ctx.Metadata["reason"] = reasonText
+		})
+		db.DB.Create(&models.ItemAuditLog{
+			ItemType: "expense",
+			ItemID:   expense.ID,
+			Action:   "OVERRIDE",
+			Reason:   reasonText,
+			Note:     "Manual override recorded by user",
+		})
 	}
 
 	// Reload updated header fields and synchronize child ExpenseLineItems

@@ -1671,6 +1671,27 @@ export interface ActivityAuditLogsResponse {
   actions: string[];
 }
 
+export type RecordAuditEntityType = "transaction" | "expense" | "invoice" | "journal_entry";
+
+export interface ItemAuditLog {
+  id: number;
+  itemType: string;
+  itemId: number;
+  action: string;
+  reason?: string;
+  note?: string;
+  groupId?: string;
+  snapshotJson?: string;
+  createdAt: string;
+}
+
+export interface RecordAuditHistoryResponse {
+  entityType: RecordAuditEntityType;
+  entityId: number;
+  activityLogs: ActivityAuditLog[];
+  itemLogs: ItemAuditLog[];
+}
+
 export interface RecurringTemplate {
   id: number;
   name: string;

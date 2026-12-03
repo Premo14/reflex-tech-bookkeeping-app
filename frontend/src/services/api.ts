@@ -78,6 +78,8 @@ import type {
   UpdateChartAccountInput,
   Vendor,
   VendorSpendReport,
+  RecordAuditHistoryResponse,
+  RecordAuditEntityType,
 } from "../types/models";
 
 const API_BASE = "/api";
@@ -351,6 +353,7 @@ export async function updateExpense(
   updates: Omit<Partial<Expense>, "chartAccountId"> & {
     chartAccountId?: number | null;
     lineItems?: ExpenseLineItem[];
+    reason?: string;
   }
 ): Promise<Expense> {
   const data = await patchJSON<{ expense: Expense }>(`/expenses/${id}`, updates);
@@ -1027,6 +1030,16 @@ export const getActivityAuditLogs = (
 
 export const getActivityAuditLogDetail = (id: number): Promise<ActivityAuditLog> => {
   return getJSON<ActivityAuditLog>(`/audit-logs/${id}`, "Failed to fetch audit log detail");
+};
+
+export const getRecordAuditHistory = (
+  entityType: RecordAuditEntityType,
+  entityId: number
+): Promise<RecordAuditHistoryResponse> => {
+  return getJSON<RecordAuditHistoryResponse>(
+    `/audit-logs/record/${entityType}/${entityId}`,
+    "Failed to fetch record audit history"
+  );
 };
 
 export const getActivityAuditLogsExportUrl = (

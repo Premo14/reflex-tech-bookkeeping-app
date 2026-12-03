@@ -94,6 +94,7 @@ export default function WorkspacePage() {
   const [arApTab, setArApTab] = useState<ArApSubTab>("invoices");
   const [accountingTab, setAccountingTab] = useState<AccountingSubTab>("coa");
   const [coaCreateTrigger, setCoaCreateTrigger] = useState(0);
+  const [adjustingDraft, setAdjustingDraft] = useState<{ memo: string; date?: string } | null>(null);
   const [activeReportTab, setActiveReportTab] = useState<ReportTab>("pl");
   const [reportTabKey, setReportTabKey] = useState(0);
 
@@ -1406,6 +1407,7 @@ export default function WorkspacePage() {
               accounts={accounts}
               activeAccountId={activeAccountId}
               basis={basis}
+              booksClosedDate={booksClosedDateStr}
               viewUnlinkedTrigger={viewUnlinkedTrigger}
               viewUncategorizedTrigger={viewUncategorizedTrigger}
               scopeControls={
@@ -1440,6 +1442,17 @@ export default function WorkspacePage() {
               onEditInvoice={(inv) => handleOpenInvoiceDeepLink(inv, "edit")}
               onPrintInvoice={(inv) => handleOpenInvoiceDeepLink(inv, "print")}
               onReconcileAccount={openReconcileForAccount}
+              onPostAdjustingEntry={(ref) => {
+                setAdjustingDraft({
+                  memo: `Current-period adjustment for ${ref.recordType} #${ref.recordId}: ${ref.description}`,
+                });
+                setActiveNav("accounting");
+                setAccountingTab("journals");
+              }}
+              onOpenPeriodLock={() => {
+                setActiveNav("accounting");
+                setAccountingTab("period_lock");
+              }}
             />
           </div>
         ) : (
@@ -1682,9 +1695,14 @@ export default function WorkspacePage() {
 
                   {accountingTab === "journals" && (
                     <JournalEntriesTab
+                      key={adjustingDraft ? adjustingDraft.memo : "journals-default"}
                       accounts={accounts}
                       booksClosedDate={booksClosedDateStr}
-                      onUpdated={refreshAllData}
+                      initialAdjustingDraft={adjustingDraft}
+                      onUpdated={() => {
+                        setAdjustingDraft(null);
+                        void refreshAllData();
+                      }}
                     />
                   )}
 
@@ -1844,6 +1862,21 @@ export default function WorkspacePage() {
         onStepQueue={stepQueueDrawer}
         onAccountsRefresh={() => {
           void refreshAllData();
+        }}
+        onPostAdjustingEntry={(ref) => {
+          setDrawerConfig({ type: null, id: null });
+          setQueueWalkList([]);
+          setAdjustingDraft({
+            memo: `Current-period adjustment for ${ref.recordType} #${ref.recordId}: ${ref.description}`,
+          });
+          setActiveNav("accounting");
+          setAccountingTab("journals");
+        }}
+        onOpenPeriodLock={() => {
+          setDrawerConfig({ type: null, id: null });
+          setQueueWalkList([]);
+          setActiveNav("accounting");
+          setAccountingTab("period_lock");
         }}
       />
 

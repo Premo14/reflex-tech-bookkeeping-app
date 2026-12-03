@@ -22,8 +22,8 @@ func setupAuditLogControllerTestDB(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("failed to open sqlite: %v", err)
 	}
-	if err := testDB.AutoMigrate(&models.ActivityAuditLog{}); err != nil {
-		t.Fatalf("failed to migrate ActivityAuditLog: %v", err)
+	if err := testDB.AutoMigrate(&models.ActivityAuditLog{}, &models.ItemAuditLog{}); err != nil {
+		t.Fatalf("failed to migrate audit log tables: %v", err)
 	}
 	prevDB := db.DB
 	db.DB = testDB
@@ -202,4 +202,181 @@ func TestActivityAuditLogController_ListFilterDetailExport(t *testing.T) {
 	if len(exported) != 1 || exported[0].Summary != "Created expense #10" {
 		t.Fatalf("unexpected JSON export items: %+v", exported)
 	}
+}
+
+func TestGetRecordAuditHistory_ReturnsActivityAndItemLogs(t *testing.T) {
+	testDB := setupAuditLogControllerTestDB(t)
+
+	day1 := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	day2 := time.Date(2026, 11, 22, 15, 30, 0, 0, time.UTC)
+	day3 := time.Date(2026, 11, 25, 11, 15, 0, 0, time.UTC)
+
+	activityEntries := []models.ActivityAuditLog{
+		{
+			Action:       "CREATE",
+			Category:     "EXPENSES",
+			EntityType:   "expense",
+			EntityID:     "7",
+			Summary:      "Created expense #7",
+			Method:       "POST",
+			Path:         "/api/expenses",
+			StatusCode:   201,
+			Outcome:      "SUCCESS",
+			DurationMs:   12,
+			Actor:        "User",
+			IPAddress:    "127.0.0.1",
+			RequestBody:  `{"vendor":"Office Depot","amount":119.99}`,
+			CreatedAt:    day1,
+		},
+		{
+			Action:       "UPDATE",
+			Category:     "EXPENSES",
+			EntityType:   "expense",
+			EntityID:     "7",
+			Summary:      "Updated expense #7",
+			Method:       "PATCH",
+			Path:         "/api/expenses/7",
+			StatusCode:   200,
+			Outcome:      "SUCCESS",
+			DurationMs:   9,
+			Actor:        "Owner",
+			IPAddress:    "127.0.0.1",
+			RequestBody:  `{"vendor":"Office Supply Co","amount":129.99,"reason":"Vendor corrected per phone call"}`,
+			MetadataJSON: `{"reason":"Vendor corrected per phone call"}`,
+			BeforeSnapshotJSON: `{"vendor":"Office Depot","amount":119.99,"taxAmount":8.4}`,
+			CreatedAt:    day2,
+		},
+		{
+			Action:       "DELETE",
+			Category:     "TRANSACTIONS",
+			EntityType:   "transaction",
+			EntityID:     "22",
+			Summary:      "Deleted bank transaction #22",
+			Method:       "DELETE",
+			Path:         "/api/transactions/22",
+			StatusCode:   200,
+			Outcome:      "SUCCESS",
+			DurationMs:   8,
+			Actor:        "User",
+			IPAddress:    "127.0.0.1",
+			CreatedAt:    day3,
+		},
+	}
+	for i := range activityEntries {
+		if err := testDB.Create(&activityEntries[i]).Error; err != nil {
+			t.Fatalf("failed to seed activity audit entry %d: %v", i, err)
+		}
+	}
+
+	itemEntries := []models.ItemAuditLog{
+		{
+			ItemType: "expense",
+			ItemID:   7,
+			Action:   "CREATED",
+			Note:     "Expense created from receipt",
+			CreatedAt: day1.Add(time.Second),
+		},
+		{
+			ItemType: "expense",
+			ItemID:   7,
+			Action:   "OVERRIDE",
+			Reason:   "Vendor corrected per phone call",
+			Note:     "Manual override recorded by user",
+			CreatedAt: day2.Add(time.Second),
+		},
+		{
+			ItemType: "invoice",
+			ItemID:   4,
+			Action:   "OVERRIDE",
+			Reason:   "Belongs to a different invoice",
+			CreatedAt: day3.Add(time.Second),
+		},
+	}
+	for i := range itemEntries {
+		if err := testDB.Create(&itemEntries[i]).Error; err != nil {
+			t.Fatalf("failed to seed item audit entry %d: %v", i, err)
+		}
+	}
+
+	app := fiber.New()
+	// Register the per-record route ABOVE the :id wildcard, mirroring routes.go.
+	app.Get("/api/audit-logs/record/:entityType/:entityId", GetRecordAuditHistory)
+	app.Get("/api/audit-logs/:id", GetActivityAuditLogDetail)
+
+	// 1. Happy path: returns only the matching activity + item logs, newest-first.
+	req := httptest.NewRequest("GET", "/api/audit-logs/record/expense/7", nil)
+	resp, err := app.Test(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("GET /api/audit-logs/record/expense/7 failed: err=%v code=%v", err, resp)
+	}
+	var recordRes struct {
+		EntityType   string                `json:"entityType"`
+		EntityID     uint                  `json:"entityId"`
+		ActivityLogs []models.ActivityAuditLog `json:"activityLogs"`
+		ItemLogs     []models.ItemAuditLog     `json:"itemLogs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&recordRes); err != nil {
+		t.Fatalf("failed to decode record audit history: %v", err)
+	}
+	resp.Body.Close()
+
+	if recordRes.EntityType != "expense" || recordRes.EntityID != 7 {
+		t.Fatalf("unexpected entity echo: %+v", recordRes)
+	}
+	if len(recordRes.ActivityLogs) != 2 {
+		t.Fatalf("expected 2 activity logs for expense 7, got %d", len(recordRes.ActivityLogs))
+	}
+	if recordRes.ActivityLogs[0].Action != "UPDATE" || recordRes.ActivityLogs[1].Action != "CREATE" {
+		t.Fatalf("expected newest-first activity order, got %s then %s",
+			recordRes.ActivityLogs[0].Action, recordRes.ActivityLogs[1].Action)
+	}
+	if len(recordRes.ItemLogs) != 2 {
+		t.Fatalf("expected 2 item logs for expense 7, got %d", len(recordRes.ItemLogs))
+	}
+	if recordRes.ItemLogs[0].Action != "OVERRIDE" || recordRes.ItemLogs[0].Reason != "Vendor corrected per phone call" {
+		t.Fatalf("expected latest item log to be the OVERRIDE with reason, got %+v", recordRes.ItemLogs[0])
+	}
+
+	// 2. Other entities never leak into the response.
+	reqOther := httptest.NewRequest("GET", "/api/audit-logs/record/invoice/4", nil)
+	respOther, err := app.Test(reqOther)
+	if err != nil || respOther.StatusCode != 200 {
+		t.Fatalf("GET /api/audit-logs/record/invoice/4 failed: err=%v code=%v", err, respOther)
+	}
+	var otherRes struct {
+		ActivityLogs []models.ActivityAuditLog `json:"activityLogs"`
+		ItemLogs     []models.ItemAuditLog     `json:"itemLogs"`
+	}
+	_ = json.NewDecoder(respOther.Body).Decode(&otherRes)
+	respOther.Body.Close()
+	if len(otherRes.ActivityLogs) != 0 {
+		t.Fatalf("expected 0 activity logs for invoice 4, got %d", len(otherRes.ActivityLogs))
+	}
+	if len(otherRes.ItemLogs) != 1 || otherRes.ItemLogs[0].Reason != "Belongs to a different invoice" {
+		t.Fatalf("expected 1 invoice item log, got %+v", otherRes.ItemLogs)
+	}
+
+	// 3. Invalid entity type -> 400.
+	reqBadType := httptest.NewRequest("GET", "/api/audit-logs/record/bank/7", nil)
+	respBadType, _ := app.Test(reqBadType)
+	if respBadType.StatusCode != 400 {
+		t.Fatalf("expected 400 for invalid entity type, got %d", respBadType.StatusCode)
+	}
+	respBadType.Body.Close()
+
+	// 4. Non-numeric entity id -> 400.
+	reqBadID := httptest.NewRequest("GET", "/api/audit-logs/record/expense/not-a-number", nil)
+	respBadID, _ := app.Test(reqBadID)
+	if respBadID.StatusCode != 400 {
+		t.Fatalf("expected 400 for non-numeric entity id, got %d", respBadID.StatusCode)
+	}
+	respBadID.Body.Close()
+
+	// 5. The per-record route must not be shadowed by the :id wildcard route.
+	reqShadow := httptest.NewRequest("GET", "/api/audit-logs/record/expense/7", nil)
+	respShadow, _ := app.Test(reqShadow)
+	if respShadow.StatusCode != 200 {
+		t.Fatalf("expected record route to win over :id wildcard, got %d", respShadow.StatusCode)
+	}
+	respShadow.Body.Close()
 }

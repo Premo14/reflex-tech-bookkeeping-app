@@ -127,6 +127,56 @@ func GetActivityAuditLogDetail(c fiber.Ctx) error {
 	return c.JSON(entry)
 }
 
+// GetRecordAuditHistory returns the per-record plain-English audit history for a single
+// entity: ActivityAuditLog rows matched by entity_type + entity_id plus ItemAuditLog rows
+// matched by item_type + item_id, both ordered newest-first (limit 100 each).
+// Mounted at GET /api/audit-logs/record/:entityType/:entityId — the route MUST be
+// registered BEFORE /api/audit-logs/:id so :entityType never collides with :id.
+func GetRecordAuditHistory(c fiber.Ctx) error {
+	if db.DB == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "database not initialized"})
+	}
+
+	entityType := strings.ToLower(strings.TrimSpace(c.Params("entityType")))
+	switch entityType {
+	case "transaction", "expense", "invoice", "journal_entry":
+	default:
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": "Invalid entity type. Expected one of: transaction, expense, invoice, journal_entry.",
+		})
+	}
+	entityIdStr := strings.TrimSpace(c.Params("entityId"))
+	entityId, err := strconv.ParseUint(entityIdStr, 10, 64)
+	if err != nil || entityId == 0 {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid entity ID"})
+	}
+
+	var activityLogs []models.ActivityAuditLog
+	if err := db.DB.
+		Where("LOWER(entity_type) = ? AND entity_id = ?", entityType, entityIdStr).
+		Order("created_at DESC, id DESC").
+		Limit(100).
+		Find(&activityLogs).Error; err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch activity audit logs for record"})
+	}
+
+	var itemLogs []models.ItemAuditLog
+	if err := db.DB.
+		Where("item_type = ? AND item_id = ?", entityType, entityId).
+		Order("created_at DESC, id DESC").
+		Limit(100).
+		Find(&itemLogs).Error; err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Failed to fetch item audit logs for record"})
+	}
+
+	return c.JSON(fiber.Map{
+		"entityType":   entityType,
+		"entityId":     entityId,
+		"activityLogs": activityLogs,
+		"itemLogs":     itemLogs,
+	})
+}
+
 // ExportActivityAuditLogsCSV streams filtered activity audit logs as CSV or JSON (?format=json|csv).
 func ExportActivityAuditLogsCSV(c fiber.Ctx) error {
 	if db.DB == nil {
