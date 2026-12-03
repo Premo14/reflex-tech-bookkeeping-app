@@ -92,7 +92,13 @@ export function RecurringTemplatesTab({ onGenerated }: RecurringTemplatesTabProp
   }, []);
 
   useEffect(() => {
-    void loadData();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadData();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadData]);
 
   const handleRunDue = async () => {
@@ -140,7 +146,7 @@ export function RecurringTemplatesTab({ onGenerated }: RecurringTemplatesTabProp
       return;
     }
 
-    let spec: Record<string, unknown> = {};
+    let spec: Record<string, unknown>;
     if (entityType === "INVOICE") {
       const amt = Number(invAmount);
       if (!invClientName.trim() || !Number.isFinite(amt) || amt <= 0) {

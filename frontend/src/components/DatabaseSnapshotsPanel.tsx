@@ -81,7 +81,13 @@ export default function DatabaseSnapshotsPanel() {
   }, []);
 
   useEffect(() => {
-    void loadSnapshots();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadSnapshots();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadSnapshots]);
 
   useLiveEvent(["SNAPSHOT_CREATED", "SNAPSHOT_RESTORED"], () => {

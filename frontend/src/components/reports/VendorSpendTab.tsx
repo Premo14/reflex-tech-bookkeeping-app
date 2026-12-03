@@ -94,7 +94,7 @@ export function VendorSpendTab({
     });
 
     return [...list].sort((a, b) => {
-      let cmp = 0;
+      let cmp: number;
       switch (sortField) {
         case "vendorName":
           cmp = a.vendorName.localeCompare(b.vendorName);

@@ -50,7 +50,7 @@ export function ARAgingTab({
       return true;
     });
     return [...list].sort((a, b) => {
-      let cmp = 0;
+      let cmp: number;
       switch (invSortField) {
         case "invoiceNumber":
           cmp = a.invoiceNumber.localeCompare(b.invoiceNumber);
@@ -78,7 +78,7 @@ export function ARAgingTab({
   const sortedClients = useMemo(() => {
     const clients = report?.clients || [];
     return [...clients].sort((a, b) => {
-      let cmp = 0;
+      let cmp: number;
       switch (clientSortField) {
         case "clientName":
           cmp = a.clientName.localeCompare(b.clientName);

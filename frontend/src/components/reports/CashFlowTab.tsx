@@ -32,13 +32,13 @@ export function CashFlowTab({
     ? "CASH"
     : "ACCRUAL") as "ACCRUAL" | "CASH";
 
-  const periods = report?.periods ?? [];
+  const periods = useMemo(() => report?.periods ?? [], [report?.periods]);
   const burnMonths = useMemo(() => periods.filter((p) => p.netCashFlow < 0), [periods]);
 
   const sortedPeriods = useMemo(() => {
     const filtered = burnOnly ? burnMonths : periods;
     return [...filtered].sort((a, b) => {
-      let cmp = 0;
+      let cmp: number;
       switch (sortField) {
         case "cashIn":
           cmp = a.cashIn - b.cashIn;

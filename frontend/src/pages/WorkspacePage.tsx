@@ -89,6 +89,7 @@ export default function WorkspacePage() {
     typeof window !== "undefined" ? window.innerWidth < 1024 : false
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const effectiveMobileMenuOpen = isMobile && mobileMenuOpen;
   const desktopCollapsedRef = useRef(false);
   const prevNarrowRef = useRef(isNarrow);
   const [arApTab, setArApTab] = useState<ArApSubTab>("invoices");
@@ -155,12 +156,6 @@ export default function WorkspacePage() {
       setMobileMenuOpen(false);
     }
   }, [isNarrow, sidebarCollapsed]);
-
-  useEffect(() => {
-    if (!isMobile) {
-      setMobileMenuOpen(false);
-    }
-  }, [isMobile]);
 
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -882,7 +877,7 @@ export default function WorkspacePage() {
       {tabletDrawerExpanded && <div className="print:hidden w-16 shrink-0" aria-hidden="true" />}
 
       {/* DRAWER BACKDROP (MOBILE & TABLET OVERLAY) */}
-      {((isMobile && mobileMenuOpen) || tabletDrawerExpanded) && (
+      {(effectiveMobileMenuOpen || tabletDrawerExpanded) && (
         <div
           className="print:hidden fixed inset-0 z-40 bg-black/65 backdrop-blur-xs"
           aria-hidden="true"
@@ -895,11 +890,11 @@ export default function WorkspacePage() {
 
       {/* COLLAPSIBLE / RESPONSIVE SIDEBAR */}
       <aside
-        aria-hidden={isMobile && !mobileMenuOpen ? true : undefined}
+        aria-hidden={isMobile && !effectiveMobileMenuOpen ? true : undefined}
         className={`print:hidden shrink-0 bg-[#08090c] border-r border-white/[0.08] flex flex-col overflow-x-hidden ${
           isMobile
             ? `fixed inset-y-0 left-0 z-50 w-[min(248px,calc(100dvw-48px))] h-dvh transition-transform duration-200 ease-out ${
-                mobileMenuOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full pointer-events-none"
+                effectiveMobileMenuOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full pointer-events-none"
               }`
             : tabletDrawerExpanded
             ? "fixed inset-y-0 left-0 z-50 w-[228px] h-full shadow-2xl transition-[width] duration-200 ease-out"
@@ -1197,7 +1192,7 @@ export default function WorkspacePage() {
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Open navigation menu"
-                aria-expanded={mobileMenuOpen}
+                aria-expanded={effectiveMobileMenuOpen}
                 className="relative p-1.5 -ml-1 rounded-lg text-zinc-300 hover:text-white hover:bg-white/[0.06] border border-white/10 transition-colors cursor-pointer shrink-0"
               >
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">

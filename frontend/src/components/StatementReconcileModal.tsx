@@ -99,33 +99,41 @@ export default function StatementReconcileModal({
     }
   }, []);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const defaultId =
+  const defaultAccountId = useMemo(() => {
+    const id =
       (initialAccountId && reconcilableAccounts.some((a) => a.id === initialAccountId)
         ? initialAccountId
         : (reconcilableAccounts.find((a) => a.code === "1010") || reconcilableAccounts[0])?.id) || 0;
-    if (!selectedAccountId && defaultId > 0) {
-      setSelectedAccountId(String(defaultId));
-    }
-  }, [isOpen, initialAccountId, reconcilableAccounts, selectedAccountId]);
+    return id > 0 ? String(id) : "";
+  }, [initialAccountId, reconcilableAccounts]);
+
+  const effectiveSelectedAccountId = selectedAccountId || defaultAccountId;
+
+  const defaultClrSourceId = useMemo(() => {
+    if (clearingAccounts.length === 0) return "";
+    const c1090 = clearingAccounts.find((a) => a.code === "1090") || clearingAccounts[0];
+    return String(c1090.id);
+  }, [clearingAccounts]);
+
+  const defaultClrDestId = useMemo(() => {
+    if (reconcilableAccounts.length === 0) return "";
+    const d1010 = reconcilableAccounts.find((a) => a.code === "1010") || reconcilableAccounts[0];
+    return String(d1010.id);
+  }, [reconcilableAccounts]);
+
+  const effectiveClrSourceId = clrSourceId || defaultClrSourceId;
+  const effectiveClrDestId = clrDestId || defaultClrDestId;
 
   useEffect(() => {
-    if (isOpen && selectedAccountId) {
-      loadWorkspace(Number(selectedAccountId), statementDate);
-    }
-  }, [isOpen, selectedAccountId, statementDate, loadWorkspace]);
-
-  useEffect(() => {
-    if (!clrSourceId && clearingAccounts.length > 0) {
-      const c1090 = clearingAccounts.find((a) => a.code === "1090") || clearingAccounts[0];
-      setClrSourceId(String(c1090.id));
-    }
-    if (!clrDestId && reconcilableAccounts.length > 0) {
-      const d1010 = reconcilableAccounts.find((a) => a.code === "1010") || reconcilableAccounts[0];
-      setClrDestId(String(d1010.id));
-    }
-  }, [clearingAccounts, reconcilableAccounts, clrSourceId, clrDestId]);
+    if (!isOpen || !effectiveSelectedAccountId) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadWorkspace(Number(effectiveSelectedAccountId), statementDate);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, effectiveSelectedAccountId, statementDate, loadWorkspace]);
 
   const metrics = useMemo(() => {
     const beg = Math.round((parseFloat(beginningBalance) || 0) * 100);
@@ -156,7 +164,7 @@ export default function StatementReconcileModal({
   }, [beginningBalance, endingBalance, transactions, clearedIds, accountObj]);
 
   const handleSave = async (status: "IN_PROGRESS" | "COMPLETED") => {
-    if (!selectedAccountId) return;
+    if (!effectiveSelectedAccountId) return;
     setBusy(true);
     setError(null);
     setBanner(null);
@@ -165,7 +173,7 @@ export default function StatementReconcileModal({
         .filter(([, v]) => v)
         .map(([k]) => Number(k));
       await saveStatementReconciliation({
-        chartAccountId: Number(selectedAccountId),
+        chartAccountId: Number(effectiveSelectedAccountId),
         statementDate,
         beginningBalance: parseFloat(beginningBalance) || 0,
         endingBalance: parseFloat(endingBalance) || 0,
@@ -178,7 +186,7 @@ export default function StatementReconcileModal({
           ? `Statement reconciliation locked (${ids.length} transactions marked RECONCILED).`
           : "Reconciliation draft saved."
       );
-      await loadWorkspace(Number(selectedAccountId), statementDate);
+      await loadWorkspace(Number(effectiveSelectedAccountId), statementDate);
       onUpdated?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save reconciliation");
@@ -193,7 +201,7 @@ export default function StatementReconcileModal({
     try {
       await reopenStatementReconciliation(recId);
       setBanner("Reconciliation reopened and transactions unlocked.");
-      if (selectedAccountId) await loadWorkspace(Number(selectedAccountId), statementDate);
+      if (effectiveSelectedAccountId) await loadWorkspace(Number(effectiveSelectedAccountId), statementDate);
       onUpdated?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reopen reconciliation");
@@ -206,7 +214,7 @@ export default function StatementReconcileModal({
     e.preventDefault();
     const net = parseFloat(clrNet);
     const fee = parseFloat(clrFee) || 0;
-    if (!clrSourceId || !clrDestId || isNaN(net) || net <= 0) {
+    if (!effectiveClrSourceId || !effectiveClrDestId || isNaN(net) || net <= 0) {
       setError("Enter positive net payout deposit amount.");
       return;
     }
@@ -215,8 +223,8 @@ export default function StatementReconcileModal({
     setBanner(null);
     try {
       await settleProcessorClearing({
-        sourceAccountId: Number(clrSourceId),
-        destinationAccountId: Number(clrDestId),
+        sourceAccountId: Number(effectiveClrSourceId),
+        destinationAccountId: Number(effectiveClrDestId),
         settlementDate: clrDate,
         netDepositAmount: net,
         feeAmount: fee,
@@ -282,7 +290,7 @@ export default function StatementReconcileModal({
                 <label className="block text-[10px] uppercase text-zinc-400 mb-1">Account</label>
                 <select
                   aria-label="Account to Reconcile"
-                  value={selectedAccountId}
+                  value={effectiveSelectedAccountId}
                   onChange={(e) => setSelectedAccountId(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-white"
                 >
@@ -516,7 +524,7 @@ export default function StatementReconcileModal({
                 <label className="block text-[10px] uppercase text-zinc-400 mb-1">From Clearing Account</label>
                 <select
                   aria-label="Clearing Source"
-                  value={clrSourceId}
+                  value={effectiveClrSourceId}
                   onChange={(e) => setClrSourceId(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-white"
                 >
@@ -531,7 +539,7 @@ export default function StatementReconcileModal({
                 <label className="block text-[10px] uppercase text-zinc-400 mb-1">Destination Bank</label>
                 <select
                   aria-label="Destination Bank"
-                  value={clrDestId}
+                  value={effectiveClrDestId}
                   onChange={(e) => setClrDestId(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-white"
                 >

@@ -258,16 +258,24 @@ export default function ReportsModal({
   } | null>(null);
 
   const prevOpenRef = useRef(isOpen);
+  const prevInitialTabRef = useRef(initialTab);
+  const prevInitialStartRef = useRef(initialStartDate);
+  const prevInitialEndRef = useRef(initialEndDate);
 
   useEffect(() => {
-    setActiveTab(initialTab);
+    if (prevInitialTabRef.current === initialTab) return;
+    prevInitialTabRef.current = initialTab;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) setActiveTab(initialTab);
+    });
+    return () => {
+      active = false;
+    };
   }, [initialTab]);
 
   useEffect(() => {
-    if (!isOpen) {
-      setIsPrinting(false);
-      return;
-    }
+    if (!isOpen) return;
     const onBeforePrint = () => {
       flushSync(() => {
         setIsPrinting(true);
@@ -289,13 +297,24 @@ export default function ReportsModal({
   useEffect(() => {
     const justOpened = isOpen && !prevOpenRef.current;
     prevOpenRef.current = isOpen;
-    if (justOpened || (initialStartDate !== undefined && initialStartDate !== startDate)) {
-      if (initialStartDate !== undefined) setStartDate(initialStartDate);
+    const startChanged = initialStartDate !== prevInitialStartRef.current;
+    const endChanged = initialEndDate !== prevInitialEndRef.current;
+    prevInitialStartRef.current = initialStartDate;
+    prevInitialEndRef.current = initialEndDate;
+    if (
+      (justOpened || startChanged || endChanged) &&
+      (initialStartDate !== undefined || initialEndDate !== undefined)
+    ) {
+      let active = true;
+      void Promise.resolve().then(() => {
+        if (!active) return;
+        if (initialStartDate !== undefined) setStartDate(initialStartDate);
+        if (initialEndDate !== undefined) setEndDate(initialEndDate);
+      });
+      return () => {
+        active = false;
+      };
     }
-    if (justOpened || (initialEndDate !== undefined && initialEndDate !== endDate)) {
-      if (initialEndDate !== undefined) setEndDate(initialEndDate);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialStartDate, initialEndDate]);
 
   // Load company tax settings once when modal opens or tax_summary tab activates
@@ -434,13 +453,17 @@ export default function ReportsModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    loadActiveReport();
-  }, [isOpen, loadActiveReport]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    loadTieOut();
-  }, [isOpen, loadTieOut]);
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void loadActiveReport();
+        void loadTieOut();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, loadActiveReport, loadTieOut]);
 
   const handleInspectAccount = useCallback(
     async (accountCode: string, accountId?: number) => {
@@ -1350,7 +1373,7 @@ export default function ReportsModal({
       </div>
 
       {/* Dedicated Print / Save-as-PDF Document Layer */}
-      {isPrinting && (
+      {isOpen && isPrinting && (
         <ReportPrintDocument
           activeTab={activeTab}
           basis={basis}

@@ -191,9 +191,14 @@ export default function AccrualHubModal({
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      void loadAll();
-    }
+    if (!isOpen) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadAll();
+    });
+    return () => {
+      active = false;
+    };
   }, [isOpen, loadAll]);
 
   const handleCreateSchedule = async (e: React.FormEvent) => {

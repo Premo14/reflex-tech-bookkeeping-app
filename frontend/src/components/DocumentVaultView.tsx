@@ -63,7 +63,13 @@ export function DocumentVaultView({
   }, [search, docType, statusFilter, tagFilter]);
 
   useEffect(() => {
-    void loadDocuments();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadDocuments();
+    });
+    return () => {
+      active = false;
+    };
   }, [loadDocuments]);
 
   const handleSaveTags = async (doc: DocumentVaultItem) => {

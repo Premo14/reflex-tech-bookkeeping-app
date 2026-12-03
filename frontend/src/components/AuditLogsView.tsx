@@ -173,7 +173,13 @@ export default function AuditLogsView({ compact: _compact = false }: { compact?:
   }, [filters]);
 
   useEffect(() => {
-    void fetchLogs();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void fetchLogs();
+    });
+    return () => {
+      active = false;
+    };
   }, [fetchLogs]);
 
   useLiveEvent("AUDIT_LOG_CREATED", () => {
