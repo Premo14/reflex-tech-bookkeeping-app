@@ -95,6 +95,7 @@ export interface ExpenseEditFormState {
   notes: string;
   chartAccountId: number | string;
   lineItems?: ExpenseLineItem[];
+  reason?: string;
 }
 
 export interface TxEditFormState {
@@ -105,4 +106,5 @@ export interface TxEditFormState {
   chartAccountId: number | string;
   categoryAccountId: number | string;
   directSplits?: BankTransactionSplit[];
+  reason?: string;
 }

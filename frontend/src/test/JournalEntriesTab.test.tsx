@@ -14,6 +14,7 @@ vi.mock("@/services/api", () => ({
   updateManualJournalEntry: vi.fn(),
   voidManualJournalEntry: vi.fn(),
   reverseManualJournalEntry: vi.fn(),
+  getRecordAuditHistory: vi.fn(),
 }));
 
 const mockedApi = vi.mocked(api);

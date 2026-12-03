@@ -64,6 +64,7 @@ import { DetailLinkPicker } from "./detail-drawer/DetailLinkPicker";
 import { DetailSubModals } from "./detail-drawer/DetailSubModals";
 import { DetailExpenseColumn } from "./detail-drawer/DetailExpenseColumn";
 import { DetailTransactionColumn } from "./detail-drawer/DetailTransactionColumn";
+import { RecordAuditHistoryPanel } from "./detail-drawer/RecordAuditHistoryPanel";
 import { getErrorDisplayMessage, parseApiError, type ParsedApiErrorData } from "./detail-drawer/helpers";
 import type {
   ActionChoiceState,
@@ -955,6 +956,7 @@ export default function DetailDrawer({
         notes: expenseForm.notes,
         chartAccountId: expenseForm.chartAccountId ? Number(expenseForm.chartAccountId) : null,
         lineItems: expenseForm.lineItems,
+        ...(expenseForm.reason?.trim() ? { reason: expenseForm.reason.trim() } : {}),
       });
 
       if (categoryChanged && transactionsList.length > 0) {
@@ -1022,6 +1024,7 @@ export default function DetailDrawer({
         chartAccountId: txForm.chartAccountId ? Number(txForm.chartAccountId) : undefined,
         categoryAccountId: txForm.categoryAccountId ? Number(txForm.categoryAccountId) : null,
         directSplits: splits && splits.length >= 2 ? splits.map((r, i) => ({ ...r, lineOrder: i })) : undefined,
+        ...(txForm.reason?.trim() ? { reason: txForm.reason.trim() } : {}),
         ...(overrideReason ? { overrideReason } : {}),
       });
 
@@ -2225,6 +2228,37 @@ export default function DetailDrawer({
                     actionDisabled={isClosed}
                   />
                 </div>
+              )}
+
+              {type && id && (
+                <RecordAuditHistoryPanel
+                  entityType={type === "receipt" ? "expense" : type}
+                  entityId={
+                    type === "invoice"
+                      ? invoice?.id || id
+                      : type === "receipt"
+                      ? activeExpense?.id || id
+                      : activeTx?.id || id
+                  }
+                  receipts={activeExpense?.receipts || expense?.receipts || []}
+                  currentRecord={
+                    type === "receipt" && activeExpense
+                      ? {
+                          vendor: activeExpense.vendor,
+                          date: activeExpense.timestamp,
+                          amount: activeExpense.amount,
+                          taxAmount: activeExpense.taxAmount,
+                          description: activeExpense.description,
+                        }
+                      : activeTx
+                      ? {
+                          date: activeTx.date,
+                          amount: activeTx.amount,
+                          description: activeTx.description,
+                        }
+                      : undefined
+                  }
+                />
               )}
             </>
           )}

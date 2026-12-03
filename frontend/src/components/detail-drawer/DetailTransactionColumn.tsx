@@ -702,6 +702,21 @@ export function DetailTransactionColumn({
           )}
         </div>
 
+        {isEditingTx && (
+          <div>
+            <label htmlFor="detail-tx-reason" className={labelCls}>
+              Change Reason (Optional)
+            </label>
+            <Input
+              id="detail-tx-reason"
+              type="text"
+              placeholder="Optional audit note explaining this edit…"
+              value={txForm.reason ?? ""}
+              onChange={(e) => onChangeTxForm({ ...txForm, reason: e.target.value })}
+            />
+          </div>
+        )}
+
         {inheritedLineItems && inheritedLineItems.length > 0 && !isEditingTx && (
           <div className="space-y-2 border border-white/10 rounded-xl p-3 bg-zinc-950/50">
             <div className="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">

@@ -18,6 +18,7 @@ import { Input } from "./ui/Input";
 import { LoadingSpinner } from "./ui/LoadingSpinner";
 import { Modal } from "./ui/Modal";
 import { Select } from "./ui/Select";
+import { RecordAuditHistoryPanel } from "./detail-drawer/RecordAuditHistoryPanel";
 
 interface JournalEntriesTabProps {
   accounts: ChartAccount[];
@@ -577,6 +578,9 @@ export function JournalEntriesTab({
                                   ))}
                                 </tbody>
                               </table>
+                            </div>
+                            <div className="mt-3">
+                              <RecordAuditHistoryPanel entityType="journal_entry" entityId={je.id} />
                             </div>
                           </td>
                         </tr>

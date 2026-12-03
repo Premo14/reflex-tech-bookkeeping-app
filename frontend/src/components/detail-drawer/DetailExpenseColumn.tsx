@@ -671,6 +671,21 @@ export function DetailExpenseColumn({
           )}
         </div>
 
+        {isEditingExpense && (
+          <div>
+            <label htmlFor="detail-exp-reason" className={labelCls}>
+              Change Reason (Optional)
+            </label>
+            <Input
+              id="detail-exp-reason"
+              type="text"
+              placeholder="Optional audit note explaining this edit…"
+              value={expenseForm.reason ?? ""}
+              onChange={(ev) => onChangeExpenseForm({ ...expenseForm, reason: ev.target.value })}
+            />
+          </div>
+        )}
+
         {e.invoice && (
           <div className="p-3 bg-indigo-500/10 border border-indigo-500/25 glow-border-indigo rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="min-w-0">
